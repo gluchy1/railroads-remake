@@ -927,7 +927,8 @@ mod tests {
 
     #[test]
     fn the_tree_opens_down_to_a_folder() {
-        let base = std::env::temp_dir().join(format!("smr-saves-{}", std::process::id()));
+        // not in the temp folder: its path can have a short name on Windows (RUNNER~1)
+        let base = std::env::current_exe().unwrap().with_file_name(format!("smr-saves-{}", std::process::id()));
         let deep = base.join("One").join("Two");
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::write(deep.join("a.json"), r#"{"version":1,"scenario":"US_East"}"#).unwrap();
