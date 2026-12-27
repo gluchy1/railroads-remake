@@ -1,128 +1,97 @@
-<div align="center">
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
-  <img src="docs/images/logo.svg" width="460" alt="railroads-re: two railway cars, a dark one with the word railroads and a red one with re">
-</picture>
-
-**An open-source remake of *Sid Meier's Railroads!* (2006) for Windows and macOS, written in Rust.**
-
-[![CI](../../actions/workflows/ci.yml/badge.svg?branch=main)](../../actions/workflows/ci.yml)
-[![Licence: GPL-3.0](https://img.shields.io/badge/licence-GPL--3.0-blue)](LICENSE)
-![Platforms: Windows and macOS](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS-lightgrey)
-
-[Download](#which-version-should-i-download) · [Getting started](#getting-started) · [Controls](docs/controls.md) ·
-[Report a bug](../../issues/new/choose) · [Contributing](#contributing)
-
-</div>
-
-![A blue steam engine with a coal tender leaves the station of Edirne in 1860](docs/images/train.jpg)
-
 <p align="center">
-  <img src="docs/images/bridge.webp" width="32%" alt="Two trains near a stone and steel bridge">
-  <img src="docs/images/station.jpg" width="32%" alt="A large terminal station">
-  <img src="docs/images/desert.jpg" width="32%" alt="A diesel engine in the desert">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo.svg" width="460" alt="railroads-re">
+  </picture>
 </p>
 
-<p align="center"><sub>Screenshots from railroads-re. The artwork is from the original game and belongs to its owners.</sub></p>
+**railroads-re** is an open-source remake of Sid Meier's Railroads! (2006) by Firaxis Games, written in Rust. It runs on Windows
+and macOS and needs the files of the original game.
 
-## Which version should I download?
+There are two versions:
 
-Get **Extended** if you want mods, custom maps and more rivals. Get **Classic** if you want the game you remember.
+- **Classic** follows the rules of the original game with patch 1.1.
+- **Extended** is Classic with mod support, custom maps, larger maps, up to 10 AI players and configurable rules. See the
+  [**full list of changes**](docs/extended.md).
 
-| | Extended | Classic |
+## Download
+
+| | Windows | macOS |
 |---|---|---|
-| Rivals | Up to 10 | Up to 3 |
-| Maps | All 16 original maps, two larger map sizes, custom maps | All 16 original maps |
-| Mods | Yes, you can turn them on and off in the game | Simple file replacements only |
-| Rules | Can be changed before and during a game | Same as patch 1.1 |
-| Status | Experimental | More tested |
-| Download | [**Extended**](../../releases?q=prerelease%3Atrue) | [**Classic**](../../releases/latest) |
+| **Classic** | [Download](../../releases/latest/download/Railroads-RE-windows.zip) | [Download](../../releases/latest/download/Railroads-RE-macos.zip) |
+| **Extended** | [Download](../../releases/download/v0.2.0-next.1/Railroads-RE-Extended-windows.zip) | [Download](../../releases/download/v0.2.0-next.1/Railroads-RE-Extended-macos.zip) |
 
-You can install both. They use separate save folders.
+Follow the [**installation guide**](docs/getting-the-game-data.md) to set up the game. The keys are listed in
+[**Controls**](docs/controls.md). All versions are on the [**Releases**](../../releases) page.
 
-## About
+<p align="center">
+  <img src="docs/images/a4.jpg" width="820" alt="A blue A4 express engine leaves a British town">
+</p>
 
-railroads-re is a rewrite of *Sid Meier's Railroads!* for modern computers. The goal is a game that plays like the
-original with patch 1.1, without the crashes. Models, maps, sounds and videos are loaded from your copy of the game.
+<p align="center">
+  <img src="docs/images/route.jpg" width="270" alt="Choosing the stops of a new train">
+  <img src="docs/images/mods.jpg" width="270" alt="The list of mods in the options">
+  <img src="docs/images/rivals.jpg" width="270" alt="A game against ten computer rivals">
+</p>
 
-> [!IMPORTANT]
-> **You need the Windows version of the original game**, from [Steam](https://store.steampowered.com/app/7600/),
-> [GOG](https://www.gog.com/en/game/sid_meiers_railroads) or disc. No game files are included.
+*The blue engine is from the SMRI mod.*
 
-## Status
+## Mods
 
-Work in progress. You can play a scenario from start to finish.
+Extended supports mods that add new engines, cars, goods and industries, or replace the models, textures and sounds of the game.
+It can also play custom maps made for the original game.
 
-| Feature | Status |
+To install a mod, extract it into its own folder in the mods folder. Custom maps can stay packed as `.7z` files.
+
+| System | Mods folder |
 |---|---|
-| All 16 maps with up to 3 computer rivals | Working |
-| Track, bridges, tunnels, stations, signals, trains and routes | Working |
-| Cities, industries, passengers and freight | Working |
-| Stock market, auctions, patents, goals, reports | Working |
-| Videos, music, sounds, news, tooltips | Working |
-| Multiplayer, guided tutorial | Not implemented |
-| Languages other than English | Not implemented |
-| Saves from the original game | Not supported |
+| Windows | `C:\Users\<name>\Documents\railroads-re-experimental\mods` |
+| macOS | `~/Documents/railroads-re-experimental/mods` |
 
-**Known issues**
+It should look like this:
 
-- Tested on Windows with the disc and Steam versions. GOG is untested. If you try it, please [open an
-  issue](../../issues) and say how it went.
-- In Extended, the largest map with 10 rivals is slow on weak computers.
-
-## Getting started
-
-1. Install the original game.
-2. Download [Extended or Classic](#which-version-should-i-download) for your system and unpack it.
-3. Run it. If it can't find the original game, it asks you for the folder.
-
-The downloads are not signed, so Windows and macOS show a warning the first time. [Here is what to
-click](docs/getting-the-game-data.md#first-start). On a Mac you also need the files from the Windows version: [how to
-get them](docs/getting-the-game-data.md#macos).
-
-Your original game files are never changed. Saves and options are in `Documents/railroads-re` in your user folder, even
-if OneDrive has moved your *Documents*.
-
-| Key | Action | Key | Action |
-|---|---|---|---|
-| `T` | Lay track | `P` | Pause |
-| `D` | Double track | `G` | Game speed |
-| `R` | Buy a train | `F1`-`F7` | Reports |
-
-Press `Ctrl`+`/` in the game to see all keys. On a Mac, use `Cmd` instead of `Ctrl`. Full list:
-[Controls](docs/controls.md).
-
-## Building from source
-
-You need [Rust](https://rustup.rs) 1.95 or later and the C build tools for your system.
-
-```sh
-git clone https://github.com/gluchy1/railroads-remake.git
-cd railroads-remake
-cargo run --release -p smr-game
+```
+mods/
+├── SomeMod/
+│   ├── CustomAssets/
+│   └── Lists/
+└── SomeMap.7z
 ```
 
-Classic is on [`main`](../../tree/main), Extended on [`next`](../../tree/next).
+Turn mods on or off in *Mods & Maps* in the main menu. Changes apply to the next game. Custom maps are under *Player Maps* when
+you start a new game.
 
-`cargo test --workspace --lib --bins` runs the tests that don't need game files. Add `-- --include-ignored` to run the
-rest, which need the original game with patch 1.1.
+To create your own mod, see the [**modding guide**](docs/modding.md).
 
-## Reporting bugs
+## Known limitations
 
-Press `Ctrl`+`B` in the game, click the problem and describe it. This saves a folder with a screenshot, your comment, a
-log and a save in `Documents/railroads-re/reports`. Nothing is sent automatically. Attach what is useful to a [new
-issue](../../issues/new/choose), but please don't upload files from the original game.
+- No multiplayer
+- No guided tutorial
+- English only
+- GOG version not tested
+
+## Copyright
+
+Sid Meier's Railroads! © 2006 Take-Two Interactive Software and its subsidiaries. All rights reserved. Developed by Firaxis Games
+and published by 2K. Sid Meier's Railroads!, 2K, Firaxis Games and Take-Two Interactive Software are trademarks of Take-Two
+Interactive Software, Inc.
+
+railroads-re is a non-commercial fan project. It is not developed, supported or endorsed by Take-Two Interactive, 2K or Firaxis
+Games.
+
+This repository and the releases do not contain any files of the original game. All rights to its artwork, music, sounds and other
+resources belong to their owners. We do not support any form of illegal use of the original game. You must own a legal copy to
+play, which you can buy on [**Steam**](https://store.steampowered.com/app/7600/) or
+[**GOG**](https://www.gog.com/en/game/sid_meiers_railroads).
+
+## License
+
+The source code is licensed under the [**GNU General Public License v3.0**](LICENSE). Third-party code is listed in
+[**THIRD-PARTY-NOTICES**](THIRD-PARTY-NOTICES.txt).
 
 ## Contributing
 
-Pull requests are welcome. Send fixes to `main` and new features to `next`. Please don't include original game files,
-decompiled code or other people's work without permission.
+Bug reports and pull requests are welcome. Press `Ctrl`+`B` in the game to create a bug report and attach it to a
+[**new issue**](../../issues/new/choose). To build the project from source, see the [**build instructions**](docs/development.md).
 
-## Licence
-
-[GPL-3.0](LICENSE), copyright © 2026 gluchy1 and contributors. Third-party code is listed in
-[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
-
-railroads-re is an unofficial, non-commercial fan project. It is not affiliated with or endorsed by Firaxis Games, 2K or
-Take-Two Interactive. *Sid Meier's Railroads!* and related names are trademarks of their owners.
+[![CI](https://github.com/gluchy1/railroads-remake/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gluchy1/railroads-remake/actions/workflows/ci.yml)
