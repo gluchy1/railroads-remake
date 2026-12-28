@@ -1623,10 +1623,6 @@ impl Game {
         t.stops = stops.to_vec();
         let taken = self.taken_track(Some(i));
         if stops.starts_with(&old.stops) {
-            if t.leaves_for_more(&self.net, old.stops.len()) {
-                t.ran.clear();
-                return Some(t);
-            }
             // (on its way back to the first stop only the next loop takes them up)
             if old.leg == 0 && t.reaches(&self.net, old.stops.len()) {
                 (t.stops, t.waiting) = (old.stops.clone(), Some((stops.to_vec(), Vec::new())));
@@ -2296,6 +2292,9 @@ impl Game {
         // each train in turn works at its stop, looks at the blocks and moves
         let mut lists = self.block_lists();
         for i in self.trains_in_order() {
+            if std::mem::take(&mut self.trains[i].leaves) {
+                self.let_go(i);
+            }
             let lead = self.lead(i);
             self.trains[i].check_arrival(&self.net, lead);
             self.serve_stop(i);
@@ -2305,7 +2304,9 @@ impl Game {
             if t.state == TrainState::Running || (t.state == TrainState::Stopped(1) && !t.departing()) {
                 self.block_control(i, &lists);
             }
-            if self.trains[i].step(&self.net) {
+            if self.trains[i].leaves {
+                self.trains[i].moved = 0.0;
+            } else if self.trains[i].step(&self.net) {
                 self.speed_check(i);
             }
             for l in &mut lists {
@@ -2315,8 +2316,8 @@ impl Game {
         }
     }
 
-    /// The stop train `i` stands at, until there is nothing left to do; then it turns to the next
-    /// leg, which it starts a step later.
+    /// The stop train `i` stands at, until there is nothing left to do; then it leaves as its next
+    /// step begins.
     fn serve_stop(&mut self, i: usize) {
         if self.trains[i].serving.is_some() && std::mem::take(&mut self.trains[i].arrived) && self.trains[i].owner != 0 {
             let t = &self.trains[i];
@@ -2343,11 +2344,17 @@ impl Game {
         if busy {
             return;
         }
-        let (routing, lead) = (self.routing, self.lead(i));
         let t = &mut self.trains[i];
         t.part_loaded.clear();
-        t.request = None;
-        t.state = TrainState::Stopped(2);
+        (t.request, t.leaves) = (None, true);
+    }
+
+    /// Train `i` leaves its stop: it turns to the next leg, or begins its next loop.
+    /// Until now it stood as it had come in, so an order or a new engine in between found it so.
+    fn let_go(&mut self, i: usize) {
+        let (routing, lead) = (self.routing, self.lead(i));
+        let t = &mut self.trains[i];
+        t.state = TrainState::Stopped(1);
         t.lead = lead;
         let begins = t.loop_ends() && (self.begin_anew(i) || self.trains[i].begin_loop(&self.net));
         let t = &mut self.trains[i];
@@ -3681,6 +3688,23 @@ mod tests {
         assert!(busy(&g));
     }
 
+    /// A train served at its stop stands there as it came in until its next step. Turned a step
+    /// early it would stand on other blocks and hold up its neighbours.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_served_train_turns_only_in_its_next_step() {
+        let (mut g, _) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.leg == 1 && t.serving.is_some());
+        let (way, at) = (g.trains[0].route().to_vec(), g.trains[0].dist);
+        steps_until(&mut g, |t| t.leaves);
+        let t = &g.trains[0];
+        assert_eq!((t.leg, t.route(), t.dist, t.serving.is_some(), t.moved), (1, &way[..], at, true, 0.0));
+        g.step();
+        let t = &g.trains[0];
+        assert_eq!((t.leg, t.serving, t.leaves, t.under_way(), t.moved > 0.0), (0, None, false, true, true));
+    }
+
     /// Stops added just as a train is let go from the last one it had come before the way back
     /// to the first: only the next step carries that out.
     #[test]
@@ -3688,11 +3712,11 @@ mod tests {
     fn new_stops_come_first_as_a_train_leaves_its_last() {
         let (mut g, far) = line_of_three();
         g.buy_train(0, 1, &[]).unwrap();
-        steps_until(&mut g, |t| t.leg == 0 && t.arrivals > 0 && t.serving.is_none());
+        steps_until(&mut g, |t| t.leg == 1 && t.leaves);
         let stood = past_stop(&g, 1);
         assert_eq!(g.set_route(0, &[0, 1, far, 1], &vec![StopPlan::default(); 4]).unwrap(), 0);
         let t = &g.trains[0];
-        assert_eq!((t.leg, t.stations, t.waiting.is_none()), (2, [1, far], true));
+        assert_eq!((t.leg, t.stations, t.waiting.is_none()), (1, [0, 1], true));
         assert!((past_stop(&g, 1) - stood).abs() < 0.1, "{} {stood}", past_stop(&g, 1));
         for stop in [far, 1, 0, 1, far] {
             steps_until(&mut g, |t| t.stations[1] == stop && t.under_way());
@@ -5961,12 +5985,10 @@ mod tests {
         g.demo("Wilmington", "Dover").unwrap();
         let pass = g.world.goods.iter().position(|x| x.name == "Passengers").unwrap();
         g.buy_train(0, 1, &[pass; 4]).unwrap();
-        for _ in 0..20_000 {
-            g.step();
-            if g.trains[0].stays && g.trains[0].serving.is_none() {
-                break;
-            }
-        }
+        steps_until(&mut g, |t| t.leaves && t.loop_ends());
+        // (it would stand so for longer than this step with another train in the block ahead)
+        g.trains[0].leaves = false;
+        g.let_go(0);
         let t = &g.trains[0];
         assert!(t.stays && t.serving.is_none());
         let mut u = t.clone();
