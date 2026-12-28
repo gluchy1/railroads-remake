@@ -18,12 +18,17 @@ There are two versions:
 
 ## Download
 
+You need the original game. On Windows, use the Steam, GOG or disc version. On a Mac, install the Mac version from Steam.
+
 | | Windows | macOS |
 |---|---|---|
 | **Classic** | [Download](../../releases/latest/download/Railroads-RE-windows.zip) | [Download](../../releases/latest/download/Railroads-RE-macos.zip) |
 | **Extended** | [Download](../../releases/download/v0.2.0-next.3/Railroads-RE-Extended-windows.zip) | [Download](../../releases/download/v0.2.0-next.3/Railroads-RE-Extended-macos.zip) |
 
-Follow the [**installation guide**](docs/getting-the-game-data.md) to set up the game. The keys are listed in
+If you are not sure which one to get, start with Classic. Extended is experimental and less tested. You can have both.
+
+The downloads are not signed, so Windows and macOS block them the first time. The
+[**installation guide**](docs/getting-the-game-data.md) shows what to click. The keys are listed in
 [**Controls**](docs/controls.md). All versions are on the [**Releases**](../../releases) page.
 
 <p align="center">
@@ -71,6 +76,7 @@ To create your own mod, see the [**modding guide**](docs/modding.md).
 - No guided tutorial
 - English only
 - GOG version not tested
+- No holiday map and no films with the Mac version
 
 ## Copyright
 
