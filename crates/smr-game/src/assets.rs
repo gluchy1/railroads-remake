@@ -41,7 +41,7 @@ impl Assets {
         if let Some(map) = crate::files::map(install) {
             index.extend(map.files().map(|(name, p)| (name.to_string(), Source::Loose(p.to_path_buf()))));
         }
-        // the strongest folder first: its loose files, then its archives (of updates the newest)
+        // the strongest folder first: its loose files, then its archives, of which the newest file counts
         for root in crate::files::Folder::new(install, "Assets").all() {
             let mut files = Vec::new();
             walk(root, &mut files);
@@ -67,10 +67,16 @@ impl Assets {
                         continue;
                     }
                 };
-                for (k, e) in a.entries.iter().enumerate() {
-                    own.entry(base_name(&e.name)).or_insert(Source::Packed(archives.len(), k));
-                }
                 archives.push(a);
+                let packed = |b: usize, k: usize| &archives[b].entries[k];
+                let b = archives.len() - 1;
+                for (k, e) in archives[b].entries.iter().enumerate() {
+                    let older = |s: &Source| matches!(*s, Source::Packed(b, k) if packed(b, k).timestamp < e.timestamp);
+                    let name = base_name(&e.name);
+                    if own.get(&name).is_none_or(older) {
+                        own.insert(name, Source::Packed(b, k));
+                    }
+                }
             }
             own.into_iter().for_each(|(name, from)| {
                 index.entry(name).or_insert(from);
@@ -100,6 +106,15 @@ impl Assets {
             Source::Loose(p) => Ok(std::fs::read(p)?),
             Source::Packed(a, k) => self.archives[*a].read_entry(*k),
         }
+    }
+
+    /// The small picture of a good for lines of text: the game has them in a folder of their own
+    /// (`folder`), mods also among the rest.
+    pub fn good_icon(&self, folder: &crate::files::Folder, name: &str) -> Option<crate::dds::Rgba> {
+        std::fs::read(folder.join(name))
+            .or_else(|_| self.read(name).map_err(std::io::Error::other))
+            .ok()
+            .and_then(|b| crate::tga::decode(&b))
     }
 
     /// All indexed names ending with `ext` (lowercase, e.g. ".nif").
@@ -137,6 +152,40 @@ pub fn kfm_model(kfm: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::world::install_dir;
+
+    /// An archive of small files: name, time and the bytes.
+    fn archive(files: &[(&str, u64, &[u8])]) -> Vec<u8> {
+        let mut head = [&4u32.to_le_bytes()[..], b"FPK_\0", &(files.len() as u32).to_le_bytes()].concat();
+        let padded = |n: &str| n.len().next_multiple_of(4);
+        let mut at = head.len() + files.iter().map(|f| 20 + padded(f.0)).sum::<usize>();
+        for (name, time, bytes) in files {
+            head.extend((name.len() as u32).to_le_bytes());
+            head.extend(name.bytes().map(|b| b + 1));
+            let gap = padded(name) - name.len();
+            head.extend((0..gap).map(|k| if k == 0 { gap as u8 } else { 0 }));
+            head.extend(time.to_le_bytes());
+            head.extend((bytes.len() as u32).to_le_bytes());
+            head.extend((at as u32).to_le_bytes());
+            at += bytes.len();
+        }
+        files.iter().for_each(|f| head.extend(f.2));
+        head
+    }
+
+    #[test]
+    fn the_newest_of_files_in_archives_counts() {
+        let top = std::env::temp_dir().join(format!("smr-archives-{}", std::process::id()));
+        std::fs::create_dir_all(top.join("Assets")).unwrap();
+        let put = |name: &str, files: &[(&str, u64, &[u8])]| std::fs::write(top.join("Assets").join(name), archive(files)).unwrap();
+        put("Patch0.FPK", &[("Car.kfm", 9, b"new"), ("same.dds", 5, b"first")]);
+        put("Trains0.FPK", &[("car.kfm", 8, b"old"), ("same.dds", 5, b"last"), ("one.nif", 1, b"one")]);
+        put("Update_1.FPK", &[("one.nif", 1, b"update")]);
+        let a = Assets::open(&top).unwrap();
+        let read = |name: &str| String::from_utf8(a.read(name).unwrap()).unwrap();
+        let all = ["car.kfm", "same.dds", "one.nif"].map(read);
+        std::fs::remove_dir_all(&top).unwrap();
+        assert_eq!(all, ["new", "last", "update"]);
+    }
 
     #[test]
     #[ignore = "needs the original game"]

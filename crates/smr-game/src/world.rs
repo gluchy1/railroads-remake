@@ -1053,8 +1053,9 @@ impl Names {
     pub fn load(install: &Path, theirs: Option<&Path>) -> Self {
         const COMMON: &str = "Names_ENU.xml";
         let mut all = Self::default();
-        let common = file(install, &format!("Assets/Localization/{COMMON}"));
-        let lists = std::iter::once(common).chain(crate::files::lists(install, COMMON)).chain(theirs.map(Path::to_path_buf));
+        // (installers of mods leave a list with their names among the other lists)
+        let common = ["Localization", "XML"].map(|dir| file(install, &format!("Assets/{dir}/{COMMON}")));
+        let lists = common.into_iter().chain(crate::files::lists(install, COMMON)).chain(theirs.map(Path::to_path_buf));
         lists.filter_map(|p| read_xml(&p).ok()).for_each(|x| all.add(&x.tree));
         all
     }

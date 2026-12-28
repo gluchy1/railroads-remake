@@ -540,7 +540,15 @@ pub fn init_kit(install: &Path) {
 
 /// The goods' icons come from here, of a player's map its own first.
 pub fn goods_of(install: &Path) {
-    ICONS.with(|c| *c.borrow_mut() = (Some(Folder::new(install, "Resource/Railroad/GoodIcons")), HashMap::new()));
+    let found = Assets::open(install).ok().map(|a| (Folder::new(install, "Resource/Railroad/GoodIcons"), a));
+    ICONS.with(|c| *c.borrow_mut() = GoodIcons { found, read: HashMap::new() });
+}
+
+/// The small pictures of goods that stand in lines of text.
+#[derive(Default)]
+struct GoodIcons {
+    found: Option<(Folder, Assets)>,
+    read: HashMap<String, Option<Texture2D>>,
 }
 
 /// The shadow a pixel down and right of the theme's light letters (`TextShadow_Default`).
@@ -1417,23 +1425,24 @@ pub fn bar(tex: &mut UiTex, r: Rect, cell: u8) {
 }
 
 thread_local! {
-    static ICONS: std::cell::RefCell<(Option<Folder>, HashMap<String, Option<Texture2D>>)> = std::cell::RefCell::new((None, HashMap::new()));
+    static ICONS: std::cell::RefCell<GoodIcons> = std::cell::RefCell::default();
 }
 
 /// Draw the icon of `good` (`szGTMLIcon`) in a `size` square at (x, y); false when there is none.
 pub fn good_icon(good: &smr_game::world::Good, x: f32, y: f32, size: f32) -> bool {
     ICONS.with(|c| {
         let mut c = c.borrow_mut();
-        let Some(dir) = c.0.clone() else { return false };
-        let t =
-            c.1.entry(good.pictures.text.clone())
-                .or_insert_with(|| {
-                    let img = decode_tga(&std::fs::read(dir.join(&good.pictures.text)).ok()?)?;
-                    let t = Texture2D::from_rgba8(img.width as u16, img.height as u16, &img.pixels);
-                    t.set_filter(FilterMode::Linear);
-                    Some(t)
-                })
-                .clone();
+        let GoodIcons { found, read } = &mut *c;
+        let t = read
+            .entry(good.pictures.text.clone())
+            .or_insert_with(|| {
+                let (folder, assets) = found.as_ref()?;
+                let img = assets.good_icon(folder, &good.pictures.text)?;
+                let t = Texture2D::from_rgba8(img.width as u16, img.height as u16, &img.pixels);
+                t.set_filter(FilterMode::Linear);
+                Some(t)
+            })
+            .clone();
         match t {
             Some(t) => {
                 draw_texture_ex(&t, x, y, WHITE, DrawTextureParams { dest_size: Some(vec2(size, size)), ..Default::default() });

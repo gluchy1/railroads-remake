@@ -75,6 +75,18 @@ pub fn is_map(folder: &Path) -> bool {
     !scenarios_in(folder).is_empty()
 }
 
+/// Does it hold more than one map in its folder `UserMaps`?
+pub fn several(folder: &Path) -> bool {
+    let inside = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    inside(folder).iter().filter(|p| is_shelf(p)).flat_map(|p| inside(p)).filter(|p| p.is_dir() && is_map(p)).count() > 1
+}
+
+/// A folder `UserMaps` with maps in folders of their own.
+fn is_shelf(folder: &Path) -> bool {
+    let named = folder.file_name().is_some_and(|n| n.eq_ignore_ascii_case("UserMaps"));
+    named && folder.is_dir() && scenarios_in(folder).iter().all(|s| s.contains('/'))
+}
+
 /// The scenarios an archive or a folder holds. An archive is asked once.
 fn inside(place: &Path) -> Vec<String> {
     type Asked = Vec<(PathBuf, Option<SystemTime>, Vec<String>)>;
@@ -112,11 +124,12 @@ fn places(top: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     for p in inside(top) {
         if is_archive(&p) {
             out.push(p);
-        } else if p.is_dir() {
-            let shelf = inside(&p).any(|q| is_archive(&q));
+        } else if p.is_dir() && !files::is_mod(&p) {
+            // (the maps of a mod are found with it)
+            let shelf = is_shelf(&p) || inside(&p).any(|q| is_archive(&q));
             if !shelf && is_map(&p) {
                 out.push(p);
-            } else if depth > 0 && !files::is_mod(&p) {
+            } else if depth > 0 {
                 places(&p, depth - 1, out);
             }
         }
@@ -295,15 +308,28 @@ mod tests {
             "d/e/RRT_Scenario_E.xml",
             "mod/CustomAssets/x.nif",
             "mod/UserMaps/f.7z",
+            "big/CustomAssets/x.nif",
+            "big/UserMaps/g/RRT_Scenario_User_G.xml",
+            "big/UserMaps/h/RRT_Scenario_User_H.xml",
+            "one/CustomAssets/x.nif",
+            "one/UserMaps/i/RRT_Scenario_User_I.xml",
+            "UserMaps/j/RRT_Scenario_User_J.xml",
+            "UserMaps/k/RRT_Scenario_User_K.xml",
             "readme.txt",
         ] {
             file(name);
         }
         let mut all = Vec::new();
         places(&top, 2, &mut all);
-        std::fs::remove_dir_all(&top).unwrap();
         all.sort();
-        assert_eq!(all, ["a.7z", "d", "maps/b.7z", "maps/c"].map(|n| top.join(n)));
+        assert_eq!(all, ["UserMaps/j", "UserMaps/k", "a.7z", "d", "maps/b.7z", "maps/c", "one"].map(|n| top.join(n)));
+        // one with several maps is a mod, and they are found with it
+        assert_eq!(["mod", "big", "one", "d"].map(|n| files::is_mod(&top.join(n))), [true, true, false, false]);
+        all.clear();
+        places(&top.join("big/UserMaps"), 2, &mut all);
+        all.sort();
+        std::fs::remove_dir_all(&top).unwrap();
+        assert_eq!(all, ["g", "h"].map(|n| top.join("big/UserMaps").join(n)));
     }
 
     #[test]

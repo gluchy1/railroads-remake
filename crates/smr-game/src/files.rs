@@ -158,8 +158,8 @@ fn holding(top: &Path, parts: &[&str], depth: u32, out: &mut Vec<PathBuf>) {
         std::fs::read_dir(top).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     inside.sort();
     let is = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| parts.iter().any(|x| n.eq_ignore_ascii_case(x)));
-    if depth < DEPTH && crate::maps::is_map(top) {
-        // a player's map changes only its own game
+    if depth < DEPTH && crate::maps::is_map(top) && !(inside.iter().any(is) && crate::maps::several(top)) {
+        // a player's map changes only its own game (but a mod may bring several, unpacked too)
     } else if inside.iter().any(is) {
         out.push(top.to_path_buf());
         if depth == DEPTH {

@@ -166,7 +166,7 @@ pub fn check(install: &Path, world: &World) -> anyhow::Result<Vec<String>> {
             s.fault(&whose, "no wagon".into());
         }
         let p = &g.pictures;
-        if !p.text.is_empty() && std::fs::read(icons.join(&p.text)).ok().and_then(|b| crate::tga::decode(&b)).is_none() {
+        if !p.text.is_empty() && s.assets.good_icon(&icons, &p.text).is_none() {
             s.fault(&whose, format!("no {} among the icons", p.text));
         }
         [&p.large, &p.small, &p.tiny, &p.cars[0].0, &p.cars[1].0].into_iter().for_each(|p| s.picture(&whose, p));
