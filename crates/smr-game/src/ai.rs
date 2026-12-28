@@ -1602,10 +1602,30 @@ impl Game {
         self.apart.get(&(a, b)).copied().unwrap_or_else(|| self.station_distance(a, b))
     }
 
+    /// What becomes of `good` on a run from station `a` to `b`. The original looks at a railroad's
+    /// stations in their order and does not forget from one to the next what they make, so it is the
+    /// first of `among` up to `b`, connected with `a`, that makes anything of it: `b` may only use it up.
+    fn ai_made(&self, a: usize, b: usize, good: usize, among: &[usize]) -> Vec<usize> {
+        let made = |s: usize| -> Vec<usize> {
+            let there = self.station_producers(s);
+            let of = there.iter().flat_map(|&q| &self.producers[q].recipes).filter(|r| r.input == Some(good));
+            of.filter_map(|r| r.output).collect()
+        };
+        if self.ours() {
+            return made(b);
+        }
+        let place = |s: usize| self.net.stations[s].slot;
+        let mut first: Vec<usize> = among.iter().copied().filter(|&s| s != a && s != b && place(s) < place(b)).collect();
+        first.sort_by_key(|&s| place(s));
+        first.push(b);
+        let first = first.into_iter().find_map(|s| made(s).first().copied().filter(|_| s == b || self.net.route(a, s).is_some()));
+        first.into_iter().collect()
+    }
+
     /// Score of running from station `a` to `b`: the dearest good waiting at `a`
     /// that `b` takes (or the mean of it and what `b` makes of it, if dearer; before 1.1 that
     /// alone), × the distance factor; and what the missions add to one above 0.
-    fn ai_run_score(&self, p: usize, w: &[f32], a: usize, b: usize) -> (f32, f32) {
+    fn ai_run_score(&self, p: usize, w: &[f32], a: usize, b: usize, among: &[usize]) -> (f32, f32) {
         let there = self.station_producers(b);
         let f = distance_factor(self.ai_run_long(a, b));
         let mut best = 0.0f32;
@@ -1613,8 +1633,7 @@ impl Game {
             if self.ai_waiting(a, g) <= 0.0 || !there.iter().any(|&q| self.producers[q].accepts(g)) {
                 continue;
             }
-            let made = there.iter().flat_map(|&q| &self.producers[q].recipes).filter(|r| r.input == Some(g)).filter_map(|r| r.output);
-            let v = made.map(|o| (w[o] * 0.001 + w[g] * 0.001) * 0.5).fold(w[g] * 0.001, f32::max);
+            let v = self.ai_made(a, b, g, among).into_iter().map(|o| (w[o] * 0.001 + w[g] * 0.001) * 0.5).fold(w[g] * 0.001, f32::max);
             best = best.max(v * f);
         }
         if best <= 0.0 {
@@ -1634,9 +1653,10 @@ impl Game {
     /// The best station of `among` connected with `s` for a train of `s`, missions counted in:
     /// where it goes to, or with `into` where it comes from. (score, missions' part, station)
     fn ai_partner(&self, p: usize, w: &[f32], s: usize, into: bool, among: &[usize]) -> Option<(f32, f32, usize)> {
+        let mine = self.stations_of(p);
         let mut best: Option<(f32, f32, usize)> = None;
         for &o in among.iter().filter(|&&o| o != s) {
-            let (v, more) = if into { self.ai_run_score(p, w, o, s) } else { self.ai_run_score(p, w, s, o) };
+            let (v, more) = if into { self.ai_run_score(p, w, o, s, &mine) } else { self.ai_run_score(p, w, s, o, among) };
             if v + more > best.map_or(0.0, |b| b.0 + b.1) && self.net.route(s, o).is_some() {
                 best = Some((v, more, o));
             }
@@ -1804,6 +1824,7 @@ impl Game {
     /// visit: then its stops stay as they are. From one too far down the list it does
     /// not count, and the next best is not looked for.
     fn ai_detour(&self, p: usize, w: &[f32], i: usize, s: usize) -> Option<Vec<usize>> {
+        let mine = self.stations_of(p);
         let mut stops = self.trains[i].stops.clone();
         let mut near = stops.clone();
         near.sort_by_key(|&x| self.net.stations[x].slot);
@@ -1811,7 +1832,7 @@ impl Game {
         let sum = |(v, more): (f32, f32)| v + more;
         let mut best: Option<(f32, usize)> = None;
         for &x in near.iter().filter(|&&x| self.net.route(s, x).is_some()) {
-            let v = sum(self.ai_run_score(p, w, s, x));
+            let v = sum(self.ai_run_score(p, w, s, x, &mine));
             if best.is_none_or(|b| v > b.0) {
                 best = Some((v, x));
             }
@@ -2460,17 +2481,53 @@ mod tests {
         g.actor = 1;
         g.players[1].cash = 5_000_000;
         let (a, b, _) = g.demo_freight(None).unwrap();
-        let (apart, score) = (g.station_distance(a, b), g.ai_run_score(1, &g.ai_weights(), a, b));
+        let (apart, score) = (g.station_distance(a, b), g.ai_run_score(1, &g.ai_weights(), a, b, &[a, b]));
         g.ai_note_runs(1, &[a]);
         let at = g.station_xyz(b);
         g.net.stations[b].moved = Some([at[0] + 700.0, at[1], at[2]]);
         assert!((g.station_distance(a, b) - apart).abs() > 10.0);
         g.ai_note_runs(1, &[a, b]);
-        assert_eq!((g.ai_run_long(a, b), g.ai_run_score(1, &g.ai_weights(), a, b)), (apart, score));
+        assert_eq!((g.ai_run_long(a, b), g.ai_run_score(1, &g.ai_weights(), a, b, &[a, b])), (apart, score));
         assert_eq!(g.ai_run_long(b, a), g.station_distance(b, a), "the way back is seen only now");
         // a station that goes takes its runs along
         g.remove_station(b);
         assert!(g.apart.is_empty());
+    }
+
+    /// What one station of a railroad makes of a good counts at those after it that take the good too.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_run_counts_what_the_stations_before_make() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        let (a, b, good) = g.demo_freight(None).unwrap();
+        // beside the station that makes something dear of it stands one where it is only used up
+        let there = g.station_producers(b);
+        let city = (0..g.world.cities.len()).find(|c| !there.contains(c)).unwrap();
+        let mut s = g.net.stations[b].clone();
+        (s.serves, s.slot) = (crate::network::Serves::City(city), g.net.free_slot(1));
+        g.net.stations.push(s);
+        let c = g.net.stations.len() - 1;
+        let w = g.ai_weights();
+        let dear = (0..w.len()).max_by(|&x, &y| w[x].total_cmp(&w[y])).unwrap();
+        assert!(w[dear] > w[good]);
+        let like = g.producers[there[0]].recipes[0].clone();
+        let turns = |output: Option<usize>| crate::producers::Recipe { input: Some(good), output, stock_out: 0.0, ..like.clone() };
+        for q in there.iter().copied().chain(g.station_producers(c)) {
+            g.producers[q].recipes.retain(|r| r.input != Some(good));
+        }
+        g.producers[there[0]].recipes.push(turns(Some(dear)));
+        g.producers[city].recipes.push(turns(None));
+        let score = |g: &Game, to: usize, among: &[usize]| g.ai_run_score(1, &w, a, to, among).0;
+        let (made, plain) = (score(&g, b, &[a, b, c]), score(&g, c, &[a, c]));
+        assert!(made > plain && plain > 0.0);
+        assert_eq!(score(&g, c, &[a, b, c]), made, "the station before it makes something of it");
+        // the other way round it does not
+        let place = g.net.stations[b].slot;
+        g.net.stations[b].slot = std::mem::replace(&mut g.net.stations[c].slot, place);
+        assert_eq!((score(&g, c, &[a, b, c]), score(&g, b, &[a, b, c])), (plain, made));
     }
 
     /// Since 1.1 it is the freight nobody takes that asks for a train, not a station without one.
@@ -2496,7 +2553,7 @@ mod tests {
         g.producers = kept;
         lie(&mut g, 4.0);
         let (score, from, to) = g.ai_train_wanted(1).expect("a train for the freight");
-        let v = g.ai_run_score(1, &g.ai_weights(), a, b).0;
+        let v = g.ai_run_score(1, &g.ai_weights(), a, b, &[a, b]).0;
         assert_eq!((score, from, to), (5 * v as i64, a, b));
         // it is bought even if another train has taken the freight by then
         let kept = g.producers.clone();
