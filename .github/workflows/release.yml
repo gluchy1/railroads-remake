@@ -1,5 +1,5 @@
-# Builds the packages for a version tag and prepares a draft release: Classic from a tag on main, Extended as a
-# pre-release from a tag like v0.2.0-next.1 on next. The maintainer publishes it by hand.
+# Builds the packages for a version tag. Both versions share one release: the tag of Classic on main prepares a draft,
+# then the tag of Extended on next adds its packages to it. The maintainer publishes it by hand.
 # The job that may write to the repository runs no project code.
 name: Release
 
@@ -15,6 +15,10 @@ on:
 
 permissions:
   contents: read
+
+# One tag at a time, so that Extended finds the finished draft of Classic. Only one more can wait.
+concurrency:
+  group: ${{ github.ref_type == 'tag' && 'release' || github.run_id }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -123,9 +127,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: |
-          sed -i "s#@TREE@#https://github.com/$GITHUB_REPOSITORY/blob/$TAG#g" .github/scripts/release-notes.md
-          . packaging/edition.sh
-          pre=""; case "$TAG" in *-*) pre="--prerelease" ;; esac
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag $pre \
-            --title "$(echo "$name" | sed 's/Railroads-RE/railroads-re/; s/-Extended/ Extended/') $TAG" --notes-file .github/scripts/release-notes.md dist/*
+        run: sh .github/scripts/draft-release.sh

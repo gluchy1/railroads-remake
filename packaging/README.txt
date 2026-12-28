@@ -3,8 +3,10 @@ railroads-re
 
 An open-source remake of Sid Meier's Railroads! (2006).
 You need the original game. No game files are included.
+On a Mac, the Mac version from Steam is enough.
 
-Windows   Run Railroads-RE.exe.
+Windows   Run Railroads-RE.exe. It is not signed, so Windows blocks it the
+          first time: click "More info", then "Run anyway".
 macOS     Move Railroads-RE.app to Applications and open it. The app is not
           signed, so macOS blocks it the first time: open System Settings >
           Privacy & Security and click "Open Anyway".
