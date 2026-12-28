@@ -1450,7 +1450,9 @@ pub fn scenario_file(install: &Path, folder: &str) -> Result<PathBuf> {
     if let Some(map) = crate::files::map(install) {
         return Ok(map.scenario.clone());
     }
-    let it = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("RRT_Scenario") && n.ends_with(".xml"));
+    let it = |p: &PathBuf| {
+        p.file_name().and_then(|n| n.to_str()).map(str::to_lowercase).is_some_and(|n| n.starts_with("rrt_scenario") && n.ends_with(".xml"))
+    };
     scenario_folder(install, folder).list().into_iter().find(it).with_context(|| format!("{folder}: no RRT_Scenario*.xml"))
 }
 
@@ -1524,6 +1526,13 @@ impl ScenarioFiles {
     }
 }
 
+/// The Mac version has its folders in small letters; saved games and the menu know them like this.
+fn as_known(folder: String) -> String {
+    const KNOWN: [&str; 8] = ["France", "Germany", "Tutorial", "UK", "US_East", "US_Midwest", "US_Northwest", "US_Southwest"];
+    let several = (1..=8).map(|n| format!("Multiplayer_{n:02}"));
+    KNOWN.iter().map(|k| k.to_string()).chain(several).find(|k| k.eq_ignore_ascii_case(&folder)).unwrap_or(folder)
+}
+
 /// Scenario folders of the game with a scenario file: (folder, map name), sorted by folder.
 pub fn scenarios(install: &Path) -> Vec<(String, String)> {
     // (every folder of a player's map would answer with that map)
@@ -1532,9 +1541,11 @@ pub fn scenarios(install: &Path) -> Vec<(String, String)> {
         .list()
         .into_iter()
         .filter_map(|p| Some(p.file_name()?.to_str()?.to_string()))
+        // the holiday map, which only the Mac version brings, is not supported yet
+        .filter(|f| !f.eq_ignore_ascii_case("Santa"))
         .filter_map(|f| {
             let name = read_xml(&scenario_file(install, &f).ok()?).ok()?.tree.value("szMapName")?.to_string();
-            Some((f, name))
+            Some((as_known(f), name))
         })
         .collect();
     out.sort();

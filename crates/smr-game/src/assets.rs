@@ -47,7 +47,12 @@ impl Assets {
             walk(root, &mut files);
             files.sort();
             let packed = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("fpk"));
-            let (mut packs, loose): (Vec<_>, Vec<_>) = files.into_iter().partition(packed);
+            let (mut packs, mut loose): (Vec<_>, Vec<_>) = files.into_iter().partition(packed);
+            // the Mac version has its updates in folders: they come last, the newest at the end
+            loose.sort_by_key(|p| {
+                let top = p.strip_prefix(root).ok().and_then(|p| p.iter().next());
+                top.is_some_and(|t| t.to_string_lossy().to_lowercase().starts_with("update_"))
+            });
             packs.sort_by_key(|p| (!base_name(&p.to_string_lossy()).starts_with("update"), std::cmp::Reverse(p.clone())));
             let mut own = HashMap::new();
             for p in loose {

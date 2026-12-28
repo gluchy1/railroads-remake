@@ -930,7 +930,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(engines, 40);
+        // the Mac version has one more, the Holiday Special
+        assert_eq!(engines, 40 + usize::from(crate::locate::mac_version(&crate::world::install_dir())));
         // (the files themselves have a few misspelt ones)
         assert!(lost.len() * 20 < known, "{known} known, {lost:#?}");
     }

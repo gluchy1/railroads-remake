@@ -6178,7 +6178,8 @@ pub(crate) mod tests {
         assert_ne!(uk.world.engines[e].year, 1906, "must pick newest by Year, not ES1 at end of XML");
         uk.set_difficulty(0); // Train Table
         assert_eq!(uk.engines_for_sale().len(), uk.world.engines.len(), "Train Table unlocks all engines");
-        assert_eq!((uk.world.own_engines, uk.world.engines.len()), (12, 40), "the map's own and all the game has");
+        let all = 40 + usize::from(crate::locate::mac_version(&install));
+        assert_eq!((uk.world.own_engines, uk.world.engines.len()), (12, all), "the map's own and all the game has");
         uk.calendar.year = 1906;
         uk.new_engines();
         assert!(uk.news.is_empty(), "nothing is new with the Train Table");
