@@ -249,7 +249,7 @@ pub struct Train {
     #[serde(default)]
     pub new: bool,
     /// Bought, and on the list of no block yet: other trains do not see it until it moves, takes on a
-    /// car, or its railroad's lists are made anew ([`crate::game::Game::list_anew`]).
+    /// car, or its railroad's lists are made anew after its first step ([`crate::game::Game::list_anew`]).
     #[serde(default)]
     pub unlisted: bool,
     /// Car waiting in the station's queue for its cargo, with its place in line.

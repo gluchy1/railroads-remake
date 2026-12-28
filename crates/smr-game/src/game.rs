@@ -1771,6 +1771,7 @@ impl Game {
         ensure!(stops.iter().all(|&s| self.net.stations[s].owner == self.actor), "Trains can only stop at your stations");
         if let Some(mut t) = self.rerouted(i, stops).filter(|_| asked.unwrap_or(0) == 0) {
             *t.waiting.as_mut().map_or(&mut t.plan, |w| &mut w.1) = plan.to_vec();
+            t.unlisted = false;
             self.trains[i] = t;
             self.list_anew(self.actor);
             // where it halts at the stop ahead goes by its cars there and the track of the leg after;
@@ -2651,10 +2652,11 @@ impl Game {
         busy
     }
 
-    /// All trains of railroad `p` are written into their blocks anew, one just bought too:
-    /// with every change of its track, signals and routes, when it sells a train or one is stuck for long.
+    /// All trains of railroad `p` are written into their blocks anew: with every change of its
+    /// track, signals and routes, when it sells a train or one is stuck for long. One just bought is
+    /// among them once its first step has given it a way.
     fn list_anew(&mut self, p: usize) {
-        self.trains.iter_mut().filter(|t| t.owner == p).for_each(|t| t.unlisted = false);
+        self.trains.iter_mut().filter(|t| t.owner == p).for_each(|t| t.unlisted &= t.new);
     }
 
     /// Block occupancy: each train is in the blocks under its length, in
@@ -3790,6 +3792,10 @@ pub(crate) mod tests {
         assert!(busy(&g) && steps > 3, "{steps}");
         g.trains.clear();
         g.buy_train(0, 1, &[0]).unwrap();
+        // (its way comes with its first step)
+        g.list_anew(0);
+        assert!(!busy(&g));
+        g.step();
         assert!(!busy(&g));
         let p = g.net.stations[1].piece;
         g.place_signal(p, 300.0).unwrap();
