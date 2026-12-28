@@ -64,6 +64,13 @@ pub struct Game {
     pub calendar: Calendar,
     /// Cities (first) and industries with their recipe stocks.
     pub producers: Vec<Producer>,
+    /// Who makes what, as the rivals know it: what goes in and what comes out by a recipe,
+    /// and the places that had it as the game began or was opened, or as the industry was built.
+    pub(crate) makers: Vec<(Option<usize>, usize, Vec<usize>)>,
+    /// How far apart two joined stations of a rival were when it first looked at the run between them: it goes
+    /// by that as long as both stand, wherever a new platform has moved them since. Saves do not hold it, nor
+    /// do those of the original.
+    pub(crate) apart: std::collections::HashMap<(usize, usize), f32>,
     /// Market profile per good (index into `world.goods`).
     pub markets: Vec<Market>,
     /// Running industry auction and the queue behind it (`auction_tick`).
@@ -356,7 +363,7 @@ impl Game {
         let end_year = world.eras.last().map_or(0, |e| e.end.1);
         let met = world.eras.iter().map(|e| vec![false; e.conditions.len()]).collect();
         let plain = world.engines.iter().map(|e| (e.max_speed, e.speed0, e.power)).collect();
-        Self {
+        let mut g = Self {
             world,
             net: Network::default(),
             players: vec![crate::players::Player::human()],
@@ -364,6 +371,8 @@ impl Game {
             trains: Vec::new(),
             calendar: start,
             producers,
+            makers: Vec::new(),
+            apart: Default::default(),
             markets,
             auction: None,
             auction_queue: Vec::new(),
@@ -402,7 +411,9 @@ impl Game {
             rules: Default::default(),
             plain,
             liked: Vec::new(),
-        }
+        };
+        g.note_makers(0);
+        g
     }
 
     /// Build the cities up. In a new game this comes before anybody has track.
@@ -503,8 +514,8 @@ impl Game {
 
     /// The price of a plan that cannot be laid, when that is more than there is in cash.
     pub fn too_dear<'a>(&self, e: &'a anyhow::Error) -> Option<&'a [Quote]> {
-        let q = &e.downcast_ref::<crate::network::Refused>()?.price;
-        (q.iter().map(|q| q.total).sum::<i64>() > self.players[self.actor].cash).then_some(q)
+        let r = e.downcast_ref::<crate::network::Refused>().filter(|r| r.why != crate::network::Refused::BRIDGE)?;
+        (r.price.iter().map(|q| q.total).sum::<i64>() > self.players[self.actor].cash).then_some(&r.price)
     }
 
     /// Price of an engine for the acting player (trunc(cost · fTrainCostModifier)).
@@ -672,6 +683,8 @@ impl Game {
         }
         g.calendar = f.calendar;
         g.producers = f.producers;
+        g.makers.clear();
+        g.note_makers(0);
         // a good that a mod has added since begins its market now
         for (m, k) in f.markets.into_iter().zip(now) {
             g.markets[k] = m;
@@ -1645,6 +1658,8 @@ impl Game {
                 *x = renum(*x);
             }
         }
+        let runs = std::mem::take(&mut self.apart).into_iter().filter(|((a, b), _)| *a != s && *b != s);
+        self.apart = runs.map(|((a, b), d)| ((renum(a), renum(b)), d)).collect();
         self.players.iter_mut().for_each(|p| p.ai_state.station_gone(s, moved));
     }
 
@@ -1889,6 +1904,36 @@ impl Game {
         self.net.builder = self.actor;
         let q = self.quote(from, to)?;
         self.check_through(&q)?;
+        self.lay(from, to, q, share)
+    }
+
+    /// A rival's joint between a platform and the line beside it ([`crate::network::Network::quote_joint`]).
+    pub(crate) fn lay_joint(&mut self, from: NodeId, to: Target) -> Result<NodeId> {
+        let to = self.resolve_target(to)?;
+        let Target::Node(n) = to else { bail!("a joint ends on track") };
+        self.net.builder = self.actor;
+        let q = self.with_price(self.net.quote_joint(&self.world, from, n, self.calendar.year, self.actor))?;
+        self.lay(from, to, q, None)?;
+        self.drop_station_signals();
+        Ok(n)
+    }
+
+    /// A rival's line between two ends of track. One that costs more than its `cash` is laid whether it
+    /// may be or not: with its debt it builds it like that, else it only
+    /// saves up for it, and asks again once it has the money.
+    pub(crate) fn lay_line(&mut self, from: NodeId, to: NodeId, cash: i64) -> Result<NodeId> {
+        self.build_track(from, Target::Node(to)).or_else(|e| match e.downcast::<crate::network::Refused>()? {
+            mut r if r.price.len() == 1 && r.price[0].total > cash => {
+                let n = self.lay(from, Target::Node(to), r.price.remove(0), None)?;
+                self.drop_station_signals();
+                Ok(n)
+            }
+            r => Err(r.into()),
+        })
+    }
+
+    /// Pay for the track quoted and lay it.
+    fn lay(&mut self, from: NodeId, to: Target, q: Quote, share: Option<(i64, i64)>) -> Result<NodeId> {
         let double = share.is_some();
         let share = share.unwrap_or_else(|| Quote::shares(std::slice::from_ref(&q), self.actor != 0));
         self.spend("Track".into(), share.0 * q.plan.len() as i64)?;
@@ -1929,6 +1974,18 @@ impl Game {
         self.net.builder = self.actor;
         let q = quote(self, to)?;
         self.check_through(&q)?;
+        self.lay_free(to, q, share, joins)
+    }
+
+    /// A rival's platform between two free ends: nothing is asked of it.
+    pub(crate) fn lay_platform(&mut self, start: [f32; 3], h0: f32, to: Target) -> Result<NodeId> {
+        self.net.builder = self.actor;
+        let q = self.with_price(self.net.quote_plain(&self.world, start, h0, to, self.calendar.year, self.actor))?;
+        self.lay_free(to, q, None, true)
+    }
+
+    /// Pay for the track quoted from a free point and lay it.
+    fn lay_free(&mut self, to: Target, q: Quote, share: Option<(i64, i64)>, joins: bool) -> Result<NodeId> {
         let share = share.unwrap_or_else(|| Quote::shares(std::slice::from_ref(&q), self.actor != 0));
         self.spend("Track".into(), share.0 * q.plan.len() as i64)?;
         let first = self.net.pieces.len();
@@ -2006,9 +2063,12 @@ impl Game {
     /// 0.25, when another stop accepts it; goods by price, highest first; up to ceil(demand) cars
     /// each within min(8, 2 + ⌊Power/2⌋) cars, skipping a good once one more car would drop the
     /// top speed, at its age, below (3.4 + 2.1·min(1, (Power−2)·0.2))·MaxSpeed.
-    fn auto_consist(&self, at: usize, others: &[usize], engine: &Engine, age: u32, aboard: &[crate::economy::Car]) -> (Vec<usize>, bool) {
+    fn auto_consist(&self, leg: usize, stops: &[usize], engine: &Engine, age: u32, aboard: &[crate::economy::Car]) -> (Vec<usize>, bool) {
+        let at = stops[leg];
         let here = self.station_producers(at);
-        let there: Vec<usize> = others.iter().filter(|&&s| s != at).flat_map(|&s| self.station_producers(s)).collect();
+        // (stops are told apart by their place on the route, not by the station; ours by the station)
+        let other = |k: &usize| if self.ours() { stops[*k] != at } else { *k != leg };
+        let there: Vec<usize> = (0..stops.len()).filter(other).flat_map(|k| self.station_producers(stops[k])).collect();
         let mut demand: Vec<(usize, f32, i32)> = Vec::new();
         let mut whole = 0;
         for g in 0..self.world.goods.len() {
@@ -2334,7 +2394,7 @@ impl Game {
             let leg = t.leg;
             let actor = std::mem::replace(&mut self.actor, t.owner);
             let t = &self.trains[i];
-            let (mut cars, more) = self.auto_consist(t.stations[1], &t.stops, &t.engine, t.counter, &t.cars);
+            let (mut cars, more) = self.auto_consist(leg, &t.stops, &t.engine, t.counter, &t.cars);
             // nothing to take: the list of the stop it comes from, which as a loop begins is this one
             if cars.is_empty() && t.arrivals > 0 && !t.begun {
                 cars = t.plan.get((leg + t.stops.len() - 1) % t.stops.len()).map(|p| p.cars.clone()).unwrap_or_default();
@@ -2924,7 +2984,13 @@ impl Game {
         for r in fresh {
             match p.recipes.iter_mut().find(|o| (o.input, o.output) == (r.input, r.output)) {
                 Some(o) => (o.ratio, o.max) = (r.ratio, r.max),
-                None => p.recipes.push(r),
+                None => {
+                    // (the rivals are not told that the city makes it now)
+                    if let Some(out) = r.output.filter(|&o| !self.makers.iter().any(|m| (m.0, m.1) == (r.input, o))) {
+                        self.makers.push((r.input, out, Vec::new()));
+                    }
+                    p.recipes.push(r);
+                }
             }
         }
         p.level = level;
@@ -3027,7 +3093,7 @@ impl Game {
 
     /// One world tick of the auction manager (`auction_tick`).
     fn auction_tick(&mut self) {
-        if self.auction.is_none() && !self.auction_queue.is_empty() {
+        if self.auction.is_none() && self.auction_queue.first().is_some_and(|a| a.since < self.ticks) {
             let a = self.auction_queue.remove(0);
             self.auction = Some(Auction { since: self.ticks, ..a });
             self.waiting = false;
@@ -3093,6 +3159,7 @@ impl Game {
         p.holder = Some(self.actor);
         p.price = cost;
         self.producers.push(p);
+        self.note_makers(self.producers.len() - 1);
         Ok(i)
     }
 
@@ -5108,6 +5175,21 @@ pub(crate) mod tests {
     }
 
     /// The button of a lot is off while its auction waits behind another, not while it runs.
+    /// A patent drawn in one tick is up for auction two ticks later: the order is carried out after the
+    /// next tick, and the auctions have their turn before that.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_patent_comes_up_two_ticks_after_its_draw() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.offer_patent();
+        let begun = [1, 1, 1].map(|n| {
+            g.ticks += n;
+            g.auction_tick();
+            g.auction.is_some()
+        });
+        assert_eq!(begun, [false, true, true]);
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn a_second_auction_waits_for_the_first() {
@@ -6837,6 +6919,33 @@ pub(crate) mod tests {
         assert_eq!((h.world.engines.len(), h.trains[0].engine.name.as_str()), (40, "Golden State"), "the map's newest from before 1949");
     }
 
+    /// What a rival's train takes has to be wanted at another stop of its route. The stops are told
+    /// apart by their place there, so a station called at again counts too.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_station_called_at_twice_counts_as_another_stop() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        g.producers.iter_mut().for_each(|p| p.recipes.clear());
+        let coal = g.world.goods.iter().position(|x| x.name == "Coal").unwrap();
+        let r = |input, output, stock_out| crate::producers::Recipe {
+            input,
+            output,
+            ratio: 1.0,
+            max: 4.0,
+            stock_in: 0.0,
+            stock_out,
+            worked: 0.0,
+        };
+        let home = g.station_producers(0)[0];
+        g.producers[home].recipes = vec![r(None, Some(coal), 2.0), r(Some(coal), None, 0.0)];
+        assert!(g.producers[home].accepts(coal));
+        let engine = g.world.engines.iter().max_by(|a, b| a.power.total_cmp(&b.power)).unwrap().clone();
+        let cars = |leg: usize, stops: &[usize]| g.auto_consist(leg, stops, &engine, 0, &[]).0;
+        assert!(cars(0, &[0, 1]).is_empty());
+        assert_eq!(cars(0, &[0, 1, 0]), [coal, coal]);
+        assert!(cars(1, &[0, 1, 0]).is_empty());
+    }
     #[test]
     #[ignore = "needs the original game"]
     fn ai_train_refreshes_auto_consist_at_stop() {

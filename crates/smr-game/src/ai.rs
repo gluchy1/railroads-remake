@@ -152,9 +152,10 @@ pub struct AiState {
     pub dropped: bool,
     /// Lines that could not be laid (station, from, to, try), with the ends a second try
     /// starts from and where the first was to end, on the map as `failed_on` says:
-    /// laying them again only to fail the same way costs ~100 ms each.
+    /// laying them again only to fail the same way costs ~100 ms each. With the cash there was: what
+    /// it has too little for is not asked about.
     #[serde(skip)]
-    pub failed: std::collections::HashMap<(usize, usize, usize, usize), Option<(bool, bool, [f32; 2])>>,
+    pub failed: std::collections::HashMap<(usize, usize, usize, usize), (Option<(bool, bool, [f32; 2])>, i64)>,
     #[serde(skip)]
     pub failed_on: u64,
     /// Ours: connections that could not be laid (station, to) and the tick they may be tried again.
@@ -275,7 +276,7 @@ impl Game {
     /// build, a quarter of the cash for one, giving up on hopeless ones, a depot beside a station
     /// without room, credit for one that cannot afford any): always with the smarter ones, where
     /// `worth.rs` settles most of it, else with F10 like our track shaping; off = the original.
-    fn ours(&self) -> bool {
+    pub(crate) fn ours(&self) -> bool {
         crate::network::shaping() || self.clever()
     }
 
@@ -368,10 +369,10 @@ impl Game {
     }
 
     /// Free Terminal of player `p` over the middle of one piece of 1500 units, south of the city
-    /// and turned with it, ((level + 3) / 2 + 4) blocks of 80 from its centre.
+    /// and turned with it, ((level + 3) / 2 + 4) blocks from its centre.
     pub(crate) fn start_depot(&mut self, p: usize, city: usize) -> Result<()> {
         let c = &self.world.cities[city];
-        let off = ((c.level + 3) / 2 + 4) as f32 * 80.0;
+        let off = ((c.level + 3) / 2 + 4) as f32 * self.world.block;
         let end = |x: f32| {
             let e = c.at([x, -off]);
             [e[0], e[1], self.world.surface_at(e).0]
@@ -672,19 +673,27 @@ impl Game {
         }
     }
 
-    /// Producers of each good, as places, with the input of the first recipe that makes it.
-    fn ai_source(&self, good: usize) -> Option<(Option<usize>, Vec<usize>)> {
-        let mut row: Option<(Option<usize>, Vec<usize>)> = None;
-        for q in 0..self.producers.len() {
-            for r in self.producers[q].recipes.iter().filter(|r| r.output == Some(good)) {
-                let at = self.place_of_producer(q);
-                let (input, places) = row.get_or_insert((r.input, Vec::new()));
-                if *input == r.input && !places.contains(&at) {
-                    places.push(at);
+    /// The places of all producers from `first` on go on the list of who makes what.
+    pub(crate) fn note_makers(&mut self, first: usize) {
+        for q in first..self.producers.len() {
+            let at = self.place_of_producer(q);
+            for r in &self.producers[q].recipes {
+                let Some(out) = r.output else { continue };
+                let row = self.makers.iter().position(|m| (m.0, m.1) == (r.input, out)).unwrap_or(self.makers.len());
+                if row == self.makers.len() {
+                    self.makers.push((r.input, out, Vec::new()));
+                }
+                if !self.makers[row].2.contains(&at) {
+                    self.makers[row].2.push(at);
                 }
             }
         }
-        row
+    }
+
+    /// Producers of a good, as places, with the input of the first recipe that makes it. A city that has grown
+    /// since the list was written is not among them.
+    fn ai_source(&self, good: usize) -> Option<(Option<usize>, Vec<usize>)> {
+        self.makers.iter().find(|m| m.1 == good).map(|m| (m.0, m.2.clone()))
     }
 
     /// A good and everything it is made from, the raw good first.
@@ -761,17 +770,16 @@ impl Game {
             let mut open = None;
             for &g in &m.chain[from..] {
                 let places = self.ai_source(g).map_or(Vec::new(), |r| r.1);
-                let served = places.iter().any(|&q| {
-                    self.ai_station_at(p, q).is_some_and(|s| {
-                        before.is_none_or(|b| {
-                            self.ai_source(b).is_some_and(|r| {
-                                r.1.iter()
-                                    .filter_map(|&x| self.ai_station_at(p, x))
-                                    .any(|x| x != s && self.net.route(x, s).is_some() && self.net.route(s, x).is_some())
-                            })
-                        })
-                    })
-                });
+                // the original asks by mistake for another station of the same stage
+                let earlier = match before {
+                    Some(b) if self.ours() => self.ai_source(b).map_or(Vec::new(), |r| r.1),
+                    _ => places.clone(),
+                };
+                let own = |&q: &usize| self.ai_station_at(p, q);
+                let joined = |s: usize| {
+                    earlier.iter().filter_map(own).any(|x| x != s && self.net.route(x, s).is_some() && self.net.route(s, x).is_some())
+                };
+                let served = places.iter().filter_map(own).any(|s| before.is_none() || joined(s));
                 if !served {
                     open = Some((g, places));
                     break;
@@ -1144,6 +1152,7 @@ impl Game {
             self.players.iter_mut().filter(|q| q.ai).for_each(|q| q.ai_state.rescore = true);
             return;
         }
+        self.ai_note_runs(p, stations);
         self.ai_list(p, stations, REACH_BOUGHT);
         for &s in stations {
             self.ai_update_missions(p, Some(self.place_of(s)));
@@ -1194,7 +1203,11 @@ impl Game {
         let more = self.ours() && self.ai_station_at(p, c.to).is_none() && !self.ai_crowded(c.from);
         for side in 0..if more { 3 } else { 2 } {
             let tried = (c.station, c.from, c.to, side);
-            if let Some(&e) = self.players[p].ai_state.failed.get(&tried) {
+            // (ours never saves up for a line that cannot be laid)
+            let asked = if self.ours() { i64::MAX } else { cash };
+            if let Some(&(e, had)) = self.players[p].ai_state.failed.get(&tried)
+                && asked >= had
+            {
                 ends = e;
                 continue;
             }
@@ -1207,7 +1220,7 @@ impl Game {
             let laid = std::mem::take(&mut self.laid);
             let heard = self.towns.as_ref().map_or(0, |t| t.heard());
             self.players[p].cash = RICH;
-            let r = self.ai_line(p, c, side, &mut ends);
+            let r = self.ai_line(p, c, side, &mut ends, asked);
             let spent = RICH - self.players[p].cash;
             let price = r.as_ref().map_or(0, |r| r.1);
             let fits = r.is_ok() && price <= cap && (self.players[p].ai_state.debt || price <= cash);
@@ -1231,7 +1244,7 @@ impl Game {
             let (ours, clever) = (self.ours(), self.clever());
             let s = &mut self.players[p].ai_state;
             if r.is_err() {
-                s.failed.insert(tried, ends);
+                s.failed.insert(tried, (ends, asked));
                 continue;
             }
             if price <= cap && !clever && (cash < TRACK_CAP || !ours) {
@@ -1278,9 +1291,9 @@ impl Game {
         if self.players[p].ai_state.debt {
             return;
         }
-        // (with exactly that stake the original's rounding lets it sell)
+        // (the rounding mostly lets it sell with exactly that stake, as in the original)
         let stake = self.companies[p].held[p] as f32 / crate::stocks::SHARES as f32;
-        let small = (0.9 - self.robber(p) as f32 * 0.1) - 0.1;
+        let small = self.ai_own_stake(p) - 0.1;
         let mine: Vec<usize> = (0..self.trains.len()).filter(|&i| self.trains[i].owner == p).collect();
         if stake <= small && !mine.is_empty() {
             let slot = self.calendar.slot();
@@ -1398,8 +1411,9 @@ impl Game {
     /// that none of those calling takes: it is not on their list for that stop, nor wanted where
     /// they go next. When every station asks there is no such job; otherwise the one whose best
     /// connection scores highest gets a train straight to its partner, for five times that score.
-    /// Two stations that one of its trains calls at already are no such connection (of 1.1; without it train after train went to the best pair and they all stood in a jam).
-    fn ai_train_wanted(&self, p: usize) -> Option<(i64, usize, usize)> {
+    /// Two stations that one of its trains calls at already are no such connection (of 1.1; without
+    /// it train after train went to the best pair and they all stood in a jam).
+    fn ai_train_wanted(&mut self, p: usize) -> Option<(i64, usize, usize)> {
         let mine = self.stations_of(p);
         let trains: Vec<&crate::train::Train> = self.trains.iter().filter(|t| t.owner == p).collect();
         if mine.len() < 2 || self.enough_trains(p) || (!trains.is_empty() && self.ai_train_places(p) + 2 > mine.len()) {
@@ -1420,11 +1434,12 @@ impl Game {
         if open.len() == mine.len() {
             return None;
         }
+        self.ai_note_runs(p, &mine);
         let w = self.ai_weights();
         let mut best = None;
         for s in open {
             let free: Vec<usize> =
-                mine.iter().copied().filter(|o| !trains.iter().any(|t| t.stops.contains(&s) && t.stops.contains(o))).collect();
+                mine.iter().copied().filter(|o| !self.trains.iter().any(|t| t.stops.contains(&s) && t.stops.contains(o))).collect();
             if let Some((v, _, to)) = self.ai_partner(p, &w, s, false, &free)
                 && v > best.map_or(0, |b: (i64, usize, usize)| b.0) as f32
             {
@@ -1449,12 +1464,33 @@ impl Game {
         ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
     }
 
+    /// The runs out of the stations `from` of player `p` are looked at: one between two that
+    /// were not joined before is as long from now on as they are apart now.
+    fn ai_note_runs(&mut self, p: usize, from: &[usize]) {
+        let mine = self.stations_of(p);
+        for &a in from {
+            let new: Vec<usize> = mine.iter().copied().filter(|&b| b != a && !self.apart.contains_key(&(a, b))).collect();
+            if new.is_empty() {
+                continue;
+            }
+            let reach = self.net.reach(a);
+            for b in new.into_iter().filter(|&b| self.net.reaches(&reach, b)) {
+                self.apart.insert((a, b), self.station_distance(a, b));
+            }
+        }
+    }
+
+    /// Length of the run from station `a` to `b`, as the rivals know it.
+    fn ai_run_long(&self, a: usize, b: usize) -> f32 {
+        self.apart.get(&(a, b)).copied().unwrap_or_else(|| self.station_distance(a, b))
+    }
+
     /// Score of running from station `a` to `b`: the dearest good waiting at `a`
     /// that `b` takes (or the mean of it and what `b` makes of it, if dearer; before 1.1 that
     /// alone), × the distance factor; and what the missions add to one above 0.
     fn ai_run_score(&self, p: usize, w: &[f32], a: usize, b: usize) -> (f32, f32) {
         let there = self.station_producers(b);
-        let f = distance_factor(self.station_distance(a, b));
+        let f = distance_factor(self.ai_run_long(a, b));
         let mut best = 0.0f32;
         for g in 0..w.len() {
             if self.ai_waiting(a, g) <= 0.0 || !there.iter().any(|&q| self.producers[q].accepts(g)) {
@@ -1515,7 +1551,7 @@ impl Game {
         for (k, &a) in stops.iter().enumerate() {
             let b = stops[(k + 1) % stops.len()];
             worth += self.ai_run_worth(w, a, b);
-            time += run_time(self.station_distance(a, b));
+            time += run_time(self.ai_run_long(a, b));
         }
         worth / time
     }
@@ -1524,23 +1560,26 @@ impl Game {
     /// a station just built, one with its best partner, or below Mogul the station added to a
     /// train that already runs, when three rounds' gain of a new train does not cover its price.
     fn ai_add_train(&mut self, p: usize, s: usize, partner: Option<usize>) -> Result<()> {
-        if partner.is_none() && self.trains_at(s) > 0 {
-            return Ok(());
-        }
-        let (w, mine) = (self.ai_weights(), self.stations_of(p));
-        let (from, to) = match (partner, self.ai_partner(p, &w, s, true, &mine)) {
-            (Some(o), _) => {
-                ensure!(self.ai_run_score(p, &w, s, o).0 > 0.0, "nothing to carry");
-                (s, o)
+        let mine = self.stations_of(p);
+        if partner.is_none() {
+            self.ai_note_runs(p, &mine);
+            if self.trains_at(s) > 0 {
+                return Ok(());
             }
+        }
+        let w = self.ai_weights();
+        let (from, to) = match (partner, self.ai_partner(p, &w, s, true, &mine)) {
+            // the pair its choice fell on a turn ago: what waited then counts, another train may have
+            // taken it since
+            (Some(o), _) => (s, o),
             (None, Some((.., o))) => (o, s),
             (None, None) => (s, self.ai_partner(p, &w, s, false, &mine).ok_or_else(|| anyhow::anyhow!("nothing to carry"))?.2),
         };
         self.ai_reached(p, from, to);
-        // the pair by its one way, the way it was found; with nothing waiting at its start no train
-        // is bought or sent there at all
-        let new = self.ai_run_worth(&w, from, to) / run_time(self.station_distance(from, to));
-        if new == 0.0 {
+        // the pair by its one way, the way it was found
+        let new = self.ai_run_worth(&w, from, to) / run_time(self.ai_run_long(from, to));
+        // (ours: with nothing left to carry there by now it buys none)
+        if new == 0.0 && self.ours() {
             return Ok(());
         }
         anyhow::ensure!(!self.enough_trains(p), "It has trains enough");
@@ -1783,15 +1822,28 @@ impl Game {
     /// laid there and the depot is new, a second try (`side` 1) leaves from the other end;
     /// `ends` keeps the choice of the first. Ours: a third one leaves from a new depot beside the
     /// station. Returns the station reached and the price: the line, new platforms and the straight
-    /// track of a new depot, not its building nor what joins a platform to the line.
-    fn ai_line(&mut self, p: usize, c: &Candidate, side: usize, ends: &mut Option<(bool, bool, [f32; 2])>) -> Result<(usize, i64)> {
+    /// track of a new depot, not its building nor what joins a platform to the line. Whether it
+    /// can be laid is asked only of a line that costs no more than `cash`.
+    fn ai_line(
+        &mut self,
+        p: usize,
+        c: &Candidate,
+        side: usize,
+        ends: &mut Option<(bool, bool, [f32; 2])>,
+        cash: i64,
+    ) -> Result<(usize, i64)> {
         let booked = self.players[p].ledger.len();
         // all of it is planned and priced on the ground as it is...
         self.held = Some(Vec::new());
-        let planned = self.ai_plan_line(p, c, side, ends);
+        let planned = self.ai_line_ends(p, c, side, ends, cash);
+        let line = self.net.pieces.len();
+        let laid = planned.as_ref().map_or(Ok(0), |&(_, _, start, end)| self.lay_line(start.0, end.0, cash));
         let mut held = self.held.take().unwrap_or_default();
-        let (s, new, start, end, line) = planned?;
-        let price = -self.players[p].ledger[booked..].iter().filter(|l| l.0 == "Track").map(|l| l.1).sum::<i64>();
+        let (s, new, start, end) = planned?;
+        // (paid piece by piece in equal shares of whole dollars, while prices are whole thousands)
+        let paid = -self.players[p].ledger[booked..].iter().filter(|l| l.0 == "Track").map(|l| l.1).sum::<i64>();
+        let price = (paid + 999) / 1000 * 1000;
+        laid?;
         // ...which then takes the shape of a new platform at the start, the line and the one at its
         // end, in this order
         held.sort_by_key(|&q| if q == end.1 { 2 } else { (q >= line) as usize });
@@ -1803,22 +1855,23 @@ impl Game {
         Ok((new, price))
     }
 
-    /// The line itself and what is new at both ends of it: the stations, the end of a platform at
-    /// each with that platform, and the line's first piece.
+    /// What is new at both ends of the line: the stations and the end of a platform at each, with
+    /// that platform.
     #[allow(clippy::type_complexity)]
-    fn ai_plan_line(
+    fn ai_line_ends(
         &mut self,
         p: usize,
         c: &Candidate,
         side: usize,
         ends: &mut Option<(bool, bool, [f32; 2])>,
-    ) -> Result<(usize, usize, (NodeId, usize), (NodeId, usize), usize)> {
+        cash: i64,
+    ) -> Result<(usize, usize, (NodeId, usize), (NodeId, usize))> {
         const MOST: f32 = 234.0;
         let aim = self.producers[c.to].pos;
         let there = self.ai_station_at(p, c.to);
         let s = if side == 2 {
             let a = self.producers[c.from].pos;
-            self.ai_depot((aim, (a[1] - aim[1]).atan2(a[0] - aim[0])), c.from)?.1
+            self.ai_depot((aim, (a[1] - aim[1]).atan2(a[0] - aim[0])), c.from, cash)?.1
         } else {
             c.station
         };
@@ -1828,7 +1881,7 @@ impl Game {
         let (start, end, new) = if side == 1 {
             let Some((b, e, first)) = ends.take() else { bail!("no second try") };
             let start = self.ai_start(s, !b, first)?;
-            let (track, o) = self.ai_depot(ahead(self, start.0), c.to)?;
+            let (track, o) = self.ai_depot(ahead(self, start.0), c.to, cash)?;
             let from = End { node: start.0, out: self.net.nodes[start.0].out, links: 0 };
             ensure!(self.ai_bend(from, track[e as usize]) <= MOST, "turns too much");
             (start, (track[e as usize].node, self.net.stations[o].piece), o)
@@ -1844,7 +1897,7 @@ impl Game {
             let near = (far(&own[1]) < far(&own[0])) as usize;
             let (track, o) = match there {
                 Some(o) => (self.ai_ends(o), o),
-                None => self.ai_depot(ahead(self, own[near].node), c.to)?,
+                None => self.ai_depot(ahead(self, own[near].node), c.to, cash)?,
             };
             let mut best = None;
             for (b, e) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -1863,9 +1916,7 @@ impl Game {
                 (start, self.ai_start(o, e, xy(self, start.0))?, o)
             }
         };
-        let first = self.net.pieces.len();
-        self.build_track(start.0, Target::Node(end.0))?;
-        Ok((s, new, start, end, first))
+        Ok((s, new, start, end))
     }
 
     /// How far a piece between two track ends turns, degrees, a fifth more for
@@ -1906,10 +1957,10 @@ impl Game {
             let l = v[0].hypot(v[1]).max(1e-6);
             [v[0] / l, v[1] / l]
         };
-        // which side of the line already there the aim lies on
+        // which side of the line already there the aim lies on; on the left where that leads there too
         let to = unit([aim[0] - e[0], aim[1] - e[1]]);
         let line = self.ai_line_to(s, b_end).map_or([0.0; 2], |l| unit([l[0] - e[0], l[1] - e[1]]));
-        let side = if (to[0] - line[0]) * left[0] + (to[1] - line[1]) * left[1] > 0.0 { 1.0 } else { -1.0 };
+        let side = if (to[0] - line[0]) * left[0] + (to[1] - line[1]) * left[1] < 0.0 { -1.0 } else { 1.0 };
         let off = |q: usize| {
             let x = self.net.pieces[q].curve.point_at(self.net.stop_arc(s, q));
             (x[0] * left[0] + x[1] * left[1]) * side
@@ -1935,26 +1986,35 @@ impl Game {
 
     /// The piece so far along the line out of the end `node` of platform `q`, 9 pieces on at most, walked in that direction, and how much of the way is left on it.
     fn ai_along(&self, q: usize, node: NodeId, mut left: f32) -> Option<((usize, bool), f32)> {
-        let mut at = self.net.other_branch((q, self.net.pieces[q].b == node), q)?;
+        let mut at = self.net.first_branch((q, self.net.pieces[q].b == node))?;
         for _ in 0..8 {
             let l = self.net.pieces[at.0].curve.length;
-            let Some(next) = self.net.other_branch(at, at.0).filter(|_| left >= l) else { break };
+            let Some(next) = self.net.first_branch(at).filter(|_| left >= l) else { break };
             (at, left) = (next, left - l);
         }
         Some((at, left))
     }
 
-    /// One piece of track for a platform: not with its `b` end within 97.5 of the shore; the other
-    /// one lies as high as that where it is.
+    /// One piece of track for a platform. Whether it may lie there is not asked, nor what it crosses; ours asks.
     fn ai_platform(&mut self, [a, b]: [[f32; 2]; 2], [ha, hb]: [f32; 2]) -> Result<usize> {
-        ensure!(!self.world.near_shore(b, CLEAR), "platform on the shore");
-        // by the map's own heights, not the ground as it is now
-        let zb = self.world.base_at(b).0;
-        let za = if self.world.near_shore(a, CLEAR) { zb } else { self.world.base_at(a).0 };
+        let [za, zb] = self.ai_platform_heights([a, b])?;
         let q = self.net.pieces.len();
-        self.lay_track_headed([a[0], a[1], za], ha, Target::Turned(b, zb, hb), None)?;
+        let (start, to) = ([a[0], a[1], za], Target::Turned(b, zb, hb));
+        if self.ours() {
+            self.lay_track_headed(start, ha, to, None)?
+        } else {
+            self.lay_platform(start, ha, to)?
+        };
         ensure!(self.net.pieces.len() == q + 1, "platform in pieces");
         Ok(q)
+    }
+
+    /// How high the ends of a platform lie, by the map's own heights and not the ground as it is now:
+    /// not with its `b` end within 97.5 of the shore; the other one lies as high as that where it is.
+    fn ai_platform_heights(&self, [a, b]: [[f32; 2]; 2]) -> Result<[f32; 2]> {
+        ensure!(!self.world.near_shore(b, CLEAR), "platform on the shore");
+        let zb = self.world.base_at(b).0;
+        Ok([if self.world.near_shore(a, CLEAR) { zb } else { self.world.base_at(a).0 }, zb])
     }
 
     /// The ends of platform `q` of station `s`, the one on the side of the `a` end of its first
@@ -1986,7 +2046,7 @@ impl Game {
                 s if s > l.curve.length - 1.0 => Target::Node(l.b),
                 s => Target::Piece(line, s),
             };
-            let _ = self.build_track(from, to);
+            let _ = self.lay_joint(from, to);
         }
     }
 
@@ -1995,10 +2055,10 @@ impl Game {
     /// else in front; at two thirds of 1000 units of straight track that point away from a
     /// spot a third of the way ahead of `p`. No more than one station may be there yet, 487.5
     /// from the spot with its track 97.5 away; the shore keeps off by as much, and the straight
-    /// track, 97.5 longer at both ends, crosses none. Returns the near and the far end of the
-    /// track. Worked out in the original's order: a track of just 1000 units is where the price
-    /// goes up a thousand, so the last digit counts.
-    fn ai_depot(&mut self, (p, h): ([f32; 3], f32), q: usize) -> Result<([End; 2], usize)> {
+    /// track, 97.5 longer at both ends, crosses none and can be laid, or costs more than `cash`.
+    /// Returns the near and the far end of the track. Worked out in the original's order: a track of
+    /// just 1000 units is where the price goes up a thousand, so the last digit counts.
+    fn ai_depot(&mut self, (p, h): ([f32; 3], f32), q: usize, cash: i64) -> Result<([End; 2], usize)> {
         let d = self.producers[q].pos;
         // the way there and its length
         let way = |a: [f32; 2], b: [f32; 2]| {
@@ -2026,12 +2086,18 @@ impl Game {
                 (b[0] - top[0]).hypot(b[1] - top[1]) < 5.0 * CLEAR
                     || self.net.station_tracks(o).iter().any(|&t| crate::network::closest_arc(&self.net.pieces[t].curve, top).1 < CLEAR)
             });
-            let clear = |q: &crate::network::Quote| q.plan.len() == 1;
-            let [from, to] = [-CLEAR, CLEAR].map(|by| move |e: [f32; 2]| [e[0] + w[0] * by, e[1] + w[1] * by]);
-            if taken || !self.quote_free(from(near), Target::Point(to(top))).is_ok_and(|q| clear(&q)) {
+            let Ok([z, over]) = self.ai_platform_heights([near, top]) else { continue };
+            let turn = (top[1] - near[1]).atan2(top[0] - near[0]);
+            let [from, to] = [(near, -CLEAR), (top, CLEAR)].map(|(e, by)| [e[0] + w[0] * by, e[1] + w[1] * by]);
+            let clear = match self.quote_headed([from[0], from[1], z], turn, Target::Turned(to, over, turn)) {
+                Ok(q) => q.plan.len() == 1,
+                Err(e) => {
+                    e.downcast_ref::<crate::network::Refused>().is_some_and(|r| r.price.iter().any(|q| q.plan.len() == 1 && q.total > cash))
+                }
+            };
+            if taken || !clear {
                 continue;
             }
-            let turn = (top[1] - near[1]).atan2(top[0] - near[0]);
             let Ok(t) = self.ai_platform([near, top], [turn, turn]) else { continue };
             // the order names the place, so its reach does not matter; the building
             // stands on the side of what it serves, and the station 100 along the track: back when
@@ -2081,6 +2147,7 @@ impl Game {
             };
             let leader = a.led.then_some(a.leader);
             let mut b = match self.players[p].ai_state.bidding.take() {
+                Some(b) if b.leader != leader => Bidding { delay: self.bid_delay(p, a.ticks), leader, ..b },
                 Some(b) => b,
                 None => {
                     let value = match a.patent {
@@ -2093,12 +2160,10 @@ impl Game {
                         }
                         None => (self.rand_int(25) + 10) as i64 * 10_000,
                     };
-                    Bidding { value, delay: self.bid_delay(p, a.ticks), leader }
+                    // (a bid that is there already is news to it at its next turn)
+                    Bidding { value, delay: self.bid_delay(p, a.ticks), leader: None }
                 }
             };
-            if b.leader != leader {
-                (b.leader, b.delay) = (leader, self.bid_delay(p, a.ticks));
-            }
             let cash = self.players[p].cash;
             let cap = b.value.min(if cash >= 150_000 { cash / 2 } else { 0 });
             let ready = leader != Some(p) && a.bid < b.value && b.delay < self.ticks.saturating_sub(a.since);
@@ -2110,6 +2175,8 @@ impl Game {
                 let actor = std::mem::replace(&mut self.actor, p);
                 let _ = self.raise_bid(step);
                 self.actor = actor;
+                let clock = self.auction.as_ref().map_or(a.ticks, |a| a.ticks);
+                (b.leader, b.delay) = (Some(p), self.bid_delay(p, clock));
             }
             self.players[p].ai_state.bidding = Some(b);
         }
@@ -2177,8 +2244,12 @@ mod tests {
         g.auction = Some(crate::game::Auction { industry: 0, bid: 10_000, leader: 0, ticks: 120, patent: None, led: true, since: 0 });
         g.ai_auction_tick();
         let b = g.players[1].ai_state.bidding.clone().unwrap();
+        assert!((100_000..=350_000).contains(&b.value) && b.leader.is_none());
+        // the bid that is there already is news to it at its next turn; it waits
         // 29 rounds, a fifth fewer per point of skill: at most 36 ticks
-        assert!((100_000..=350_000).contains(&b.value) && (4..=37).contains(&b.delay));
+        g.ai_auction_tick();
+        let b = g.players[1].ai_state.bidding.clone().unwrap();
+        assert!((4..=37).contains(&b.delay) && b.leader == Some(0));
         g.ticks = b.delay;
         g.ai_auction_tick();
         assert_eq!(g.auction.as_ref().unwrap().leader, 0);
@@ -2186,7 +2257,12 @@ mod tests {
         g.ai_auction_tick();
         let a = g.auction.clone().unwrap();
         assert_eq!((a.leader, a.bid, a.since), (1, 60_000, g.ticks));
-        assert_eq!(g.players[1].ai_state.bidding.as_ref().unwrap().value, b.value);
+        // its own bid is no news: the wait after it is drawn at once
+        let own = g.players[1].ai_state.bidding.clone().unwrap();
+        assert_eq!((own.value, own.leader), (b.value, Some(1)));
+        g.ticks += 1;
+        g.ai_auction_tick();
+        assert_eq!(g.players[1].ai_state.bidding.as_ref().unwrap().delay, own.delay);
         // where nobody has bid yet it takes the asked price
         g.auction = Some(crate::game::Auction { industry: 0, bid: 50_000, leader: 0, ticks: 120, patent: Some(0), led: false, since: 0 });
         g.ticks += 40;
@@ -2242,6 +2318,29 @@ mod tests {
         assert!(g.auction_queue.is_empty(), "not again for five years");
     }
 
+    /// A rival knows a run by its length when it first looked at it, wherever the two
+    /// stations stand later.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_run_stays_as_long_as_it_was_first_seen() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        let (a, b, _) = g.demo_freight(None).unwrap();
+        let (apart, score) = (g.station_distance(a, b), g.ai_run_score(1, &g.ai_weights(), a, b));
+        g.ai_note_runs(1, &[a]);
+        let at = g.station_xyz(b);
+        g.net.stations[b].moved = Some([at[0] + 700.0, at[1], at[2]]);
+        assert!((g.station_distance(a, b) - apart).abs() > 10.0);
+        g.ai_note_runs(1, &[a, b]);
+        assert_eq!((g.ai_run_long(a, b), g.ai_run_score(1, &g.ai_weights(), a, b)), (apart, score));
+        assert_eq!(g.ai_run_long(b, a), g.station_distance(b, a), "the way back is seen only now");
+        // a station that goes takes its runs along
+        g.remove_station(b);
+        assert!(g.apart.is_empty());
+    }
+
     /// Since 1.1 it is the freight nobody takes that asks for a train, not a station without one.
     #[test]
     #[ignore = "needs the original game"]
@@ -2267,7 +2366,11 @@ mod tests {
         let (score, from, to) = g.ai_train_wanted(1).expect("a train for the freight");
         let v = g.ai_run_score(1, &g.ai_weights(), a, b).0;
         assert_eq!((score, from, to), (5 * v as i64, a, b));
+        // it is bought even if another train has taken the freight by then
+        let kept = g.producers.clone();
+        g.producers.iter_mut().flat_map(|p| &mut p.recipes).for_each(|r| r.stock_out = 0.0);
         g.ai_add_train(1, from, Some(to)).unwrap();
+        g.producers = kept;
         assert_eq!((g.trains[0].stops.clone(), g.players[1].ai_state.look), (vec![a, b], true));
         // two more stations would allow for another train, but this one takes it all
         for _ in 0..2 {
@@ -2366,6 +2469,27 @@ mod tests {
         assert_eq!(worth(&g, a, b), alone);
         g.players[1].ai_state.avoid = true;
         assert_eq!(worth(&g, a, b), 0.0);
+    }
+
+    /// Rivals know who makes what from the list written as the game began: a city that has grown since
+    /// and sends passengers now comes on it only when a saved game is opened.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_city_grown_since_is_no_source_until_the_game_is_opened_again() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        let passengers = (0..g.world.goods.len()).find(|&x| g.world.goods[x].class == 1).unwrap();
+        let known = g.ai_source(passengers).unwrap().1;
+        let c = (0..g.world.cities.len()).find(|&c| !g.producers[c].makes(passengers)).unwrap();
+        assert!(!known.is_empty() && !known.contains(&c));
+        g.set_city_level(c, 3);
+        assert!(g.producers[c].makes(passengers));
+        assert_eq!(g.ai_source(passengers).unwrap().1, known);
+        let path = std::env::current_exe().unwrap().with_file_name("grown_city.json");
+        g.save_game(&path).unwrap();
+        let g = Game::load_game(World::load_us_east(&install_dir()).unwrap(), &path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(g.ai_source(passengers).unwrap().1.contains(&c));
     }
 
     /// What a city works up counts three times on the way there, and on the way out only to the
@@ -2591,11 +2715,52 @@ mod tests {
         // both stages at one station: the second stays open
         g.producers.iter_mut().for_each(|p| p.recipes.clear());
         g.producers[home].recipes = vec![r(None, Some(coal), 1.0), r(Some(coal), Some(steel), 1.0)];
+        g.makers.clear();
+        g.note_makers(0);
         g.players[1].ai_state.missions.clear();
         g.ai_add_mission(1, steel, 50_000.0, None, false);
         g.ai_update_missions(1, None);
         let m = &g.players[1].ai_state.missions[0];
         assert_eq!((m.stage, m.done), (Some(steel), false));
+    }
+
+    /// A slip of both versions: a further stage of a mission wants two joined stations
+    /// at producers of its own good, not one there and one at the stage before.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_further_stage_wants_two_joined_stations_of_its_own() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        let (a, b) = (g.place_of(0), g.place_of(1));
+        let good = |n: &str| g.world.goods.iter().position(|x| x.name == n).unwrap();
+        let (coal, steel) = (good("Coal"), good("Steel"));
+        let r = |input, output| crate::producers::Recipe {
+            input,
+            output: Some(output),
+            ratio: 1.0,
+            max: 4.0,
+            stock_in: 0.0,
+            stock_out: 1.0,
+            worked: 0.0,
+        };
+        let mut stage = |mills: &[usize]| {
+            g.producers.iter_mut().for_each(|p| p.recipes.clear());
+            g.producers[a].recipes.push(r(None, coal));
+            mills.iter().for_each(|&q| g.producers[q].recipes.push(r(Some(coal), steel)));
+            g.makers.clear();
+            g.note_makers(0);
+            g.players[1].ai_state.missions.clear();
+            g.ai_add_mission(1, steel, 50_000.0, None, false);
+            g.ai_update_missions(1, None);
+            let m = &g.players[1].ai_state.missions[0];
+            (m.stage, m.done)
+        };
+        // the mine at one end of the line and the mill at the other are not enough
+        assert_eq!(stage(&[b]), (Some(steel), false));
+        assert!(stage(&[a, b]).1);
     }
 
     /// As in 1.1: the nearest mission weighs by the plain price, a new station is set against the
@@ -2767,23 +2932,34 @@ mod tests {
         assert!(g.players[1].cash < 0);
     }
 
-    /// A rival whose first years are not over sells shares only above a stake of 0.8 less 0.1 a point
-    /// of its skill, and with 0.4 at 4 points, where the original's rounding is on its side.
+    /// A rival buys its own shares up to 0.7 less 0.1 a point of its skill. While its first years are
+    /// not over it sells them for a line down to 0.6 less 0.1 a point, mostly one more by the
+    /// original's rounding.
     #[test]
     #[ignore = "needs the original game"]
-    fn a_young_rival_sells_shares_down_to_its_limit() {
+    fn a_young_rival_holds_its_own_shares_within_its_limits() {
         let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
         g.add_ai(1);
         g.actor = 1;
         g.players[1].cash = 5_000_000;
         g.demo("Wilmington", "Dover").unwrap();
         g.buy_train_with(g.engines_for_sale()[0], 0, 1, &[0]).unwrap();
-        g.players[1].robber = 4;
-        g.companies.iter_mut().for_each(|c| c.held.fill(0));
-        g.companies[1].held[1] = 5;
-        for left in [4, 3, 3] {
-            g.ai_sell_for(1);
-            assert_eq!(g.companies[1].held[1], left);
+        for (skill, least) in [5, 4, 4, 2, 1].into_iter().enumerate() {
+            g.players[1].robber = skill as u32;
+            g.companies.iter_mut().for_each(|c| (c.held.fill(0), c.free = crate::stocks::SHARES).0);
+            for _ in 0..12 {
+                g.players[1].cash = 50_000_000;
+                g.companies[1].cooldown.fill(0);
+                g.players[1].ai_state.stock_review = 0;
+                g.ticks = 1;
+                g.ai_stock_review(1);
+                g.companies[0].held.fill(0);
+            }
+            assert_eq!(g.companies[1].held[1], 7 - skill as u32);
+            for _ in 0..12 {
+                g.ai_sell_for(1);
+            }
+            assert_eq!(g.companies[1].held[1], least);
         }
     }
 
@@ -2985,6 +3161,62 @@ mod tests {
         assert!(sides[0] > 0 && sides[1] > 0, "{sides:?}");
     }
 
+    /// The free track of a railroad lies past the last blocks of its city, and those are wider in Europe.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn the_free_track_keeps_its_distance_from_a_city() {
+        for (map, block) in [("US_East", 80.0), ("UK", 105.0)] {
+            let mut g = Game::new(World::load_scenario(&install_dir(), map).unwrap());
+            let c = (0..g.world.cities.len()).find(|&c| g.world.cities[c].start).unwrap();
+            g.start_depot(0, c).unwrap();
+            let (m, c) = (g.net.pieces[0].curve.point(0.5), &g.world.cities[c]);
+            let far = (m[0] - c.pos[0]).hypot(m[1] - c.pos[1]);
+            assert!((far - ((c.level + 3) / 2 + 4) as f32 * block).abs() < 1.0, "{map}: {far}");
+        }
+    }
+
+    /// A joint is laid however it lies. The first one here is the original's.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_joint_is_laid_without_a_question() {
+        use crate::network::{Curve, Serves, Target};
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        (g.actor, g.players[1].cash, g.net.builder) = (1, super::RICH, 1);
+        let (h, up) = (5.9821467, 0.09459601);
+        let track = |g: &mut Game, places: &[([f32; 3], f32)]| -> Vec<(usize, usize)> {
+            let nodes: Vec<usize> = places.iter().map(|&(p, h)| g.net.add_node(p, h)).collect();
+            let curve = |k: usize| Curve::new(places[k].0, places[k].1, places[k + 1].0, places[k + 1].1).unwrap();
+            (1..places.len()).map(|k| (g.net.add_piece(nodes[k - 1], nodes[k], curve(k - 1)), nodes[k])).collect()
+        };
+        let first = track(&mut g, &[([3253.3855, 1211.3595, 920.46606], h), ([4208.4146, 914.84705, 920.46606], h)])[0];
+        let line = [
+            ([3282.2954, 1304.4749, 900.0], h),
+            ([4237.3247, 1007.9624, 900.0], h),
+            ([4853.652, 957.3293, 1083.2155], up),
+            ([5129.469, 983.4986, 1083.2155], up),
+        ];
+        let line = track(&mut g, &line);
+        let s = g.net.add_station(&g.world, first.0, Serves::City(0), false);
+        g.net.stations[s].extra.push(line[0].0);
+        g.net.settle(s);
+        let before = g.net.pieces.len();
+        g.ai_join(s, line[0].1, line[0].0, 5000.0);
+        assert_eq!(g.net.pieces.len(), before + 2, "the line cut, and the joint");
+        let joint = &g.net.pieces[before + 1].curve;
+        let end = joint.point(1.0);
+        assert!(
+            (joint.length - 779.40247).abs() < 0.1 && (end[0] - 4979.912).hypot(end[1] - 969.30884) < 0.1,
+            "{} long to {end:?}",
+            joint.length
+        );
+        // and one that turns more sharply than other track may
+        assert!(g.quote(first.1, Target::Piece(line[1].0, 20.0)).is_err());
+        let before = g.net.pieces.len();
+        g.ai_join(s, line[0].1, line[0].0, 20.0);
+        assert_eq!(g.net.pieces.len(), before + 2, "laid all the same");
+    }
+
     /// A line is priced without the building at its end. Without the money the rival waits, plans
     /// it anew once it is there, and gives it up after 180 s. The next one from the same station
     /// starts at a platform beside the first.
@@ -3013,7 +3245,7 @@ mod tests {
         let stations = g.net.stations.len();
         for line in 1..3 {
             let price = start(&mut g);
-            assert!(price <= super::TRACK_CAP);
+            assert!(price <= super::TRACK_CAP && price % 1000 == 0, "{price}");
             g.ticks += 720;
             assert_eq!(g.ai_build(1), None);
             g.players[1].cash = price;
@@ -3034,6 +3266,176 @@ mod tests {
         start(&mut g);
         g.ticks += 721;
         assert_eq!(g.ai_build(1), Some(false));
+    }
+
+    /// A second line to the station that the first one leads to starts on its left.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_second_line_to_the_same_station_goes_on_the_left() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        let first = g.net.station_tracks(0)[0];
+        let b_end = g.net.nodes[g.ai_platform_ends(0, first)[1]].pieces.len() > 1;
+        let far = g.ai_line_to(0, b_end).unwrap();
+        let (_, new) = g.ai_start(0, b_end, [far[0], far[1]]).unwrap();
+        let [a, b] = [first, new].map(|q| g.net.pieces[q].curve.point(0.5));
+        let h = g.net.pieces[first].curve.heading(0.0);
+        let left = (b[1] - a[1]) * h.cos() - (b[0] - a[0]) * h.sin();
+        assert!((left - super::CLEAR).abs() < 1.0, "{left}");
+        // other track across the place for a third is no hindrance
+        let [from, to] = [1.5, 12.0].map(|k| [a[0] - h.sin() * super::CLEAR * k, a[1] + h.cos() * super::CLEAR * k, a[2]]);
+        let out = h + std::f32::consts::FRAC_PI_2;
+        let ends = (g.net.add_node(from, out + std::f32::consts::PI), g.net.add_node(to, out));
+        g.net.add_piece(ends.0, ends.1, crate::network::Curve::new(from, out, to, out).unwrap());
+        let (at, crossed) = (g.net.pieces.len(), [2.0 * super::CLEAR * -h.sin(), 2.0 * super::CLEAR * h.cos()]);
+        let k = g.net.pieces[first].curve.clone();
+        let place = [k.point(0.0), k.point(1.0)].map(|p| [p[0] + crossed[0], p[1] + crossed[1]]);
+        assert_eq!(g.ai_platform(place, [h, h]).unwrap(), at);
+        assert_eq!(g.net.pieces.len(), at + 1);
+    }
+
+    /// Of a line shorter than 750 the first joint goes on to its far end. The second one then starts
+    /// from where two ways lead on, and is laid to the left one, the first joint, not to
+    /// the line, though that is the older one.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn the_second_joint_of_a_short_line_goes_on_the_first() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        (g.actor, g.players[1].cash) = (1, 10_000_000);
+        let (side, over) = (2.326_956, 4.468_036);
+        let [near, far] = [[5806.369, 4030.449, 984.0], [6336.358, 3719.7236, 996.0]];
+        let track = |g: &mut Game, a: ([f32; 3], f32), b: ([f32; 3], f32), ends: [Option<usize>; 2]| {
+            let ends = [
+                ends[0].unwrap_or_else(|| g.net.add_node(a.0, a.1 + std::f32::consts::PI)),
+                ends[1].unwrap_or_else(|| g.net.add_node(b.0, b.1)),
+            ];
+            let k = g.net.add_piece(ends[0], ends[1], crate::network::Curve::new(a.0, a.1, b.0, b.1).unwrap());
+            g.net.pieces[k].owner = 1;
+            (k, ends)
+        };
+        let (old, _) = track(&mut g, ([5735.44, 3963.551, 995.1658], side), ([5049.307, 4691.0273, 828.0], side), [None; 2]);
+        let (new, at) = track(&mut g, (near, side), ([5120.2363, 4757.9253, 816.0], side), [None; 2]);
+        let (line, on) = track(&mut g, (near, side + std::f32::consts::PI), (far, over), [Some(at[0]), None]);
+        let (there, _) = track(&mut g, (far, over), ([5973.465, 2264.2825, 1044.0], over), [Some(on[1]), None]);
+        let (first, _) = track(&mut g, ([6430.9614, 3696.1355, 1013.3193], over), ([6068.068, 2240.694, 1061.3], over), [None; 2]);
+        for (platform, extra) in [(old, new), (first, there)] {
+            let mut s = crate::network::Station::new("", platform, crate::network::Serves::City(0));
+            (s.owner, s.extra) = (1, vec![extra]);
+            g.net.stations.push(s);
+        }
+        let long = g.net.pieces[line].curve.length;
+        g.ai_join(0, at[0], new, long);
+        assert_eq!((g.net.pieces.len(), g.net.pieces[5].b), (6, on[1]));
+        g.ai_join(1, on[1], there, long);
+        assert_eq!(g.net.pieces.len(), 8);
+        let end = g.net.nodes[g.net.pieces[7].b].pos;
+        assert!((end[0] - 5769.66).hypot(end[1] - 3935.1) < 1.0, "{end:?}");
+    }
+
+    /// What a line costs is asked before whether it can be laid: a rival without the
+    /// money saves up for one that cannot be, and gives it up only once it has it.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_line_that_cannot_be_laid_is_found_out_with_the_money() {
+        use crate::network::Curve;
+        use crate::structures::{Kind, Span};
+        let world = World::load_us_east(&install_dir()).unwrap();
+        // a rival at the start of a game, and a bridge of another railroad across the middle of `way`
+        let fresh = |cash: i64, way: Option<&Curve>| {
+            let mut g = Game::new(world.clone());
+            g.add_ai(1);
+            g.start_cities(None);
+            g.actor = 1;
+            g.ai_collect(1, None);
+            g.companies.iter_mut().for_each(|c| c.held[1] = 0);
+            g.players[1].cash = cash;
+            if let Some(c) = way {
+                let (p, h) = (c.point(0.5), c.heading(0.5) + std::f32::consts::FRAC_PI_2);
+                let [a, b] = [-1000.0, 1000.0].map(|k| [p[0] + k * h.cos(), p[1] + k * h.sin(), p[2]]);
+                let ends = (g.net.add_node(a, h + std::f32::consts::PI), g.net.add_node(b, h));
+                let k = g.net.add_piece(ends.0, ends.1, Curve::new(a, h, b, h).unwrap());
+                (g.net.pieces[k].owner, g.net.pieces[k].spans) =
+                    (0, vec![Span { kind: Kind::Bridge, ty: 0, start: 0.0, pieces: vec![0; 100], cost: 0, side: 0 }]);
+            }
+            g
+        };
+        let list = fresh(0, None).players[1].ai_state.list.clone();
+        let blocked = |c: &super::Candidate| {
+            let mut g = fresh(super::RICH, None);
+            let track = g.net.pieces.len();
+            (g.ai_try(1, c) == Some(true)).then_some(())?;
+            let way = g.net.pieces[track..].iter().map(|p| p.curve.clone()).max_by(|a, b| a.length.total_cmp(&b.length))?;
+            (fresh(super::RICH, Some(&way)).ai_try(1, c) == Some(false)).then_some(way)
+        };
+        let (c, way) = list.iter().find_map(|c| Some((c, blocked(c)?))).expect("a line with a bridge in its way");
+        let mut g = fresh(0, Some(&way));
+        assert_eq!(g.ai_try(1, c), None);
+        let price = g.players[1].ai_state.short.unwrap();
+        assert!(price > 0 && price <= super::TRACK_CAP);
+        let track = g.net.pieces.len();
+        g.players[1].cash = price - 1;
+        assert_eq!((g.ai_try(1, c), g.players[1].ai_state.short), (None, Some(price)));
+        g.players[1].cash = price;
+        assert_eq!((g.ai_try(1, c), g.players[1].ai_state.short), (None, None));
+        assert_eq!(g.ai_try(1, c), Some(false));
+        assert_eq!(g.net.pieces.len(), track);
+        // one that runs into debt for it does not wait: with the money it asks and gives up, without
+        // it builds the line as it is
+        for (cash, built) in [(price, false), (0, true)] {
+            let mut g = fresh(cash, Some(&way));
+            g.players[1].ai_state.debt = true;
+            assert_eq!(g.ai_try(1, c), Some(built), "{cash} of {price}");
+            assert_eq!(g.net.pieces.len() > track, built);
+        }
+    }
+
+    /// A place where no track can lie will do for the depot of a rival that has not the money for that
+    /// track.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_place_too_steep_for_a_depot_will_do_without_the_money() {
+        let mut world = World::load_us_east(&install_dir()).unwrap();
+        let fresh = |world: &World, cash: i64, debt: bool| {
+            let mut g = Game::new(world.clone());
+            g.add_ai(1);
+            g.start_cities(None);
+            g.actor = 1;
+            g.ai_collect(1, None);
+            g.companies.iter_mut().for_each(|c| c.held[1] = 0);
+            (g.players[1].cash, g.players[1].ai_state.debt) = (cash, debt);
+            g
+        };
+        let depot = |g: &Game| {
+            let k = &g.net.pieces[g.net.stations.last().unwrap().piece].curve;
+            [k.point(0.0), k.point(1.0)]
+        };
+        let list = fresh(&world, 0, false).players[1].ai_state.list.clone();
+        let (c, [a, b]) = list
+            .iter()
+            .find_map(|c| {
+                let mut g = fresh(&world, super::RICH, false);
+                let before = g.net.stations.len();
+                (g.ai_try(1, c) == Some(true) && g.net.stations.len() > before).then(|| (c.clone(), depot(&g)))
+            })
+            .unwrap();
+        // a hill at one end of it
+        let (top, grid) = (world.to_grid([b[0], b[1]]), world.grid);
+        for (col, row) in (0..grid).flat_map(|c| (0..grid).map(move |r| (c, r))) {
+            if (col as f32 - top[0]).hypot(row as f32 - top[1]) < 5.0 {
+                let k = world.index(col, row);
+                world.source[k] = (a[2] / 12.0) as u8 + 70;
+            }
+        }
+        let same = |g: &Game| {
+            let d = depot(g);
+            [(d[0], a), (d[1], b)].iter().all(|(p, q)| (p[0] - q[0]).hypot(p[1] - q[1]) < 1.0)
+        };
+        let mut rich = fresh(&world, super::RICH, false);
+        assert!(rich.ai_try(1, &c) == Some(false) || !same(&rich), "too steep");
+        let mut poor = fresh(&world, 0, true);
+        assert_eq!(poor.ai_try(1, &c), Some(true));
+        assert!(same(&poor), "{:?} beside {a:?} {b:?}", depot(&poor));
     }
 
     #[test]

@@ -248,7 +248,7 @@ impl Game {
 
     fn plain_parallel_quotes(&self, pts: &[Joint]) -> Result<Vec<Quote>> {
         let from = self.parallel_from(pts);
-        let (mut plan, mut price, mut why, mut priced) = (Vec::new(), Vec::new(), None, true);
+        let (mut plan, mut price, mut why) = (Vec::new(), Vec::new(), None);
         for i in 1..pts.len() {
             let q = match from {
                 Some(n) if i == 1 => self.quote(n, self.parallel_target(pts, i)),
@@ -261,12 +261,9 @@ impl Game {
                 }
                 Err(e) => {
                     let r = e.downcast::<Refused>()?;
-                    // a bridge in the way, which has no price, is said before all else
-                    let bridge = r.price.is_empty();
-                    if why.is_none() || bridge && priced {
+                    if why.is_none() || r.why == Refused::BRIDGE {
                         why = Some(r.why);
                     }
-                    priced &= !bridge;
                     plan.extend(r.plan);
                     price.extend(r.price);
                 }
@@ -274,7 +271,7 @@ impl Game {
         }
         match why {
             None => Ok(price),
-            Some(why) => Err(Refused { why, plan, price: if priced { price } else { Vec::new() } }.into()),
+            Some(why) => Err(Refused { why, plan, price }.into()),
         }
     }
 

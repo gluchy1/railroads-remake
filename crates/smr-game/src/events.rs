@@ -495,7 +495,8 @@ impl Game {
         let Some(k) = pick.or_else(|| self.events.used.iter().position(|u| !u)) else { return };
         self.events.used[k] = true;
         self.auction_queue.push(Auction {
-            since: 0,
+            // (carried out after the next tick, so it begins in the one after that)
+            since: self.ticks + 1,
             industry: 0,
             bid: PATENT_PRICE,
             leader: 0,

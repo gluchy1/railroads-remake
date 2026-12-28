@@ -442,8 +442,14 @@ pub struct Refused {
     pub why: &'static str,
     pub plan: Vec<(Curve, bool)>,
     /// What it would cost (works that out first), all the pieces of a double track:
-    /// more than there is in cash is said in place of a grade or a turn. None for a bridge in the way.
+    /// more than there is in cash is said in place of a grade or a turn. None where it turns too
+    /// sharply to be cut into pieces.
     pub price: Vec<Quote>,
+}
+
+impl Refused {
+    /// Said before all else, the price too.
+    pub const BRIDGE: &str = "Overlaps Bridge";
 }
 
 impl std::fmt::Display for Refused {
@@ -1124,6 +1130,22 @@ impl Network {
         self.quote_from(world, start, h0, to, year, &skip, owner)
     }
 
+    /// Price a rival's joint from the end `from` of a platform to the node `to` of the line beside it.
+    pub fn quote_joint(&self, world: &World, from: NodeId, to: NodeId, year: u32, owner: usize) -> Result<Quote> {
+        let h0 = self.start_heading(from, self.target_xy(Target::Node(to)))?;
+        self.quote_plain(world, self.nodes[from].pos, h0, Target::Node(to), year, owner)
+    }
+
+    /// Price track of which nothing is asked: one piece, however it turns or climbs and whatever it
+    /// crosses.
+    pub fn quote_plain(&self, world: &World, start: [f32; 3], h0: f32, to: Target, year: u32, owner: usize) -> Result<Quote> {
+        let all: Vec<Attached> = (0..self.pieces.len()).map(|q| (q, f32::MIN, f32::MAX)).collect();
+        self.quote_from(world, start, h0, to, year, &all, owner).or_else(|e| match e.downcast::<Refused>()? {
+            r if r.price.is_empty() => Err(r.into()),
+            mut r => Ok(r.price.remove(0)),
+        })
+    }
+
     /// Ground point of a target.
     pub fn target_xy(&self, to: Target) -> [f32; 2] {
         match to {
@@ -1282,7 +1304,7 @@ impl Network {
             let over = !found.is_empty();
             for x in found {
                 if x.bridge {
-                    why = Some("Overlaps Bridge");
+                    why = Some(Refused::BRIDGE);
                 }
                 let dir = [x.heading.cos(), x.heading.sin()];
                 let z = x.z + OVERPASS_RISE;
@@ -1299,10 +1321,10 @@ impl Network {
             }
         }
         // longer ones are laid in pieces of a third of the map's side (version 1.1)
-        let pieces = in_pieces(&curves, 2.0 * world.map_half() / 3.0);
-        if let Some(why) = why.or(pieces.is_none().then_some("Turn too sharp")) {
+        let Some(pieces) = in_pieces(&curves, 2.0 * world.map_half() / 3.0) else {
+            let why = why.unwrap_or("Turn too sharp");
             return Err(Refused { why, plan: curves.into_iter().map(|(c, over, _)| (c, over)).collect(), price: Vec::new() }.into());
-        }
+        };
         // the grade of the track the first piece leaves
         let mut slope = self
             .nodes
@@ -1316,7 +1338,7 @@ impl Network {
                 sign * d[2] / d[0].hypot(d[1]).max(1.0)
             });
         let mut q = Quote { plan: Vec::new(), h0, track: 0, earthworks: 0, bridges: 0, tunnels: 0, total: 0, through: None };
-        for (mut curve, overlap, top) in pieces.into_iter().flatten() {
+        for (mut curve, overlap, top) in pieces {
             if follow && !top {
                 curve.follow(world, slope);
             }
@@ -1857,6 +1879,18 @@ impl Network {
                 q != at.0 && q != taken && turn(self.away(q, exit), arrive) >= PI / 2.0 && self.pieces[q].owner == self.pieces[at.0].owner
             })
             .map(|&q| (q, self.pieces[q].a == exit))
+    }
+
+    /// The first way on out of the far end of piece `at.0` (walked in direction `at.1`): of two the left
+    /// one, by where each of them points 150 from its own beginning, whichever end of it joins here.
+    pub fn first_branch(&self, at: (PieceId, bool)) -> Option<(PieceId, bool)> {
+        let one = self.other_branch(at, at.0)?;
+        let Some(two) = self.other_branch(at, one.0) else { return Some(one) };
+        let [a, b] = [one, two].map(|(q, on)| {
+            let c = &self.pieces[q].curve;
+            c.heading(150.0 / c.length) + if on { 0.0 } else { PI }
+        });
+        Some(if (a - b + PI).rem_euclid(TAU) < PI { two } else { one })
     }
 
     /// Length of the pieces of a way.
