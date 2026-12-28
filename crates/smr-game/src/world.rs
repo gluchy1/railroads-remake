@@ -241,6 +241,8 @@ pub struct World {
     pub depots: crate::depots::Depots,
     /// Rocks, rapids, animals and the like.
     pub decor: crate::decor::Decor,
+    /// Width of a block of a city ([`crate::cities::block`]).
+    pub block: f32,
     /// AI characters of the scenario (`<AICharacters>`): name, last name, iRobberSkill.
     pub ai_characters: Vec<(String, String, u32)>,
     /// Characters with their sheets of faces (`szAvatarExpressionsFilename`) and pictures with a
@@ -550,6 +552,7 @@ impl World {
             structures: Default::default(),
             depots: crate::depots::Depots::load(install, files.depots.as_deref())?,
             decor: Default::default(),
+            block: crate::cities::block(install, files.cities.as_deref()),
             ai_characters: load_ai_characters(install, &scenario.tree),
             portraits: load_portraits(install),
             eras: Vec::new(),
@@ -1067,6 +1070,15 @@ mod tests {
         assert!(!near_water("Wilkes-Barre", 40), "Wilkes-Barre is inland");
     }
 
+    /// The UK names Robert Stephenson, who is not among the characters.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_rival_nobody_knows_is_the_first_of_the_table() {
+        let w = World::load_scenario(&install_dir(), "UK").unwrap();
+        let names: Vec<&str> = w.ai_characters.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(names, ["Isambard Brunel", "George Hudson", "George Stephenson", "Jim Hill"]);
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn mp_scenario_falls_back_to_all_characters_except_sidney_bruce() {
@@ -1102,36 +1114,26 @@ fn load_portraits(install: &Path) -> Vec<(String, String, String)> {
 }
 
 /// `<AICharacters>` of the scenario with `szLastName` and `iRobberSkill` from
-/// RRT_Characters.xml.
+/// RRT_Characters.xml, or else all but the human's. A name that is
+/// not there stands for the first of the table: Robert Stephenson of the UK is Jim Hill.
 fn load_ai_characters(install: &Path, scenario: &smr_data::XmlElement) -> Vec<(String, String, u32)> {
     let Ok(chars) = read_xml(&file(install, "Assets/XML/RRT_Characters.xml")) else { return Vec::new() };
     let mut all = Vec::new();
     chars.tree.descendants("Character", &mut all);
-    let mut names = Vec::new();
-    if let Some(list) = scenario.child("AICharacters") {
-        names = list.children.iter().map(|c| c.text.trim().to_string()).filter(|t| !t.is_empty()).collect();
-    }
+    let called: Vec<&str> = all.iter().filter_map(|c| c.value("szName")).collect();
+    let table = crate::tables::order(&called);
+    let list = scenario.child("AICharacters").into_iter().flat_map(|l| &l.children).map(|c| c.text.trim()).filter(|t| !t.is_empty());
+    let mut names: Vec<&str> = list.filter_map(|n| called.iter().copied().find(|c| *c == n).or(table.first().copied())).collect();
     if names.is_empty() {
-        return all
-            .iter()
-            .filter_map(|c| {
-                let n = c.value("szName")?.to_string();
-                if n == "Sidney Bruce" {
-                    return None;
-                }
-                let last = c.value("szLastName").unwrap_or(&n).to_string();
-                let robber = c.value("iRobberSkill").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-                Some((n, last, robber))
-            })
-            .collect();
+        names = table.into_iter().filter(|n| *n != "Sidney Bruce").collect();
     }
     names
         .iter()
         .filter_map(|n| {
-            let c = all.iter().find(|c| c.value("szName") == Some(n.as_str()))?;
+            let c = all.iter().find(|c| c.value("szName") == Some(n))?;
             let last = c.value("szLastName").unwrap_or(n).to_string();
             let robber = c.value("iRobberSkill").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-            Some((n.clone(), last, robber))
+            Some((n.to_string(), last, robber))
         })
         .collect()
 }

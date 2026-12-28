@@ -95,17 +95,24 @@ pub fn types(install: &Path, scenario_cities: &Path) -> Result<Vec<CityType>> {
     Ok(all)
 }
 
+/// `<BuildingSpacing>`: the scenario's file may override it (105 on the European maps).
+fn block_in<'a>(files: impl IntoIterator<Item = &'a smr_data::XmlFile>) -> f32 {
+    files.into_iter().find_map(|x| x.tree.child("GridSize")?.number::<f32>("BuildingSpacing").ok().flatten()).unwrap_or(80.0)
+}
+
+/// Width of a block of the cities of a scenario, before [`CITY_SCALE`].
+pub fn block(install: &Path, scenario_cities: Option<&Path>) -> f32 {
+    let files = [scenario_cities.map(Path::to_path_buf), Some(crate::files::file(install, "Assets/XML/RRT_Cities.xml"))];
+    let files: Vec<_> = files.iter().flatten().filter_map(|f| read_xml(f).ok()).collect();
+    block_in(&files)
+}
+
 impl CityModels {
     /// Global RRT_Cities.xml, restricted to the models the scenario lists.
     pub fn load(install: &Path, scenario_cities: &Path) -> Result<Self> {
         let global = read_xml(&crate::files::file(install, "Assets/XML/RRT_Cities.xml"))?;
         let scenario = read_xml(scenario_cities)?;
-        // the scenario's file may override it (105 on the European maps)
-        let spacing = [&scenario, &global]
-            .into_iter()
-            .find_map(|x| x.tree.child("GridSize")?.number::<f32>("BuildingSpacing").ok().flatten())
-            .unwrap_or(80.0)
-            * CITY_SCALE;
+        let spacing = block_in([&scenario, &global]) * CITY_SCALE;
         let wanted: Vec<String> = scenario
             .tree
             .child("RRTModels")

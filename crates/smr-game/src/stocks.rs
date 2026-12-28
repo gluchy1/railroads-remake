@@ -381,8 +381,13 @@ impl Game {
         };
     }
 
+    /// The part of its own railroad that rival `p` wants to hold.
+    pub(crate) fn ai_own_stake(&self, p: usize) -> f32 {
+        0.7 - self.players[p].robber as f32 * 0.1
+    }
+
     /// A rival on the market, at the end of its turn (`ai_stock_review`): more than 240 − 40·Robber ticks after the last time, with
-    /// trains, it buys its own shares up to 0.9 − 0.1·Robber, then those of the railroad it
+    /// trains, it buys its own shares up to `ai_own_stake`, then those of the railroad it
     /// bought last or else the cheapest, when price + 75 000 is within its cash and either it made
     /// 50 000 in the last two-year row, all it built counted, or the cash is three times the price.
     /// With no shares left to buy the price is that of a buyout. Since 1.1 the whole cash counts on
@@ -408,7 +413,7 @@ impl Game {
         }
         let own = &self.companies[p];
         let rivals: Vec<usize> = (0..self.companies.len()).filter(|&c| c != p && !self.players[c].out).collect();
-        let target = if (own.held[p] as f32) < (0.9 - 0.1 * robber as f32) * SHARES as f32 && own.free > 0 {
+        let target = if (own.held[p] as f32 / SHARES as f32) < self.ai_own_stake(p) && own.free > 0 {
             Some(p)
         } else {
             let last = self.players[p].ai_state.stock_target.filter(|&c| !spared(self, c));
