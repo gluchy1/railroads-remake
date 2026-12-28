@@ -1,21 +1,38 @@
 # Installation guide
 
-1. Install the original game. Patch 1.1 is optional.
+1. Install the original game. On Windows, use the Steam, GOG or disc version. Patch 1.1 is optional. On a Mac, install the Mac
+   version from Steam.
 2. Download railroads-re and unpack it to any folder.
-3. Run it. If the original game is not found, select the folder that contains `Assets` and `Resource`.
+3. Run it. It finds the original game by itself. If it does not, select the folder of the original game. On Windows this folder
+   contains `Assets` and `Resource`, on a Mac it contains `SMRailroadsData`.
 
-Saves and options are stored in `Documents/railroads-re` (Classic) and `Documents/railroads-re-experimental` (Extended).
+railroads-re needs Windows 10 or later (64-bit) or macOS 11 or later.
+
+Saves and options are stored in `Documents/railroads-re` (Classic) and `Documents/railroads-re-experimental` (Extended). You can
+have both versions at the same time.
 
 ## First start
 
-The builds are not signed, so the system blocks them the first time.
+The downloads are not signed, so Windows and macOS block them the first time.
 
-- Windows: click *More info*, then *Run anyway*.
-- macOS: open *System Settings* > *Privacy & Security* and click *Open Anyway*.
+### Windows
 
-## macOS
+Click *More info*, then *Run anyway*.
 
-railroads-re needs the files of the Windows version. Copy the game folder from a PC or download it on the Mac.
+Smart App Control in Windows 11 can block the game without this option. It has no exceptions for single apps.
+
+### macOS
+
+1. Open the app. macOS says that it was not opened. Click *Done*, not *Move to Trash*.
+2. Open *System Settings* > *Privacy & Security*, scroll down and click *Open Anyway*. The button is there for about an hour.
+3. Confirm with your password.
+
+You may need to do this again after an update.
+
+## Windows version on a Mac
+
+The holiday map and the films of the Mac version are not supported yet. If you have the Windows version, you can use its files
+instead. Copy the game folder from a PC or download it on the Mac.
 
 GOG:
 
