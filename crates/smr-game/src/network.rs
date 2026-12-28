@@ -44,6 +44,13 @@ pub fn wrap(a: f32) -> f32 {
     if r >= TAU { 0.0 } else { r }
 }
 
+/// The heading of the way `x`, `y`, from 0 to 2π. Rounded only once, as the original works it out: the
+/// last digit decides whether a rival's platform is 1000 long, and with that what it costs.
+pub fn heading_of(x: f32, y: f32) -> f32 {
+    let a = (y as f64).atan2(x as f64);
+    (if a < 0.0 { a + TAU as f64 } else { a }) as f32
+}
+
 /// Smallest absolute difference between two headings, in [0, π].
 pub fn turn(a: f32, b: f32) -> f32 {
     let t = (a - b).abs() % TAU;
@@ -67,6 +74,9 @@ pub struct Curve {
     /// (left, low, right, high) that it does not leave.
     #[serde(skip)]
     ends: OnceLock<([f32; 2], [f32; 4])>,
+    /// The headings it was made with. Its shape gives them back, but not always to the last digit.
+    #[serde(default)]
+    heads: Option<[f32; 2]>,
 }
 
 /// Bumps and dips of the ground up to this far from the plain line are followed in full,
@@ -115,9 +125,11 @@ impl Curve {
             return None;
         }
         let arm = (turn(h1, h0) * (1.0 / PI)) * (dist * (1.0 / 3.0)) + dist * 0.25;
-        let p1 = [start[0] + h0.cos() * arm, start[1] + h0.sin() * arm, start[2]];
-        let p2 = [end[0] - h1.cos() * arm, end[1] - h1.sin() * arm, end[2]];
-        Some(Self::from_points([start, p1, p2, end]))
+        // (in f64, as the one in f32 is not the same to the last digit on every system)
+        let [a, b] = [h0, h1].map(|h| [(h as f64).cos() as f32 * arm, (h as f64).sin() as f32 * arm]);
+        let p1 = [start[0] + a[0], start[1] + a[1], start[2]];
+        let p2 = [end[0] - b[0], end[1] - b[1], end[2]];
+        Some(Self { heads: Some([wrap(h0), wrap(h1)]), ..Self::from_points([start, p1, p2, end]) })
     }
 
     /// The Bézier curve over four control points.
@@ -128,7 +140,7 @@ impl Curve {
             let c3 = (end[a] - start[a]) - c1 - c2;
             [start[a], c1, c2, c3]
         });
-        let mut curve = Self { coeff, length: 0.0, table: Vec::new(), profile: Vec::new(), ends: OnceLock::new() };
+        let mut curve = Self { coeff, length: 0.0, table: Vec::new(), profile: Vec::new(), ends: OnceLock::new(), heads: None };
         let mut prev = start;
         let mut length = 0.0f32;
         for i in 1..=1000 {
@@ -272,8 +284,18 @@ impl Curve {
 
     /// Travel heading at parameter t, in [0, 2π).
     pub fn heading(&self, t: f32) -> f32 {
+        if let Some(h) = self.heads
+            && (t == 0.0 || t == 1.0)
+        {
+            return h[t as usize];
+        }
+        wrap(self.direction(t))
+    }
+
+    /// The heading at `t` as the original works it out there, from -π to π.
+    pub fn direction(&self, t: f32) -> f32 {
         let d = self.derivative(t);
-        wrap(d[1].atan2(d[0]))
+        (d[1] as f64).atan2(d[0] as f64) as f32
     }
 
     pub(crate) fn ends(&self) -> &([f32; 2], [f32; 4]) {
@@ -392,6 +414,10 @@ pub struct Station {
     /// Where it stands on each of its tracks ([`Network::settle`]).
     #[serde(default)]
     pub stands: Vec<Stand>,
+    /// How a rival's building was turned as it was built, which stays: further platforms step aside
+    /// by it.
+    #[serde(default)]
+    pub turned: Option<f32>,
 }
 
 impl Station {
@@ -410,6 +436,7 @@ impl Station {
             flip: false,
             moved: None,
             stands: Vec::new(),
+            turned: None,
         }
     }
 
@@ -746,6 +773,13 @@ impl Network {
         Ok(s)
     }
 
+    /// How the building of a rival's station on platform `p` is turned: towards what it
+    /// serves, square to the track two thirds along it. `flip`: that is on the left.
+    pub(crate) fn building_turned(&self, p: PieceId, flip: bool) -> f32 {
+        let square = self.pieces[p].curve.direction(2.0 / 3.0) + PI / 2.0;
+        if flip { square } else { square + PI }
+    }
+
     /// The first free place in the list of stations of player `p`.
     pub(crate) fn free_slot(&self, p: usize) -> usize {
         (0..).find(|&n| !self.stations.iter().any(|s| s.owner == p && s.slot == n)).unwrap_or(0)
@@ -778,6 +812,16 @@ impl Network {
         let same = node.pieces.iter().filter(|&&q| turn(self.away(q, n), h) < PI / 2.0).count();
         ensure!(same < 2, "Junction is full (two branches already)");
         Ok(h)
+    }
+
+    /// The direction in which new track arrives at node `n`, seen from `toward`: along the piece that
+    /// starts there, as it is. Turned round twice its last digit would be lost.
+    fn arrival(&self, n: NodeId, toward: [f32; 2]) -> Result<f32> {
+        let out = self.start_heading(n, toward)?;
+        Ok(match self.nodes[n].pieces[..] {
+            [q] if self.pieces[q].a == n => self.pieces[q].curve.heading(0.0),
+            _ => wrap(out + PI),
+        })
     }
 
     /// Open ends of `owner`'s track in the order the original steps through them (pieces as
@@ -1163,7 +1207,7 @@ impl Network {
     /// player's first piece starts at a station, as all that follow at own track.
     pub fn quote_free(&self, world: &World, start: [f32; 2], to: Target, year: u32, owner: usize) -> Result<Quote> {
         let end = self.target_xy(to);
-        let h0 = wrap((end[1] - start[1]).atan2(end[0] - start[0]));
+        let h0 = heading_of(end[0] - start[0], end[1] - start[1]);
         let z = structures::surface(world, start).0;
         self.quote_headed(world, [start[0], start[1], z], h0, to, year, owner)
     }
@@ -1184,11 +1228,11 @@ impl Network {
 
     #[allow(clippy::too_many_arguments)]
     fn quote_from(&self, world: &World, start: [f32; 3], h0: f32, to: Target, year: u32, skip: &[Attached], owner: usize) -> Result<Quote> {
-        let back = [start[0], start[1]];
+        let (h0, back) = (wrap(h0), [start[0], start[1]]);
         let facing = owner != 0;
         // ends on existing track: arrive along its axis, through a side with room
         let sides = match to {
-            Target::Node(n) if facing || shaping() => vec![wrap(self.start_heading(n, back)? + PI)],
+            Target::Node(n) if facing || shaping() => vec![self.arrival(n, back)?],
             Target::Node(n) => {
                 let at = &self.nodes[n].pieces;
                 ensure!(at.len() < 3, "Junction is full (at most 3 pieces)");
@@ -1198,7 +1242,7 @@ impl Network {
                         vec![h, wrap(h + PI)]
                     }
                     Some(&last) => vec![self.away(last, n)],
-                    None => vec![wrap(self.start_heading(n, back)? + PI)],
+                    None => vec![self.arrival(n, back)?],
                 }
             }
             Target::Piece(q, s) => {
@@ -1241,7 +1285,7 @@ impl Network {
     ) -> Result<Quote> {
         let (mut end, h1) = match to {
             Target::Node(n) => (self.nodes[n].pos, h1.unwrap_or(0.0)),
-            Target::Turned(p, z, h) => ([p[0], p[1], z], h),
+            Target::Turned(p, z, h) => ([p[0], p[1], z], wrap(h)),
             Target::Point(p) | Target::At(p, _) => {
                 let z = match to {
                     Target::At(_, z) => z,
@@ -2035,10 +2079,12 @@ pub const SNAP: f32 = 75.0;
 /// ahead of the start, the further the longer the piece and the sharper the turn, to the end.
 pub fn free_end_heading(start: [f32; 3], h0: f32, end: [f32; 3]) -> f32 {
     let d = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
-    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    let a = turn(h0, wrap(d[1].atan2(d[0])));
-    let c = (len * 0.25 + (a / PI) * len * (1.0 / 3.0)) * 1.4;
-    wrap((end[1] - (start[1] + c * h0.sin())).atan2(end[0] - (start[0] + c * h0.cos())))
+    let len = ((d[2] * d[2] + d[1] * d[1]) + d[0] * d[0]).sqrt();
+    let (h, way) = (h0 as f64, (d[1] as f64).atan2(d[0] as f64));
+    let a = turn((way - h) as f32, 0.0);
+    let c = ((a * (1.0 / PI)) * (len * (1.0 / 3.0)) + len * 0.25) * 1.4;
+    let ahead = [h.cos(), h.sin()].map(|k| (k * c as f64) as f32);
+    heading_of(end[0] - (start[0] + ahead[0]), end[1] - (start[1] + ahead[1]))
 }
 
 /// A plan with all that is longer than `LONG` + 500 cut into pieces (version 1.1). What
@@ -2556,6 +2602,46 @@ mod tests {
             assert!((end[0] - b[0]).abs() < 0.1 && (end[1] - b[1]).abs() < 0.1);
             assert!(turn(mine.heading(0.0), h0) < 1e-3 && turn(mine.heading(1.0), h1) < 1e-3);
         }
+    }
+
+    /// Curves and headings are those of the original to the last digit, which decides whether a rival's
+    /// platform is 1000 long, and with that what it costs. The numbers are from games played there.
+    #[test]
+    fn a_curve_is_as_long_as_in_the_original() {
+        for (a, h0, b, h1, long) in [
+            ([-96.75128, -8462.524, 777.9378], 0.4179057, [1455.5405, -6482.4688, 999.08606], 1.0717309, 2561.9612),
+            ([-8151.5493, 5524.391, 896.6854], 4.356575, [-10684.056, 4345.879, 1332.4082], 3.4404242, 2914.6938),
+            ([7892.203, 534.29297, 1062.2306], 4.788346, [8935.789, -2567.6394, 768.0], 5.186611, 3290.8428),
+        ] {
+            let c = Curve::new(a, h0, b, h1).unwrap();
+            assert_eq!((c.length, c.heading(0.0), c.heading(1.0)), (long, h0, h1));
+        }
+        let h = heading_of(5095.926 - 5674.6235, 734.18835 - 1549.7302);
+        let c = Curve::new([5674.6235, 1549.7302, 1165.4337], h, [5095.926, 734.18835, 1210.8538], h).unwrap();
+        assert_eq!((h, c.length), (4.095258, 999.9998));
+        // and the station's building stands square to it
+        let mut net = Network::default();
+        let ends = (net.add_node(c.point(0.0), wrap(h + PI)), net.add_node(c.point(1.0), h));
+        let platform = net.add_piece(ends.0, ends.1, c);
+        let turned = net.building_turned(platform, true) as f64;
+        assert_eq!((turned.cos() as f32, turned.sin() as f32), (0.81554204, -0.57869786));
+    }
+
+    /// New track that comes to the start of other track takes over its very heading, which turned
+    /// round twice would often be another one.
+    #[test]
+    fn track_arrives_with_the_very_heading_of_what_it_joins() {
+        let mut others = 0;
+        for i in 0..200 {
+            let h = i as f32 * 0.0314;
+            let (from, to) = ([0.0; 3], [h.cos() * 1000.0, h.sin() * 1000.0, 0.0]);
+            let mut net = Network::default();
+            let ends = (net.add_node(from, wrap(h + PI)), net.add_node(to, h));
+            net.add_piece(ends.0, ends.1, Curve::new(from, h, to, h).unwrap());
+            assert_eq!(net.arrival(ends.0, [-to[0], -to[1]]).unwrap(), h);
+            others += (wrap(wrap(h + PI) + PI) != h) as usize;
+        }
+        assert!(others > 20, "{others}");
     }
 
     #[test]
