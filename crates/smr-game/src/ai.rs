@@ -379,6 +379,7 @@ impl Game {
         };
         let (a, b) = (end(-750.0), end(750.0));
         let to = Target::Turned([b[0], b[1]], b[2], c.turn);
+        let turned = c.turn + std::f32::consts::FRAC_PI_2;
         let actor = std::mem::replace(&mut self.actor, p);
         // one piece with the station over its middle, on whatever ground there is; it cost nothing
         // and is worth nothing
@@ -393,6 +394,7 @@ impl Game {
             // the building on the side of the city
             let s = self.net.add_station(&self.world, first, Serves::City(city), true);
             self.net.settle(s);
+            self.net.stations[s].turned = Some(turned);
             // the biggest kind, counted at its full price
             if let Some(d) = self.world.depots.called("Terminal") {
                 self.net.stations[s].become_kind(d.clone());
@@ -1809,9 +1811,9 @@ impl Game {
     fn ai_ends(&self, s: usize) -> [End; 2] {
         let q = self.net.stations[s].piece;
         let k = &self.net.pieces[q];
-        [k.a, k.b].map(|node| End {
+        [(k.a, wrap(k.curve.heading(0.0) + std::f32::consts::PI)), (k.b, k.curve.heading(1.0))].map(|(node, out)| End {
             node,
-            out: wrap(self.net.away(q, node) + std::f32::consts::PI),
+            out,
             links: self.net.nodes[node].pieces.len() - 1,
         })
     }
@@ -1950,8 +1952,9 @@ impl Game {
             return Ok((end, tracks[0]));
         }
         ensure!(self.net.takes_track(s), "station is full");
-        let h = self.net.pieces[tracks[0]].curve.heading(0.0) as f64;
-        let left = [-h.sin() as f32, h.cos() as f32];
+        // to the last digit by the building's own angle
+        let turned = self.net.stations[s].turned.unwrap_or_else(|| self.net.building_turned(tracks[0], self.net.stations[s].flip)) as f64;
+        let left = [turned.cos() as f32, turned.sin() as f32].map(|x| if self.net.stations[s].flip { x } else { -x });
         let e = self.net.nodes[end].pos;
         let unit = |v: [f32; 2]| {
             let l = v[0].hypot(v[1]).max(1e-6);
@@ -2087,7 +2090,7 @@ impl Game {
                     || self.net.station_tracks(o).iter().any(|&t| crate::network::closest_arc(&self.net.pieces[t].curve, top).1 < CLEAR)
             });
             let Ok([z, over]) = self.ai_platform_heights([near, top]) else { continue };
-            let turn = (top[1] - near[1]).atan2(top[0] - near[0]);
+            let turn = crate::network::heading_of(top[0] - near[0], top[1] - near[1]);
             let [from, to] = [(near, -CLEAR), (top, CLEAR)].map(|(e, by)| [e[0] + w[0] * by, e[1] + w[1] * by]);
             let clear = match self.quote_headed([from[0], from[1], z], turn, Target::Turned(to, over, turn)) {
                 Ok(q) => q.plan.len() == 1,
@@ -2112,6 +2115,7 @@ impl Game {
             let on = if flip { -100.0 } else { 100.0 };
             let c = self.net.pieces[t].curve.point(2.0 / 3.0);
             let s = self.station_on(t, [c[0] + w[0] * on, c[1] + w[1] * on, c[2]], serves, flip)?;
+            self.net.stations[s].turned = Some(self.net.building_turned(t, flip));
             let k = &self.net.pieces[self.net.stations[s].piece];
             return Ok(([k.a, k.b].map(|node| End { node, out: self.net.nodes[node].out, links: 0 }), s));
         }
@@ -3254,7 +3258,9 @@ mod tests {
             assert!(g.players[1].cash < 0, "the building came on top");
             assert_eq!((g.net.stations.len(), g.net.station_tracks(home).len()), (stations + line, line));
             // the depot stands on one straight piece of 1000
-            let k = &g.net.pieces[g.net.stations.last().unwrap().piece].curve;
+            let depot = g.net.stations.last().unwrap();
+            assert_eq!(depot.turned, Some(g.net.building_turned(depot.piece, depot.flip)));
+            let k = &g.net.pieces[depot.piece].curve;
             assert!((k.length - 1000.0).abs() < 1.0 && (k.heading(0.0) - k.heading(1.0)).abs() < 0.01, "{}", k.length);
         }
         let mid = |q: usize| g.net.pieces[q].curve.point(0.5);
@@ -3292,6 +3298,25 @@ mod tests {
         let place = [k.point(0.0), k.point(1.0)].map(|p| [p[0] + crossed[0], p[1] + crossed[1]]);
         assert_eq!(g.ai_platform(place, [h, h]).unwrap(), at);
         assert_eq!(g.net.pieces.len(), at + 1);
+    }
+
+    /// A further platform steps aside square to the building as it was put up, whatever has become of
+    /// the first platform since.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_further_platform_steps_aside_as_the_building_stands() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        let (first, flip) = (g.net.station_tracks(0)[0], g.net.stations[0].flip);
+        let stands = g.net.building_turned(first, flip) + 0.1;
+        g.net.stations[0].turned = Some(stands);
+        let b_end = g.net.nodes[g.ai_platform_ends(0, first)[1]].pieces.len() > 1;
+        let far = g.ai_line_to(0, b_end).unwrap();
+        let (_, new) = g.ai_start(0, b_end, [far[0], far[1]]).unwrap();
+        let [a, b] = [first, new].map(|q| g.net.pieces[q].curve.point(0.5));
+        let left = if flip { stands } else { stands + std::f32::consts::PI };
+        let aside = crate::network::heading_of(b[0] - a[0], b[1] - a[1]);
+        assert!((aside - left).cos() > 0.999_999, "{aside} {left}");
     }
 
     /// Of a line shorter than 750 the first joint goes on to its far end. The second one then starts
