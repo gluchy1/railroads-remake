@@ -174,7 +174,12 @@ fn play(world: World, seed: u64, moves: usize) -> Result<[usize; 8], String> {
                 now.map(|p| track.iter().map(|c| crate::network::nearest_point(c, [p[0], p[1]]).1).fold(f32::MAX, f32::min))
                     .fold(0.0, f32::max)
             };
-            let may = |i: usize| if under(&g, i) == stood[i] { 5.0 } else { 250.0 + aside(i) };
+            // a piece just cut is longer or shorter in its two parts than it was, by much where it bends
+            // all the way round, and a train keeps its share of the part it stands on
+            let long = |k: usize| g.net.pieces[k].curve.length;
+            let cut = (0..track.len()).find(|&k| g.net.pieces.len() > track.len() && long(k) != track[k].length);
+            let other = cut.map_or(0.0, |k| (long(k) + long(track.len()) - track[k].length).abs());
+            let may = |i: usize| if under(&g, i) == stood[i] { 5.0 } else { 250.0 + aside(i) + other };
             for (i, w) in tails.iter().enumerate() {
                 let t = &g.trains[i];
                 let q = t.pose(&g.net, (t.dist - t.length()).max(0.0)).0;

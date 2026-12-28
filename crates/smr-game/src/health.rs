@@ -161,6 +161,11 @@ pub fn check(g: &Game) -> Vec<Problem> {
                 break;
             }
         }
+        // (while its way is taken a train may go round a ring of track once more, counted from its front)
+        let ahead = t.route().get(t.route_index(t.dist)..=t.way_end(net)).unwrap_or_default();
+        if ahead.iter().any(|r| ahead.iter().filter(|q| *q == r).count() > 2) {
+            bad(format!("train {i} goes round and round: {}", describe(g, t)), at);
+        }
         // (an engine just bought stands with its middle on the stop: a long nose reaches past a short track)
         let nose = if t.arrivals == 0 { t.engine.front.max(0.0) } else { 0.0 };
         if !t.dist.is_finite() || t.dist < -1.0 || t.dist > t.total() + nose + 1.0 {
