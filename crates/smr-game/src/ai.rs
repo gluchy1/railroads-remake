@@ -1677,7 +1677,8 @@ impl Game {
     /// Stops of train `i` with a visit to `s` and back put in where it first comes to the partner of
     /// `s`: the best of the runs from `s` to its stations and of the best one there is
     /// to `s`. By the same mistake as above that one may come from a station the train does not
-    /// visit: then its stops stay as they are.
+    /// visit: then its stops stay as they are. From one too far down the list it does
+    /// not count, and the next best is not looked for.
     fn ai_detour(&self, p: usize, w: &[f32], i: usize, s: usize) -> Option<Vec<usize>> {
         let mut stops = self.trains[i].stops.clone();
         let mut near = stops.clone();
@@ -1691,8 +1692,9 @@ impl Game {
                 best = Some((v, x));
             }
         }
-        let into = if ours() { near } else { self.stations_of(p).into_iter().filter(|&x| self.ai_may_join(i, x)).collect() };
-        let into = self.ai_partner(p, w, s, true, &into).filter(|&(v, more, _)| best.is_none_or(|b| v + more > b.0));
+        let from = if ours() { near } else { self.stations_of(p) };
+        let into = self.ai_partner(p, w, s, true, &from).filter(|x| ours() || self.ai_may_join(i, x.2));
+        let into = into.filter(|&(v, more, _)| best.is_none_or(|b| v + more > b.0));
         let back = into.map(|b| b.2).or(best.map(|b| b.1))?;
         if let Some(at) = stops.iter().position(|&x| x == back) {
             stops.splice(at + 1..at + 1, [s, back]);
@@ -2391,6 +2393,49 @@ mod tests {
         assert_eq!(slots(&g)[1], (1, 1));
         g.net.stations[1].slot = 34;
         assert!(g.ai_may_join(0, 1));
+    }
+
+    /// Beside the runs to the stops only the best one there is to the new station counts. From a
+    /// station too far down the list for the train it is left out, and the next best with it.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn only_the_best_run_to_a_new_station_counts() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(2);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train_with(g.engines_for_sale()[0], 0, 1, &[0]).unwrap();
+        for k in [0, 0, 1] {
+            let s = crate::network::Station { slot: g.net.free_slot(1), ..g.net.stations[k].clone() };
+            g.net.stations.push(s);
+        }
+        g.trains[0].stops = vec![0, 4];
+        let n = g.world.cities.len();
+        let super::Serves::City(city) = g.net.stations[1].serves else { panic!("no city") };
+        let rural: Vec<usize> = g.ai_places().into_iter().filter(|&q| q >= n).collect();
+        for (s, q) in [(0, rural[0]), (2, rural[1]), (3, rural[2]), (4, rural[3])] {
+            g.net.stations[s].serves = super::Serves::Industry(q - n);
+        }
+        let w = g.ai_weights();
+        let mut freight: Vec<usize> = (0..w.len()).filter(|&k| g.world.goods[k].class > 1).collect();
+        freight.sort_by(|&a, &b| w[a].total_cmp(&w[b]));
+        let goods = [freight[0], freight[freight.len() / 2], freight[freight.len() - 1]];
+        let r = |input, output| crate::producers::Recipe { input, output, ratio: 1.0, max: 4.0, stock_in: 0.0, stock_out: 4.0 };
+        g.producers.iter_mut().for_each(|p| p.recipes.clear());
+        for (k, &good) in goods.iter().enumerate() {
+            g.producers[rural[k]].recipes = vec![r(None, Some(good))];
+        }
+        g.producers[city].recipes = goods.iter().map(|&good| r(Some(good), None)).collect();
+        (g.makers, g.known) = Default::default();
+        g.note_makers(0);
+        g.ai_known(&[], true);
+        assert!(g.ai_may_join(0, 2) && !g.ai_may_join(0, 3));
+        assert_eq!(g.ai_detour(1, &w, 0, 1), Some(vec![0, 1, 0, 4]));
+        // with nothing to carry from there the best run comes from one it takes for its own
+        g.producers[rural[2]].recipes.clear();
+        g.ai_known(&[], true);
+        assert_eq!(g.ai_detour(1, &w, 0, 1), Some(vec![0, 4]));
     }
 
     /// The best run to a new station is one for a mission, from a station the train does not visit:
