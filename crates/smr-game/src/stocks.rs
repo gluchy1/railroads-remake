@@ -269,19 +269,16 @@ impl Game {
                 p.owner = buyer;
             }
         }
-        let mut stations = Vec::new();
-        for i in 0..self.net.stations.len() {
-            if self.net.stations[i].owner == victim {
-                self.net.stations[i].slot = self.net.free_slot(buyer);
-                self.net.stations[i].owner = buyer;
-                stations.push(i);
-            }
+        // both lists go over in their own order, where a train may have the place of one sold before
+        let mut stations: Vec<usize> = (0..self.net.stations.len()).filter(|&i| self.net.stations[i].owner == victim).collect();
+        stations.sort_by_key(|&i| self.net.stations[i].slot);
+        for &i in &stations {
+            self.net.stations[i].slot = self.net.free_slot(buyer);
+            self.net.stations[i].owner = buyer;
         }
-        for i in 0..self.trains.len() {
-            if self.trains[i].owner == victim {
-                self.trains[i].slot = self.free_slot(buyer);
-                self.trains[i].owner = buyer;
-            }
+        for i in self.trains_in_order().into_iter().filter(|&i| self.trains[i].owner == victim).collect::<Vec<_>>() {
+            self.trains[i].slot = self.free_slot(buyer);
+            self.trains[i].owner = buyer;
         }
         for pr in &mut self.producers {
             if pr.holder == Some(victim) {
@@ -585,6 +582,31 @@ mod tests {
             }
         }
         assert!(g.net.stations.iter().all(|s| g.net.pieces[s.piece].owner == s.owner));
+    }
+
+    /// The trains of a railroad bought keep the order of its list, where a new one takes the first free place.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn trains_taken_over_keep_their_order() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(2);
+        g.actor = 2;
+        g.players[2].cash = 5_000_000;
+        let (a, b, _) = g.demo_freight(None).unwrap();
+        for _ in 0..3 {
+            g.buy_train(a, b, &[]).unwrap();
+        }
+        let old: Vec<usize> = g.trains.iter().map(|t| t.id).collect();
+        g.sell_train(0).unwrap();
+        g.buy_train(a, b, &[]).unwrap();
+        let last = g.trains.last().unwrap();
+        assert_eq!((last.slot, g.trains.len()), (0, 3), "it takes the place of the one sold");
+        let want = [last.id, old[1], old[2]];
+        g.net.stations[a].slot = 1;
+        g.net.stations[b].slot = 0;
+        g.take_over(1, 2);
+        assert_eq!(g.trains_in_order().into_iter().map(|i| g.trains[i].id).collect::<Vec<_>>(), want);
+        assert_eq!((g.net.stations[b].slot, g.net.stations[a].slot), (0, 1));
     }
 
     #[test]
