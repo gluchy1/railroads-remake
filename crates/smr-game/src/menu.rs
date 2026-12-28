@@ -471,14 +471,16 @@ const ITEMS: [(&str, &str, bool); 9] = [
 /// Tells whether the film can be seen yet and which button `mouse` is on.
 pub fn page(film: &mut Reel, tex: &mut ui::UiTex, mouse: Vec2) -> (bool, Option<usize>) {
     let mut seen = film.draw();
-    if !seen && film.ended() {
+    let still = !seen && film.ended();
+    if still {
         // no such film here: the Hall of Fame's train instead
         crate::fame::backdrop(tex, "HallOfFame_1024x768.dds");
         seen = true;
     }
     let (sw, sh) = (screen_width(), screen_height());
     focus::window(Rect::new(0.0, 0.0, sw, sh), "Railroads!");
-    if let Some(t) = tex.get("Logo_MainScreen.dds") {
+    // (the picture has the logo in it)
+    if let Some(t) = tex.get("Logo_MainScreen.dds").filter(|_| !still) {
         draw_texture_ex(
             &t,
             0.0,
