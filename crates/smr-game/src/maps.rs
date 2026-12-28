@@ -163,12 +163,17 @@ pub fn all() -> Vec<Found> {
 
 /// Where unpacked maps are kept.
 fn store() -> PathBuf {
+    cache("UserMaps")
+}
+
+/// The folder for what is made of the player's archives and can be made again.
+pub(crate) fn cache(what: &str) -> PathBuf {
     let of = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
     if let Some(dir) = of("SMR_CACHE_DIR") {
-        return dir;
+        return if what == "UserMaps" { dir } else { dir.join(what) };
     }
     let caches = if cfg!(windows) { of("LOCALAPPDATA") } else { of("HOME").map(|h| h.join("Library/Caches")) };
-    caches.map_or_else(crate::health::documents, |c| c.join("railroads-re")).join("UserMaps")
+    caches.map_or_else(crate::health::documents, |c| c.join("railroads-re")).join(what)
 }
 
 /// Where a file of an archive goes under `top`; None for one the game has no use for, or whose

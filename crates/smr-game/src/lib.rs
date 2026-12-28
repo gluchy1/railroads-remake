@@ -32,6 +32,7 @@ pub mod game;
 pub mod goals;
 pub mod health;
 pub mod industries;
+pub mod installers;
 pub mod keys;
 pub mod landscape;
 pub mod lang;

@@ -391,6 +391,10 @@ fn main() {
         eprintln!("{lost}\nName its folder in SMR_GAME_DIR or with --game-dir.");
         std::process::exit(2)
     });
+    while smr_game::installers::begin(&install) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    smr_game::installers::trouble().iter().for_each(|why| println!("FAIL {why}"));
     let jobs: Vec<(String, Option<PathBuf>)> = if saves.is_empty() {
         let maps = map.map_or_else(|| world::scenarios(&install).into_iter().map(|s| s.0).collect(), |m| vec![m]);
         maps.into_iter().map(|m| (m, None)).collect()

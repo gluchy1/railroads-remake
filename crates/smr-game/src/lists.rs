@@ -11,7 +11,7 @@ use smr_data::XmlElement;
 use std::path::{Path, PathBuf};
 
 /// Common list, the tag a scenario names its own with, the things in it, and what names them.
-const LISTS: [(&str, &str, &[&str], &str); 11] = [
+pub(crate) const LISTS: [(&str, &str, &[&str], &str); 11] = [
     ("RRT_Goods.xml", "GoodsXMLFile", &["Good"], "szName"),
     ("RRT_Trains.xml", "TrainsXMLFile", &["Train"], "szName"),
     ("RRT_TrainCars.xml", "TrainCarsXMLFile", &["TrainCar", "TenderCar"], "szName"),

@@ -8,10 +8,40 @@ use crate::saves::{self, ROW};
 use crate::ui::{self, CHOSEN, UiTex};
 use crate::{Behind, ask, enter_pressed, focus, hold, is_key_pressed, is_mouse_button_pressed, mouse_position, popmenu};
 use macroquad::prelude::*;
-use smr_game::maps;
+use smr_game::{installers, maps};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+
+/// The window that says what is being unpacked, with a bar for how much of it is done.
+fn unpacking(title: &str, what: &str, done: f32) {
+    let r = ui::centred(384.0, 112.0);
+    let c = ui::inside(r);
+    ui::window(r, title);
+    ui::bright(what, c.x + 4.0, c.y + 14.0);
+    let bar = Rect::new(c.x + 4.0, c.y + 28.0, c.w - 8.0, 16.0);
+    draw_rectangle(bar.x, bar.y, bar.w, bar.h, Color::from_rgba(20, 20, 20, 255));
+    draw_rectangle(bar.x + 1.0, bar.y + 1.0, (bar.w - 2.0) * done, bar.h - 2.0, CHOSEN);
+    crate::pointer::want(crate::pointer::Kind::Watch);
+}
+
+/// Waits while installers among the mods are unpacked, and says which of them cannot be.
+pub async fn installers(install: &Path) {
+    let _plain = smr_game::lang::plain();
+    if installers::begin(install) {
+        let back = Behind::new();
+        while let Some((name, done)) = installers::working() {
+            back.draw();
+            unpacking("Mods", &format!("Unpacking {}", ui::dotted(&name, 270.0, 14.0, ui::Face::Bold)), done);
+            crate::pace::next_frame().await;
+        }
+        back.draw();
+    }
+    for why in installers::trouble() {
+        eprintln!("mods: {why}");
+        ask("Mods", &why, &["OK"], false).await;
+    }
+}
 
 /// The path that stands for the install on the map `id` ([`maps::open`]). An archive is unpacked
 /// first; None when that fails, which a window has told.
@@ -31,14 +61,7 @@ pub async fn place(install: &Path, id: &str) -> Option<PathBuf> {
         let back = Behind::new();
         while !job.is_finished() {
             back.draw();
-            let r = ui::centred(384.0, 112.0);
-            let c = ui::inside(r);
-            ui::window(r, "Player Map");
-            ui::bright("Unpacking the map...", c.x + 4.0, c.y + 14.0);
-            let bar = Rect::new(c.x + 4.0, c.y + 28.0, c.w - 8.0, 16.0);
-            draw_rectangle(bar.x, bar.y, bar.w, bar.h, Color::from_rgba(20, 20, 20, 255));
-            draw_rectangle(bar.x + 1.0, bar.y + 1.0, (bar.w - 2.0) * done.load(Ordering::Relaxed) as f32 / 1000.0, bar.h - 2.0, CHOSEN);
-            crate::pointer::want(crate::pointer::Kind::Watch);
+            unpacking("Player Map", "Unpacking the map...", done.load(Ordering::Relaxed) as f32 / 1000.0);
             crate::pace::next_frame().await;
         }
         back.draw();

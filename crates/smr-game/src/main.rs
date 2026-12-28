@@ -855,7 +855,8 @@ enum After {
 }
 
 /// From here on the game has the mods the player chose in the main menu.
-fn use_mods(install: &std::path::Path, tex: &mut ui::UiTex) {
+async fn use_mods(install: &std::path::Path, tex: &mut ui::UiTex) {
+    mapsui::installers(install).await;
     if smr_game::files::leave_out(&options::Options::load().mods_off()) {
         *tex = ui::UiTex::new(install);
     }
@@ -882,6 +883,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     quit::game(false);
     plan_hand(args);
     script::PLAYING.store(false, std::sync::atomic::Ordering::Relaxed);
+    mapsui::installers(install).await;
     smr_game::files::leave_out(&options::Options::load().mods_off());
     // our own rules (F10) are not those of the next game
     smr_game::network::set_shaping(false);
@@ -942,7 +944,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             Some(menu::Choice::SinglePlayer) => {
                 film = None;
-                use_mods(install, &mut uitex);
+                use_mods(install, &mut uitex).await;
                 match menu::new_game(install, &mut uitex).await {
                     Some(s) => Some(s),
                     None => continue,
@@ -951,7 +953,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         };
     };
     drop(film);
-    use_mods(install, &mut uitex);
+    use_mods(install, &mut uitex).await;
     // `--replay <bug report folder>`: its save, camera and switches, paused
     let replay = args.iter().position(|a| a == "--replay").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
     let menu_loaded = menu_load.is_some();

@@ -279,7 +279,7 @@ fn samples() -> Vec<i32> {
 }
 
 thread_local! {
-    static UI: std::cell::Cell<State> = const { std::cell::Cell::new(State { tab: 0, typing: None, sel: Sel::new(0, 0), action: 0, hot: false, at_key: false, at: None, list: DropList::SHUT, top: 0, away: false, ask: Ask::Nothing }) };
+    static UI: std::cell::Cell<State> = const { std::cell::Cell::new(State { tab: 0, typing: None, sel: Sel::new(0, 0), action: 0, hot: false, at_key: false, at: None, list: DropList::SHUT, top: 0, away: false, round: 0, ask: Ask::Nothing }) };
 }
 
 /// The open screen: its section, the text row typed in and what is selected of it, the action chosen, whether its new key is
@@ -299,6 +299,8 @@ struct State {
     top: usize,
     /// Another window is in front of the game's.
     away: bool,
+    /// How often mods had been unpacked when the list was made.
+    round: u32,
     ask: Ask,
 }
 
@@ -313,6 +315,8 @@ enum Ask {
     Size((u32, u32), f64),
     Restart,
     NoFolder,
+    /// What is wrong with an installer among the mods.
+    Trouble(&'static str),
 }
 
 impl Ask {
@@ -326,6 +330,7 @@ impl Ask {
             Ask::Size(..) => ("Keep this resolution?", &["Yes", "No"]),
             Ask::Restart => ("You must restart the game for this change to take effect.", &["OK"]),
             Ask::NoFolder => (NO_FOLDER, &["OK"]),
+            Ask::Trouble(why) => (why, &["OK"]),
         }
     }
 
@@ -497,9 +502,12 @@ fn mods() -> &'static [Mod] {
     known.unwrap_or_else(look_for_mods)
 }
 
-/// Looks again: the player may have put one into the folder.
+/// Looks again: the player may have put one into the folder. An installer among them is unpacked
+/// in the background.
 fn look_for_mods() -> &'static [Mod] {
-    let now = smr_game::files::mods(&smr_game::world::install_dir());
+    let install = smr_game::world::install_dir();
+    smr_game::installers::begin(&install);
+    let now = smr_game::files::mods(&install);
     let mut all = MODS_THERE.write().unwrap();
     match *all {
         Some(known) if *known == now[..] => known,
@@ -697,7 +705,7 @@ fn mods_bar() -> Rect {
 /// The button that opens their folder: under them, or up where they would be.
 fn folder_rect() -> Rect {
     let r = mod_rect(if mods().is_empty() { 0 } else { MODS_SEEN });
-    Rect::new(r.x, r.y + 48.0, ui::push_width(OPEN_FOLDER).ceil() - 6.0, 18.0)
+    Rect::new(r.x, r.y + 60.0, ui::push_width(OPEN_FOLDER).ceil() - 6.0, 18.0)
 }
 
 fn slider_track(r: Rect) -> Rect {
@@ -731,6 +739,14 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
         ui.top = ui.top.min(look_for_mods().len().saturating_sub(MODS_SEEN));
     }
     ui.away = !front;
+    if ui.tab == MODS && ui.round != smr_game::installers::rounds() {
+        ui.round = smr_game::installers::rounds();
+        look_for_mods();
+        let trouble = smr_game::installers::trouble();
+        if !trouble.is_empty() {
+            ui.ask = Ask::Trouble(trouble.join("\n").leak());
+        }
+    }
     UI.set(ui);
     let click = is_mouse_button_pressed(MouseButton::Left);
     let enter = enter_pressed();
@@ -951,11 +967,17 @@ fn draw_keyboard(tex: &mut ui::UiTex, mouse: Vec2) {
 
 fn draw_mods(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
     let ui = UI.get();
-    let first =
-        if mods().is_empty() { "You have no mods yet." } else { "Changes to these settings will take place when the next game starts." };
-    label(first, vec2(mod_rect(0).x, page().y + 48.0));
+    let at = vec2(mod_rect(0).x, page().y + 48.0);
+    let busy = smr_game::installers::working();
+    if busy.is_none() {
+        let some = "Changes to these settings will take place when the next game starts.";
+        label(if mods().is_empty() { "You have no mods yet." } else { some }, at);
+    }
     // names of mods are not words to translate ("Track")
     let _plain = smr_game::lang::plain();
+    if let Some((name, done)) = busy {
+        label(&format!("Unpacking {name}: {:.0}%", done * 100.0), at);
+    }
     for (k, m) in mods().iter().skip(ui.top).take(MODS_SEEN).enumerate() {
         let r = mod_rect(k);
         ui::check(tex, r, &m.title, opts.uses(m), mouse);
@@ -966,8 +988,9 @@ fn draw_mods(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
         UI.set(State { top, ..ui });
     }
     let r = folder_rect();
-    label(&format!("Put your mods and maps in this folder: {}", folder_told()), vec2(r.x, r.y - 46.0));
-    label("Unpack mods first. Maps can stay packed (.7z). To play one, click Player Maps in Scenario Setup.", vec2(r.x, r.y - 28.0));
+    label(&format!("Put your mods and maps in this folder: {}", folder_told()), vec2(r.x, r.y - 64.0));
+    label("Maps (.7z) and mods with an installer (.exe) can stay as they are. Unpack other mods first.", vec2(r.x, r.y - 46.0));
+    label("To play a map, click Player Maps in Scenario Setup.", vec2(r.x, r.y - 28.0));
     ui::button(r, OPEN_FOLDER, mouse);
 }
 

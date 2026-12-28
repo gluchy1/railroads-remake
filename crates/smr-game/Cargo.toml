@@ -8,6 +8,8 @@ license.workspace = true
 
 [dependencies]
 sevenz-rust2 = { version = "0.21.1", default-features = false }
+lzma-rust2 = { version = "0.19", default-features = false, features = ["std", "optimization"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 anyhow.workspace = true
@@ -20,3 +22,6 @@ smr-map = { path = "../smr-map" }
 smr-sim = { path = "../smr-sim" }
 quad-snd = "0.2.8"
 nanomp3 = { version = "0.2", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+lzma-rust2 = { version = "0.19", default-features = false, features = ["std", "encoder"] }

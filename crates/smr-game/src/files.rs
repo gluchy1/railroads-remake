@@ -193,9 +193,14 @@ pub struct Mod {
     pub waits: bool,
 }
 
+/// A path from the folder with mods on.
+fn below(top: &Path, path: &Path) -> Option<String> {
+    path.strip_prefix(top).ok().and_then(Path::to_str).filter(|id| !id.is_empty()).map(|id| id.replace('\\', "/"))
+}
+
 impl Mod {
     fn new(top: &Path, root: PathBuf) -> Self {
-        let id = root.strip_prefix(top).ok().and_then(Path::to_str).filter(|id| !id.is_empty()).unwrap_or(LOOSE).replace('\\', "/");
+        let id = below(top, &root).unwrap_or(LOOSE.into());
         let said = |file: &str| root.ancestors().take_while(|d| *d != top).find_map(|d| std::fs::read_to_string(d.join(file)).ok());
         let text = said("about.txt").unwrap_or_default();
         let (title, about) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
@@ -219,7 +224,10 @@ pub fn mods(install: &Path) -> Vec<Mod> {
     for top in mod_folders().into_iter().chain(packs(&install)) {
         let mut found = Vec::new();
         holding(&top, &PARTS, DEPTH, &mut found);
-        for m in found.into_iter().map(|root| Mod::new(&top, root)) {
+        // (an installer counts as soon as it is unpacked, under its own name)
+        let unpacked = |p: PathBuf| Some(Mod { id: below(&top, &p)?, ..Mod::new(&top, crate::installers::unpacked(&p)?) });
+        let installed = crate::installers::all(&top).into_iter().filter_map(unpacked);
+        for m in found.into_iter().map(|root| Mod::new(&top, root)).chain(installed) {
             // of two copies the player's own counts
             if !all.iter().any(|o| o.id == m.id) {
                 all.push(m);
