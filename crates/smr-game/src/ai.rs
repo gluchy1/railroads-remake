@@ -1458,7 +1458,9 @@ impl Game {
         }
         // the list is emptied whatever comes of it, but nothing more is done in the
         // tick of a sale
-        let list: Vec<usize> = mine.iter().copied().filter(|&i| std::mem::take(&mut self.trains[i].review)).collect();
+        let mut list: Vec<usize> = mine.iter().copied().filter(|&i| std::mem::take(&mut self.trains[i].review)).collect();
+        // asked again here: by now a train may be as old as at its last review, when it had another engine
+        list.retain(|&i| self.trains[i].review_due(self.calendar.turns));
         for &i in &list {
             self.trains[i].reviewed = self.calendar.months(self.trains[i].counter);
         }
@@ -3252,10 +3254,10 @@ mod tests {
         g.trains[t0].stats.earn(prev, 500_000);
         g.trains[t0].stats.upkeep(prev, 10_000);
         g.trains[t0].review = true;
-        g.trains[t1].stats.upkeep(prev, 50_000);
-        g.trains[t1].review = true;
-        g.trains[t2].stats.upkeep(prev, 50_000);
-        g.trains[t2].review = true;
+        for t in [t1, t2] {
+            (g.trains[t].counter, g.trains[t].review) = (250 * 16, true);
+            g.trains[t].stats.upkeep(prev, 50_000);
+        }
         g.ai_fleet(1);
         assert_eq!(g.trains.len(), 2, "one sale in a tick");
         assert!(!g.trains[1].review, "the other one waits for its next review");
@@ -3265,10 +3267,38 @@ mod tests {
         let slow = g.newest_engine(true).unwrap();
         assert_ne!(slow, newest);
         g.world.engines[slow].max_speed = 0.1;
-        (g.trains[0].counter, g.trains[0].review, g.players[1].cash) = (250 * 16, true, 0);
+        (g.trains[0].counter, g.trains[0].reviewed, g.trains[0].review) = (250 * 16, 0, true);
+        g.players[1].cash = 0;
         g.ai_fleet(1);
         assert_eq!((g.trains[0].engine.name.clone(), g.trains[0].counter), (g.world.engines[newest].name.clone(), 0));
         assert!(g.players[1].cash < 0);
+    }
+
+    /// With a new engine a train keeps the mark of its last review. One marked for the next a month
+    /// before that age is left alone if its owner's turn comes a month later.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_must_still_be_due_when_its_review_comes() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        let e = g.engines_for_sale()[0];
+        for _ in 0..2 {
+            g.buy_train_with(e, 0, 1, &[0]).unwrap();
+        }
+        let prev = (g.calendar.slot() + 59) % 60;
+        let month = g.calendar.turns;
+        g.trains[0].stats.upkeep(prev, 50_000);
+        (g.trains[0].counter, g.trains[0].reviewed) = (62 * month, 63);
+        assert!(g.trains[0].review_due(month));
+        for (age, left) in [(63, 2), (62, 1)] {
+            (g.trains[0].counter, g.trains[0].review) = (age * month, true);
+            g.ai_fleet(1);
+            assert_eq!(g.trains.len(), left, "{age} months");
+            assert!(!g.trains[0].review);
+        }
     }
 
     /// A rival buys its own shares up to 0.7 less 0.1 a point of its skill. While its first years are

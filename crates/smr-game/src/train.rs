@@ -1818,12 +1818,12 @@ impl Train {
         self.dist = self.limit;
     }
 
-    /// Old enough for its owner's review: over 5 years every 2 years, over 12 every
+    /// Stuck for long, or old enough for its owner's review: over 5 years every 2 years, over 12 every
     /// year. A new engine does not reset `reviewed`; one reviewed at a greater age is due at once.
     pub fn review_due(&self, month: u32) -> bool {
         let age = self.counter / month;
         let since = age.wrapping_sub(self.reviewed);
-        if age > 144 { since >= 12 } else { age > 60 && since >= 24 }
+        self.stuck >= STUCK_TICKS || if age > 144 { since >= 12 } else { age > 60 && since >= 24 }
     }
 
     /// After `net.remove_piece(removed)` moved piece `moved` into its slot: renumber the

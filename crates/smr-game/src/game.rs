@@ -2315,7 +2315,7 @@ impl Game {
                     continue;
                 }
                 t.maintenance_in = 40;
-                t.review |= t.owner != 0 && (t.review_due(self.calendar.turns) || t.stuck >= crate::train::STUCK_TICKS);
+                t.review |= t.owner != 0 && t.review_due(self.calendar.turns);
                 let upkeep = upkeep_of(t, maint[t.owner].0, maint[t.owner].1);
                 let p = &mut self.players[t.owner];
                 p.cash -= upkeep;
