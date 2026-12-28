@@ -224,8 +224,8 @@ pub struct Progress {
     /// Average speed of the human's train that last beat its own best.
     #[serde(default)]
     pub speed_reached: f32,
-    /// End Year (0 = none), years left after "Continue playing",
-    /// and the game-over flag.
+    /// End Year (0 = none); set once the player goes on after it (the original grants 100 years, then
+    /// ends every New Year; here the number itself says nothing); and the game-over flag.
     #[serde(default)]
     pub end_year: u32,
     #[serde(default)]
@@ -491,30 +491,25 @@ impl Game {
         }
     }
 
-    /// 1 January: the game ends at End Year, or when the years
-    /// granted by "Continue playing" run out, and from then on every New Year. False when that
-    /// is all the news of the day.
-    pub(crate) fn new_year_end_check(&mut self) -> bool {
-        self.goals.years_left = self.goals.years_left.map(|n| n.saturating_sub(1));
-        if self.level().train_table {
-            return true;
-        }
-        let ends = self.goals.end_year > 0 && self.calendar.year >= self.goals.end_year;
-        match self.goals.years_left {
-            Some(0) => self.goals.over = true,
-            None if ends => self.goals.over = true,
-            _ => {}
-        }
-        self.goals.years_left != Some(0)
+    /// Is it End Year or later?
+    fn past_end(&self) -> bool {
+        self.goals.end_year > 0 && self.calendar.year >= self.goals.end_year
     }
 
-    /// "Continue playing": another 100 years.
+    /// 1 January: the game ends at End Year, once.
+    pub(crate) fn new_year_end_check(&mut self) {
+        if self.past_end() && self.goals.years_left.is_none() && !self.level().train_table {
+            self.goals.over = true;
+        }
+    }
+
+    /// "Continue playing": from End Year on for as long as the player likes.
     pub fn continue_playing(&mut self) {
         if self.players[0].out {
             return;
         }
-        if self.goals.years_left.is_none() && self.goals.end_year > 0 && self.calendar.year >= self.goals.end_year {
-            self.goals.years_left = Some(100);
+        if self.past_end() {
+            self.goals.years_left = Some(0);
         }
         self.goals.over = false;
     }
@@ -921,7 +916,7 @@ mod end_tests {
 
     #[test]
     #[ignore = "needs the original game"]
-    fn the_game_ends_at_end_year_and_continues_for_a_hundred_years() {
+    fn the_game_ends_at_end_year_once_and_goes_on_for_good() {
         let install = install_dir();
         if !install.exists() {
             return;
@@ -935,19 +930,27 @@ mod end_tests {
         }
         assert!(g.goals.over);
         g.continue_playing();
-        assert_eq!(g.goals.years_left, Some(100));
-        assert!(!g.goals.over);
-        // when they have run out, it ends again every New Year
-        g.goals.years_left = Some(1);
-        for year in [1832, 1833] {
+        let quiet_until = |g: &mut Game, year| {
             while g.calendar.year < year {
-                assert!(!g.goals.over);
                 g.step();
+                assert!(!g.goals.over, "over again in {}", g.calendar.year);
             }
-            assert!(g.goals.over);
-            g.continue_playing();
-            assert_eq!((g.goals.over, g.goals.years_left), (false, Some(0)));
+        };
+        quiet_until(&mut g, 1833);
+        // a hundred years on, and in games saved before with some of their years left, or none
+        g.goals.end_year = 1733;
+        quiet_until(&mut g, 1835);
+        let path = std::env::current_exe().unwrap().with_file_name(format!("end-{}.json", std::process::id()));
+        for (left, year) in [(Some(0), 1837), (Some(1), 1839)] {
+            g.goals.years_left = left;
+            g.save_game(&path).unwrap();
+            g = Game::load_game(World::load_us_east(&install).unwrap(), &path).unwrap();
+            quiet_until(&mut g, year);
         }
+        std::fs::remove_file(path).unwrap();
+        let prices = g.events.prices[0].len();
+        quiet_until(&mut g, 1840);
+        assert_eq!(g.events.prices[0].len(), prices + 1, "the other news of a New Year still comes");
         g.retire();
         assert!(g.goals.over);
     }

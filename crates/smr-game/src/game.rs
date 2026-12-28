@@ -2152,10 +2152,9 @@ impl Game {
             let turned = self.calendar.year != self.year_seen;
             if turned {
                 self.year_seen = self.calendar.year;
-                if self.new_year_end_check() {
-                    self.record_prices();
-                    self.new_engines();
-                }
+                self.new_year_end_check();
+                self.record_prices();
+                self.new_engines();
             }
             if !self.waiting {
                 self.ai_tick();
