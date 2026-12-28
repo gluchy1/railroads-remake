@@ -206,6 +206,9 @@ pub struct Train {
     /// At the stop it reached, being served one action at a time: the station's turn time.
     #[serde(default)]
     pub serving: Option<u32>,
+    /// Served there: it turns to the next leg as its next step begins.
+    #[serde(default)]
+    pub leaves: bool,
     /// Already on the way of the next leg during this stop, turned round for it or
     /// not, and the stop its new route leads to (index in `stops`).
     #[serde(default)]
@@ -499,6 +502,7 @@ impl Train {
             look: None,
             title: None,
             serving: None,
+            leaves: false,
             turned: false,
             next: None,
             arrived: true,
@@ -1603,25 +1607,6 @@ impl Train {
         true
     }
 
-    /// More stops have come after the `had` ones just as it is let go from the last of those, which
-    /// only the next step carries out: it leaves for the first of the new ones. False
-    /// when it is not so, or the new loop cannot be run from here.
-    pub fn leaves_for_more(&mut self, net: &Network, had: usize) -> bool {
-        let just_let_go = self.leg == 0 && self.arrivals > 0 && self.serving.is_none() && self.state == TrainState::Stopped(1);
-        if !just_let_go || self.stations[0] != self.stops[had - 1] {
-            return false;
-        }
-        let mut t = self.clone();
-        (t.leg, t.stations, t.turned, t.turns) = (had - 1, [self.stops[had.max(2) - 2], self.stations[0]], true, Some(false));
-        t.set_plan(net, None);
-        if !t.runs_on_from(net, t.route[t.at_stop(net)].0) {
-            return false;
-        }
-        t.turn_around(net);
-        *self = t;
-        true
-    }
-
     /// Those of `tracks` the rest of the loop can be run from, or all when it cannot
     /// as it is (plans on to the end of the loop).
     fn good_platforms(&self, net: &Network, tracks: Vec<PieceId>) -> Vec<PieceId> {
@@ -1714,7 +1699,7 @@ impl Train {
         self.set_at_first_stop(net);
         (self.cars, (self.heading, self.turning, self.pitch)) = (cars, felt);
         (self.speed, self.new, self.stays, self.long, self.lead) = (0.0, false, false, 0.0, 0.0);
-        (self.begun, self.arrived, self.state) = (true, true, TrainState::Stopped(2));
+        (self.begun, self.arrived, self.state) = (true, true, TrainState::Stopped(1));
         self.find_first_move(net);
     }
 
@@ -1796,6 +1781,7 @@ impl Train {
         t.stations = [self.stations[1], self.stops[leg]];
         (t.serving, t.turned, t.next, t.begun, t.emptied, t.stays, t.lead, t.arrived) =
             (None, false, None, false, false, false, 0.0, false);
+        t.leaves = false;
         // (the last leg of the loop has none after it yet)
         let plan = if leg == 0 { None } else { t.plan_loop(net, leg, goal) };
         t.set_plan(net, plan);
