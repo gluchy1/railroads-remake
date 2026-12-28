@@ -21,7 +21,7 @@ You need the original game. On Windows, use the Steam, GOG or disc version. On a
 | | Windows | macOS |
 |---|---|---|
 | **Classic** | [Download](../../releases/latest/download/Railroads-RE-windows.zip) | [Download](../../releases/latest/download/Railroads-RE-macos.zip) |
-| **Extended** | [Download](../../releases/download/v0.2.0-next.3/Railroads-RE-Extended-windows.zip) | [Download](../../releases/download/v0.2.0-next.3/Railroads-RE-Extended-macos.zip) |
+| **Extended** | [Download](../../releases/latest/download/Railroads-RE-Extended-windows.zip) | [Download](../../releases/latest/download/Railroads-RE-Extended-macos.zip) |
 
 If you are not sure which one to get, start with Classic. Extended is experimental and less tested. You can have both.
 
