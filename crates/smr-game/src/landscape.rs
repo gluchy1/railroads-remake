@@ -23,18 +23,22 @@ pub struct Layout {
     /// and away from the cities. Older saves stand on a map made by the older rule.
     #[serde(default)]
     pub apart: bool,
+    /// The last try to find a place for a rural industry is drawn as well, though never taken, as
+    /// in the original. Older saves stand on a map drawn one try short for each that found none.
+    #[serde(default)]
+    pub last_try: bool,
 }
 
 impl Layout {
     /// What a save that does not say was played on.
     pub fn old() -> Self {
-        Self { exact: false, apart: false, ..Self::default() }
+        Self { exact: false, apart: false, last_try: false, ..Self::default() }
     }
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { seed: 1830, land: false, cities: false, size: 0, exact: true, apart: true }
+        Self { seed: 1830, land: false, cities: false, size: 0, exact: true, apart: true, last_try: true }
     }
 }
 
