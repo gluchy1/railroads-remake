@@ -47,6 +47,8 @@ Extended supports mods that add new engines, cars, goods and industries, or repl
 It can also play custom maps made for the original game.
 
 To install a mod, extract it into its own folder in the mods folder. Custom maps can stay packed as `.7z` files.
+If the mod is an installer, such as SMR Intercontinental, put its `.exe` file there. The game loads the mod straight from
+that file, so you don't have to install it.
 
 | System | Mods folder |
 |---|---|
@@ -60,6 +62,7 @@ mods/
 ├── SomeMod/
 │   ├── CustomAssets/
 │   └── Lists/
+├── SomeModSetup.exe
 └── SomeMap.7z
 ```
 
