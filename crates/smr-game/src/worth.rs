@@ -26,6 +26,10 @@ const WELL_OFF: f32 = 300_000.0;
 const TRIAL: u32 = 480;
 /// Years a rival waits for the money for its plan; for more it borrows.
 const PATIENCE: f32 = 5.0;
+/// Years a rival looks for a line that pays. After them it takes the least bad one for its first
+/// train, and goes so far into debt for it.
+const TRIES: f32 = 3.0;
+const CREDIT: f32 = 1_000_000.0;
 /// Stations a rival thinks of for one more stop of a round.
 const NEAR: usize = 8;
 /// Rounds a rival looks at in one go for lines yet to be built.
@@ -949,6 +953,8 @@ struct Taste {
     /// What its trains bring it in a year; nothing where it has none: then its money brings
     /// nothing where it lies.
     earns: Option<f32>,
+    /// It has looked for years and still has no train: the least bad plan will do.
+    tired: bool,
 }
 
 impl Taste {
@@ -979,12 +985,23 @@ impl Taste {
 
     /// How good a plan is; one that has to wait for its money is the worse for it.
     fn likes(&self, x: &Plan) -> f32 {
+        if self.tired {
+            return x.gain - self.least * x.price;
+        }
         let (wait, own) = (self.wait(x.price).min(PATIENCE), self.own(x.price));
         (x.gain - self.least * own - RETURN * (x.price - own)) / (x.price * 1e-5).max(0.01).powf(self.thrift) / (1.0 + 0.5 * wait)
     }
 
+    /// Whether it would do that at all.
+    fn wants(&self, x: &Plan) -> bool {
+        self.tired || self.likes(x) > 0.0
+    }
+
     /// The most to pay for so much a year.
     fn most(&self, gain: f32) -> f32 {
+        if self.tired {
+            return self.cash + CREDIT;
+        }
         let own = self.own(gain / self.least);
         own + (gain - self.least * own) / RETURN
     }
@@ -1204,29 +1221,36 @@ impl Game {
             should => 0.5 * (should + self.took(r.train)) - r.outlook.upkeep,
         };
         let earns = (!t.runners.is_empty()).then(|| t.runners.iter().map(of).sum());
-        Taste { least: 0.0, thrift: 0.0, cash: 0.0, earns }.with(self.players[p].cash as f32)
+        Taste { least: 0.0, thrift: 0.0, cash: 0.0, earns, tired: false }.with(self.players[p].cash as f32)
     }
 
     /// The best thing rival `p` can do with its money, by what that brings in a year for its price;
-    /// nothing when none brings enough.
+    /// nothing when none brings enough. One that has found nothing for years and has no train is
+    /// content with less, as it would never earn anything.
     fn best_plan(&self, p: usize) -> Choice {
         let t = self.trade(p, None);
+        let taste = self.taste(p, &t);
+        let best = self.best_plan_for(p, &t, taste);
+        let tired = taste.earns.is_none() && self.ticks as f32 > (self.rules.head_start + TRIES) * YEAR;
+        if best.plan.is_some() || !tired { best } else { self.best_plan_for(p, &t, Taste { tired, ..taste }) }
+    }
+
+    fn best_plan_for(&self, p: usize, t: &Trade, taste: Taste) -> Choice {
         let mine: Vec<usize> = (0..self.net.stations.len()).filter(|&s| self.net.stations[s].owner == p).collect();
         let engines = self.engines_to_choose(p);
-        let taste = self.taste(p, &t);
-        let mut net = self.net_of(&t, &mine);
+        let mut net = self.net_of(t, &mine);
         let mut plans: Vec<Plan> = Vec::new();
         // (a rival may be told how many trains and stations to have)
         let (more, lines) = (!self.enough_trains(p), !self.enough_stations(p));
-        if more && let Some(o) = self.best_round(&t, &net, &engines, None) {
+        if more && let Some(o) = self.best_round(t, &net, &engines, None) {
             plans.push(Plan { step: Step::Train(o.round.iter().map(|&k| mine[k]).collect(), o.engine), gain: o.gain, price: o.price });
         }
-        let (line, found, scan) = if more { self.best_line(p, &t, &mine, &mut net, &engines, taste) } else { Default::default() };
+        let (line, found, scan) = if more { self.best_line(p, t, &mine, &mut net, &engines, taste) } else { Default::default() };
         plans.extend(line);
-        plans.extend(self.best_upgrade(&t, taste));
-        plans.retain(|x| taste.likes(x) > 0.0);
+        plans.extend(self.best_upgrade(t, taste));
+        plans.retain(|x| taste.wants(x));
         if plans.is_empty() && more && lines {
-            plans.extend(self.best_two_lines(p, &t, &mine, &engines, taste));
+            plans.extend(self.best_two_lines(p, t, &mine, &engines, taste));
         }
         let plan = plans.into_iter().max_by(|a, b| taste.likes(a).total_cmp(&taste.likes(b)));
         Choice { borrows: plan.as_ref().is_some_and(|x| taste.borrows(x.price)), plan, found, scan }
@@ -1259,13 +1283,13 @@ impl Game {
                     let Some((gain, engine)) = t.quick(usual, &[self.new_halt(a), self.new_halt(b)], &[line(on); 2]) else { continue };
                     let then = self.track_price(p, None, b, on) + self.station_price(p, b) + engine;
                     // (the second has to be worth it with what the first leaves)
-                    if taste.with(taste.cash - first).likes(&Plan { step: Step::Upgrade(s), gain, price: then }) > 0.0 {
+                    if taste.with(taste.cash - first).wants(&Plan { step: Step::Upgrade(s), gain, price: then }) {
                         let most = (taste.most(gain) - then - self.station_price(p, a) - self.start_price(s)).max(0.0) as i64;
                         plans.push(Plan { step: Step::Line(s, a, most), gain, price: first + then });
                     }
                 }
             }
-            let best = plans.into_iter().filter(|x| taste.likes(x) > 0.0).max_by(|a, b| taste.likes(a).total_cmp(&taste.likes(b)));
+            let best = plans.into_iter().filter(|x| taste.wants(x)).max_by(|a, b| taste.likes(a).total_cmp(&taste.likes(b)));
             if best.is_some() {
                 return best;
             }
@@ -1289,8 +1313,12 @@ impl Game {
     /// `p` has tried, or slopes, bridges and platforms counted in as measured over all the maps.
     fn track_price(&self, p: usize, s: Option<usize>, q: usize, far: f32) -> f32 {
         let rate = self.patent_mod(p, crate::events::TRACK_COST) * self.level_of(p).track_cost;
-        let tried = self.players[p].ai_state.dear.iter().find(|d| (Some(d.0), d.1) == (s, q));
-        tried.map_or((far * 57.0 - 20_000.0).max(60_000.0) * rate, |d| d.2 as f32)
+        s.and_then(|s| self.known_price(p, s, q)).unwrap_or((far * 57.0 - 20_000.0).max(60_000.0) * rate)
+    }
+
+    /// The real price of that track, where rival `p` has tried and found it too dear.
+    fn known_price(&self, p: usize, s: usize, q: usize) -> Option<f32> {
+        self.players[p].ai_state.dear.iter().find(|d| (d.0, d.1) == (s, q)).map(|d| d.2 as f32)
     }
 
     /// What railroad `p` pays for a station at place `q`, and for joining the track to it.
@@ -1372,7 +1400,7 @@ impl Game {
         look.sort_unstable();
         look.dedup();
         for (last, look) in [(false, look), (true, theirs)] {
-            if last && all.iter().any(|x| taste.likes(&x.0) > 0.0) {
+            if last && all.iter().any(|x| taste.wants(&x.0)) {
                 break;
             }
             for q in look {
@@ -1393,6 +1421,9 @@ impl Game {
                     let Some((gain, price)) = best else { continue };
                     let more = self.station_price(p, q) + self.start_price(mine[k]);
                     let track = self.track_price(p, Some(mine[k]), q, far);
+                    if taste.tired && self.known_price(p, mine[k], q).is_some_and(|dear| dear + more + price > taste.most(0.0)) {
+                        continue;
+                    }
                     all.push((Plan { step: Step::Line(mine[k], q, 0), gain, price: track + more + price }, track, (new, k, line)));
                 }
             }
@@ -1992,7 +2023,7 @@ mod tests {
 
     #[test]
     fn a_rival_that_would_wait_for_years_borrows_once() {
-        let of = |cash: f32, earns: Option<f32>| Taste { least: 0.0, thrift: 0.0, cash: 0.0, earns }.with(cash);
+        let of = |cash: f32, earns: Option<f32>| Taste { least: 0.0, thrift: 0.0, cash: 0.0, earns, tired: false }.with(cash);
         // three years' wait, ten years', and in debt already
         assert!(!of(100_000.0, Some(100_000.0)).borrows(400_000.0));
         assert!(of(100_000.0, Some(30_000.0)).borrows(400_000.0));
@@ -2002,6 +2033,48 @@ mod tests {
         assert!(!of(-1_100_000.0, Some(-5_000.0)).borrows(400_000.0));
         // nor has one without any
         assert!(of(100_000.0, None).borrows(400_000.0) && !of(500_000.0, None).borrows(400_000.0));
+    }
+
+    #[test]
+    fn after_years_without_a_train_the_least_bad_plan_will_do() {
+        let of = |tired: bool| Taste { least: 0.0, thrift: 0.0, cash: 0.0, earns: None, tired }.with(500_000.0);
+        let line = |gain: f32, price: f32| Plan { step: Step::Upgrade(0), gain, price };
+        let (bad, worse) = (line(-5_000.0, 1_200_000.0), line(-40_000.0, 1_000_000.0));
+        assert!(!of(false).wants(&bad) && of(false).wants(&line(100_000.0, 400_000.0)));
+        assert!(of(true).wants(&bad) && of(true).likes(&bad) > of(true).likes(&worse));
+        assert_eq!(of(true).most(bad.gain), 500_000.0 + CREDIT);
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn rivals_build_where_no_line_pays() {
+        let _smart = Smart::on();
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        let dear = |x: f32| [1.0, x];
+        g.set_rules(crate::rules::Rules {
+            track: dear(3.0),
+            stations: dear(1.5),
+            engines: dear(1.5),
+            upkeep: dear(5.0),
+            fares: dear(0.75),
+            freight: dear(0.75),
+            ..Default::default()
+        });
+        g.add_ai(5);
+        g.start_cities(None);
+        let with_trains = |g: &Game| (1..=5).filter(|&p| g.trains.iter().any(|t| t.owner == p)).count();
+        let mut early = 0;
+        while (g.ticks as f32) < (TRIES + 4.0) * YEAR {
+            g.step();
+            if (g.ticks as f32) < TRIES * YEAR {
+                early = with_trains(&g);
+            }
+        }
+        assert!(early == 0 && with_trains(&g) >= 4, "{early}, then {}", with_trains(&g));
     }
 
     #[test]
