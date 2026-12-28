@@ -1110,8 +1110,10 @@ impl Train {
         }
         let by = engine.front - self.engine.front;
         self.engine = engine;
-        self.dist = (self.dist + by).min(self.total().max(self.dist)).max(0.0);
-        self.limit += by;
+        // (no further than the track goes, and where it halts neither)
+        let end = self.total();
+        self.dist = (self.dist + by).min(end.max(self.dist)).max(0.0);
+        self.limit = (self.limit + by).min(end.max(self.limit));
     }
 
     pub fn car_len(&self, c: &Car) -> f32 {
@@ -1982,6 +1984,29 @@ mod tests {
             run_length: 0.0,
             engineer: false,
         }
+    }
+
+    /// Standing with its head near the end of the track it gets an engine with a longer nose:
+    /// neither the head nor the place it halts at goes past that end.
+    #[test]
+    fn a_new_engine_with_a_long_nose_stays_on_the_track() {
+        use crate::network::{Curve, Serves, Station};
+        let mut net = Network::default();
+        let nodes = [0.0, 1000.0, 5000.0, 6000.0].map(|x| net.add_node([x, 0.0, 0.0], 0.0));
+        for w in nodes.windows(2) {
+            let (a, b) = (net.nodes[w[0]].pos, net.nodes[w[1]].pos);
+            net.add_piece(w[0], w[1], Curve::new(a, 0.0, b, 0.0).unwrap());
+        }
+        net.stations = vec![Station::new("", 0, Serves::City(0)), Station::new("", 2, Serves::City(1))];
+        let mut t = Train::new(&net, grasshopper(), &[0, 1], &[], &[]).unwrap();
+        let end = t.total();
+        t.serving = Some(TURN_TIME);
+        (t.dist, t.limit) = (end - 50.0, end - 50.0);
+        t.set_engine(Engine { front: 54.0, ..grasshopper() });
+        assert_eq!((t.dist, t.limit), (end, end));
+        // a shorter one moves both back
+        t.set_engine(Engine { front: 24.0, ..grasshopper() });
+        assert_eq!((t.dist, t.limit), (end - 30.0, end - 30.0));
     }
 
     #[test]
