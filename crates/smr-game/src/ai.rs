@@ -6,6 +6,7 @@
 //! Read from the code, not compared with the running game: whose turn it is, jobs, missions,
 //! scores, depot sites, trains and their detours, debt.
 
+use crate::draws::Draws;
 use crate::game::Game;
 use crate::network::{NodeId, Serves, Target, wrap};
 use crate::players::{MAX_PLAYERS, Player};
@@ -489,7 +490,8 @@ impl Game {
         let now = self.ticks;
         for p in 1..self.players.len() {
             if self.players[p].ai && !self.players[p].ai_state.started {
-                let pause = self.rand_range(self.ai_ticks(self.level().start_time)) as u64;
+                let range = self.ai_ticks(self.level().start_time);
+                let pause = self.drawing(Draws::Rival(p), |g| g.rand_range(range)) as u64;
                 let pause = pause + (self.rules.head_start * 12.0) as u64 * u64::from(self.calendar.turns);
                 let s = &mut self.players[p].ai_state;
                 s.started = true;
@@ -505,7 +507,7 @@ impl Game {
         {
             self.ai_slush(p);
             let actor = std::mem::replace(&mut self.actor, p);
-            self.ai_step(p);
+            self.drawing(Draws::Rival(p), |g| g.ai_step(p));
             self.actor = actor;
         }
     }
@@ -2290,7 +2292,7 @@ impl Game {
     fn bid_delay(&mut self, p: usize, clock: i32) -> u64 {
         let n = (clock as f32 * 0.25).trunc() as i32 - 1;
         let most = (n - n / 5 * self.robber(p) as i32) * 4;
-        4 + self.rand_int((most - 4).max(0) as u32) as u64
+        4 + self.drawing(Draws::Rival(p), |g| g.rand_int((most - 4).max(0) as u32)) as u64
     }
 
     /// Rivals in the running auction: an industry is worth (rand(25) + 10)·10 000 to them (1.1;
@@ -2317,15 +2319,16 @@ impl Game {
                 Some(b) if b.leader != leader => Bidding { delay: self.bid_delay(p, a.ticks), leader, ..b },
                 Some(b) => b,
                 None => {
+                    let draw = |g: &mut Self, n: u32| g.drawing(Draws::Rival(p), |g| g.rand_int(n)) as i64;
                     let value = match a.patent {
-                        Some(_) => (self.rand_int(19) + 6) as i64 * 10_000,
+                        Some(_) => (draw(self, 19) + 6) * 10_000,
                         // ours: what it is worth, and what it brings in the next three to five years
                         None if self.clever() => {
                             let pr = &self.producers[self.world.cities.len() + a.industry];
                             let yearly = pr.yearly(self.calendar.month) as i64;
-                            self.industry_value(a.industry) + yearly * (self.rand_int(2) + 3) as i64
+                            self.industry_value(a.industry) + yearly * (draw(self, 2) + 3)
                         }
-                        None => (self.rand_int(25) + 10) as i64 * 10_000,
+                        None => (draw(self, 25) + 10) * 10_000,
                     };
                     // (a bid that is there already is news to it at its next turn)
                     Bidding { value, delay: self.bid_delay(p, a.ticks), leader: None }

@@ -1,6 +1,7 @@
 //! Random events with their newspaper and patents: one event and one
 //! patent auction every 5–15 years, each on its own timer.
 
+use crate::draws::Draws;
 use crate::game::{AUCTION_TICKS, Auction, Game};
 use crate::world::{Good, read_xml};
 use std::path::Path;
@@ -290,24 +291,28 @@ impl Game {
     pub(crate) fn events_tick(&mut self) {
         let (news, patents) = (self.rules.news, self.rules.patents);
         if self.events.event_in == 0 {
-            self.events.event_in = self.next_in(news);
+            self.events.event_in = self.drawing(Draws::Events, |g| g.next_in(news));
         }
         if self.events.patent_in == 0 {
-            self.events.patent_in = self.next_in(patents);
+            self.events.patent_in = self.drawing(Draws::Patents, |g| g.next_in(patents));
         }
         if news > 0.0 {
             self.events.event_in -= 1;
             if self.events.event_in == 0 {
-                self.events.event_in = self.next_in(news);
-                self.fire_event();
+                self.drawing(Draws::Events, |g| {
+                    g.events.event_in = g.next_in(news);
+                    g.fire_event();
+                });
                 return;
             }
         }
         if patents > 0.0 {
             self.events.patent_in -= 1;
             if self.events.patent_in == 0 {
-                self.events.patent_in = self.next_in(patents);
-                self.offer_patent();
+                self.drawing(Draws::Patents, |g| {
+                    g.events.patent_in = g.next_in(patents);
+                    g.offer_patent();
+                });
             }
         }
     }

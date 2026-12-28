@@ -16,6 +16,7 @@ pub mod dds;
 pub mod decor;
 pub mod depots;
 pub mod direct;
+pub mod draws;
 pub mod earthworks;
 pub mod economy;
 pub mod events;

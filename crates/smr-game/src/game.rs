@@ -1,5 +1,6 @@
 //! Game state: world, network and the players' cash.
 
+use crate::draws::Draws;
 use crate::economy::{CAR_LOAD, Calendar, Market, goods_quote, receipt};
 use crate::landscape::Layout;
 use crate::network::{Network, NodeId, Quote, Serves, Target, wrap};
@@ -101,6 +102,8 @@ pub struct Game {
     pub ticks: u64,
     /// The game's LCG state.
     pub rng: u32,
+    /// The generators of the news, the patents, the mayors and the rivals.
+    pub(crate) streams: Option<crate::draws::Streams>,
     /// The rival whose turn it is to think, and the tick of the turn before.
     pub ai_turn: usize,
     pub(crate) ai_last: u64,
@@ -212,6 +215,8 @@ struct SaveFile {
     industries: Vec<crate::industries::Industry>,
     ticks: u64,
     rng: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    streams: Option<crate::draws::Streams>,
     ai_turn: usize,
     #[serde(default)]
     ai_last: u64,
@@ -391,6 +396,7 @@ impl Game {
             traffic: Default::default(),
             ticks: 0,
             rng: 0x2D8A_5F31,
+            streams: None,
             ai_turn: 0,
             ai_last: 0,
             ai_prices: Vec::new(),
@@ -575,6 +581,7 @@ impl Game {
             industries: self.world.industries.clone(),
             ticks: self.ticks,
             rng: self.rng,
+            streams: self.streams.clone(),
             ai_turn: self.ai_turn,
             ai_last: self.ai_last,
             ai_prices: self.ai_prices.clone(),
@@ -698,6 +705,7 @@ impl Game {
         g.mend_news();
         g.year_seen = f.year_seen;
         (g.ticks, g.rng, g.ai_turn, g.ai_last) = (f.ticks, f.rng, f.ai_turn, f.ai_last);
+        g.streams = f.streams;
         g.ai_prices = f.ai_prices;
         (g.companies, g.month_seen) = (f.companies, f.month_seen);
         let months = g.calendar.year.saturating_sub(g.calendar.first_year()) * 12 + g.month_seen - 1;
@@ -2254,6 +2262,7 @@ impl Game {
     /// Advance the simulation by one SIM step (then).
     pub fn step(&mut self) {
         crate::ways::by_original(self.rules.old_ways == 1);
+        self.part_draws();
         // the companies' worth and the producers' multiplier are counted before the date moves
         let much = crate::economy::production_multiplier(self.calendar.year.saturating_sub(self.world.first_year)) * self.rules.production;
         if self.calendar.due() {
@@ -2270,7 +2279,7 @@ impl Game {
             self.auction_tick();
             let quiet = self.level().train_table || self.world.name == "Tutorial";
             if !quiet && !self.waiting {
-                self.mayor_tick();
+                self.drawing(Draws::Mayors, Self::mayor_tick);
             }
             self.patents_tick();
             self.new_month();
