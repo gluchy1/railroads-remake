@@ -459,7 +459,7 @@ fn first_site(rng: &mut Lcg, ty: &IndustryType, level: u32) -> Vec<SiteEntry> {
 /// the original (in 1.1). What stands in their yards is laid out
 /// once the ground is final.
 pub fn place(world: &World, types: &[IndustryType], rng: &mut Lcg) -> Vec<Industry> {
-    let crate::landscape::Layout { exact, apart, .. } = world.layout;
+    let crate::landscape::Layout { exact, apart, last_try, .. } = world.layout;
     if types.iter().any(|t| !t.locations.is_empty()) {
         let mut out = place_fixed(world, types, rng);
         for i in out.iter_mut().filter(|i| i.city.is_none()) {
@@ -549,12 +549,16 @@ pub fn place(world: &World, types: &[IndustryType], rng: &mut Lcg) -> Vec<Indust
                 continue;
             }
             let (from, partner_ty) = candidates[pass % candidates.len()];
-            let tries = if apart { 1500 } else { 1000 + !exact as u32 };
+            let tries = if apart { 1500 } else { 1000 + !exact as u32 } + last_try as u32;
+            let over = |k: u32| last_try && k + 1 == tries;
             if t.coastal {
                 let mut coast = None;
                 for k in 1..tries {
                     find_coast(world, from, rng, &mut coast, &mut yaw);
                     yaw += (rng.next() as f32 * 60.0 / 32768.0 + 150.0).to_radians();
+                    if over(k) {
+                        break;
+                    }
                     let Some(p) = coast else { continue };
                     let kf = k as f32;
                     if all.iter().any(|x| dist(x.0, p) < if apart { 2300.0 } else { 2000.0 } - 0.5 * kf)
@@ -579,6 +583,9 @@ pub fn place(world: &World, types: &[IndustryType], rng: &mut Lcg) -> Vec<Indust
                     let x = rand_int(rng, w) as f32 - (w / 2) as f32;
                     [x, rand_int(rng, w) as f32 - (w / 2) as f32]
                 };
+                if over(k) {
+                    break;
+                }
                 if p.iter().any(|v| v.abs() >= half) {
                     continue;
                 }
@@ -860,6 +867,30 @@ mod tests {
             let got = (world.industry_types[i.ty].name.as_str(), i.level, i.pos.map(f32::round));
             assert_eq!(got, w);
         }
+    }
+
+    /// Two kinds find no place in the last round here. What comes after them is drawn as in the
+    /// original only when the last try is drawn too.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn an_industry_without_a_place_does_not_shift_the_next_ones() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        // (by the rule of 1.0, which made it)
+        let layout = crate::landscape::Layout { seed: 0x1B2C_3D4E, apart: false, ..Default::default() };
+        let levels = |layout| {
+            let world = World::load_layout(&install, "Multiplayer_01", layout).unwrap();
+            world.industries.iter().filter(|i| i.city.is_none()).map(|i| i.level).collect::<Vec<_>>()
+        };
+        assert_eq!(levels(layout), [0, 2, 0, 1, 0, 1, 2, 1, 0, 2, 2, 2, 1, 1, 0, 0, 0, 0]);
+        // a save from before keeps its map
+        let mut saved = serde_json::to_value(layout).unwrap();
+        saved.as_object_mut().unwrap().remove("last_try");
+        let old: crate::landscape::Layout = serde_json::from_value(saved).unwrap();
+        assert!(!old.last_try);
+        assert_ne!(levels(old), levels(layout));
     }
 
     /// Since 1.1 what the land gives stands clear of the cities and near one that takes it, which
