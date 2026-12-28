@@ -1348,7 +1348,9 @@ impl Train {
     /// is free, go that way and on to the stop by the shortest track (a passing loop, another
     /// platform).
     /// `None` when there is no switch before that piece, else whether it changed its way; the
-    /// new platform's block has to be free too.
+    /// new platform's block has to be free too. Round a ring of track it goes once more while the
+    /// way out of it is taken, but the next round is planned only on that one: the original adds one
+    /// with every try, and the train has to run them all.
     pub fn try_reroute(&mut self, net: &Network, i: usize, free: impl Fn(PieceId) -> bool) -> Option<bool> {
         let k = (i + 1..=self.way_end(net)).find(|&k| !free(self.route[k].0))?;
         let ahead = self.ahead();
@@ -1357,7 +1359,7 @@ impl Train {
         for j in (i + 1..=k).rev() {
             let Some(other) = net.other_branch(self.route[j - 1], self.route[j].0) else { continue };
             tried = Some(false);
-            if !free(other.0) {
+            if !free(other.0) || self.route[i + 1..j].contains(&other) {
                 continue;
             }
             let path = if goals.contains(&other.0) { Some(vec![other]) } else { net.search(&[other], &goals) };

@@ -4923,6 +4923,63 @@ mod tests {
         assert_eq!(t.platform(&g.net), g.net.stations[dest].piece);
     }
 
+    /// Round a ring of track a train goes again while the way out is taken, but it never has more
+    /// than one such round ahead: every try to go another way added one.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_held_train_plans_one_round_at_a_time() {
+        use crate::network::Curve;
+        use std::f32::consts::PI;
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train(0, 1, &[0]).unwrap();
+        while !(g.trains[0].stations[1] == 1 && g.trains[0].state == TrainState::Running) {
+            g.step();
+        }
+        let length = |g: &Game, r: (usize, bool)| g.net.pieces[r.0].curve.length;
+        let route = g.trains[0].route().to_vec();
+        let long = route[1..route.len() - 1].iter().copied().max_by(|&a, &b| length(&g, a).total_cmp(&length(&g, b))).unwrap();
+        let node = g.split_track(long.0, length(&g, long) * 0.5).unwrap();
+        // the piece up to the cut, the one after it, and a ring from the cut back to the start of the first
+        let route = g.trains[0].route().to_vec();
+        let end = |g: &Game, r: (usize, bool)| if r.1 { g.net.pieces[r.0].b } else { g.net.pieces[r.0].a };
+        let k = route.iter().position(|&r| end(&g, r) == node).unwrap();
+        let (into, out) = (route[k], route[k + 1]);
+        let from = if into.1 { g.net.pieces[into.0].a } else { g.net.pieces[into.0].b };
+        let along = |g: &Game, r: (usize, bool), t: f32| {
+            if r.1 { g.net.pieces[r.0].curve.heading(t) } else { g.net.pieces[r.0].curve.heading(1.0 - t) + PI }
+        };
+        let (h0, h1, a, b) = (along(&g, into, 0.0), along(&g, into, 1.0), g.net.nodes[from].pos, g.net.nodes[node].pos);
+        let back = h1 + PI;
+        let far = [(a[0] + b[0]) / 2.0 - h1.sin() * 3_000.0, (a[1] + b[1]) / 2.0 + h1.cos() * 3_000.0, b[2]];
+        let turn = g.net.add_node(far, back);
+        let there = g.net.add_piece(node, turn, Curve::new(b, h1, far, back).unwrap());
+        let home = g.net.add_piece(turn, from, Curve::new(far, back, a, h0).unwrap());
+        let rounds = |g: &Game| g.trains[0].route().iter().filter(|r| r.0 == there).count();
+        let try_it = |g: &mut Game, at: usize| {
+            let net = &g.net;
+            g.trains[0].try_reroute(net, at, |q| q != out.0)
+        };
+        let at = g.trains[0].route_index(g.trains[0].dist);
+        assert!(at < k);
+        for (ahead, changed) in [(1, true), (1, false), (1, false)] {
+            assert!(try_it(&mut g, at) == Some(changed));
+            assert_eq!(rounds(&g), ahead);
+        }
+        // on that round it may plan the next one
+        let on = g.trains[0].route().iter().position(|r| r.0 == home).unwrap();
+        for (all, changed) in [(2, true), (2, false)] {
+            assert!(try_it(&mut g, on) == Some(changed));
+            assert_eq!(rounds(&g), all);
+        }
+        // and once the way out is free it goes as planned
+        assert!(g.trains[0].clone().try_reroute(&g.net, on, |_| true).is_none());
+    }
+
     /// London's river is no place for a depot, not even on a bridge (version 1.1).
     #[test]
     #[ignore = "needs the original game"]
