@@ -220,7 +220,7 @@ fn play(world: World, seed: u64, moves: usize) -> Result<[usize; 8], String> {
     let mut h = h?;
     // (it measures the shore anew, on the ground as it has become)
     g.world.shore.clone_from(&h.world.shore);
-    g.restart_auction();
+    g.begin_as_loaded();
     for k in 0..400 {
         let same = |t: &crate::train::Train, u: &crate::train::Train| t.dist == u.dist && t.route() == u.route() && t.state == u.state;
         if h.trains.len() != g.trains.len()

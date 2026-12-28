@@ -35,6 +35,19 @@ fn ours() -> bool {
     crate::network::shaping()
 }
 
+/// What the rivals know of the places. The goods one makes, takes and works up stand on its card, written the next
+/// time a rival looks at the place after the card was torn up: when a store there runs out or has something in it
+/// again, or an industry is built in the city. What a grown city takes besides is news to them only with its next
+/// card. The goods a connection counts as worked up are looked up once for each new card of its start, and none is
+/// ever taken off again.
+/// Saves hold nothing of it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Known {
+    cards: Vec<[u64; 3]>,
+    listed: Vec<bool>,
+    worked: std::collections::HashMap<(usize, usize), u64>,
+}
+
 /// What connections are scored by, looked up once for a whole list: the goods' worth, the goods
 /// each place makes and takes (a bit for each), those a city works up into others (its industries
 /// or itself; nothing for an industry on its own), the last two places of the list and those with
@@ -65,13 +78,28 @@ impl Scale {
 
 /// Distance factor of a connection: 1 up to 1000, 0.2 from 8000.
 fn distance_factor(d: f32) -> f32 {
-    if d <= 1000.0 {
-        1.0
-    } else if d >= 8000.0 {
+    const FALL: f32 = (0.2 - 1.0) * (1.0 / 7000.0);
+    if d >= 8000.0 {
         0.2
+    } else if d <= 1000.0 {
+        1.0
     } else {
-        1.0 - 0.8 * (d - 1000.0) / 7000.0
+        (1.0 - 1000.0 * FALL) + FALL * d
     }
+}
+
+/// The square of how far apart two points are. Here and in the rest of a connection's score every
+/// step is rounded, and of two that are worth the same the last digit decides which the rival takes:
+/// so the steps come in the original's order, the heights first.
+fn apart2(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (x, y, z) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    z * z + y * y + x * x
+}
+
+/// The direction of `v`.
+fn unit(v: [f32; 3]) -> [f32; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if l > 1e-6 { v.map(|x| x * (1.0 / l)) } else { [0.0; 3] }
 }
 
 /// Time of a run in the original's reckoning.
@@ -93,6 +121,54 @@ pub struct Candidate {
     pub from: usize,
     pub to: usize,
     pub station: usize,
+}
+
+/// A rival's list of connections: a heap with the best one on top. Of several worth the same the one on top is built
+/// first, so its moves are the original's one by one.
+mod heap {
+    use super::Candidate;
+
+    /// The one at `k` rises till one at least as good is above it.
+    fn up(list: &mut [Candidate], mut k: usize, top: usize) {
+        while k > top && list[(k - 1) / 2].score < list[k].score {
+            list.swap(k, (k - 1) / 2);
+            k = (k - 1) / 2;
+        }
+    }
+
+    /// The one at `top` sinks to the very end, the better of the two below taking its place each
+    /// time, and rises from there.
+    fn down(list: &mut [Candidate], top: usize) {
+        let mut k = top;
+        while 2 * k + 1 < list.len() {
+            let (a, b) = (2 * k + 1, 2 * k + 2);
+            let next = if b < list.len() && list[b].score >= list[a].score { b } else { a };
+            list.swap(k, next);
+            k = next;
+        }
+        up(list, k, top);
+    }
+
+    pub fn make(list: &mut [Candidate]) {
+        (0..list.len() / 2).rev().for_each(|k| down(list, k));
+    }
+
+    pub fn push(list: &mut Vec<Candidate>, c: Candidate) {
+        let last = list.len();
+        list.push(c);
+        up(list, last, 0);
+    }
+
+    /// The one at `k`, off the list. The original only ever takes the best.
+    pub fn take(list: &mut Vec<Candidate>, k: usize) -> Candidate {
+        let c = list.swap_remove(k);
+        if k == 0 {
+            down(list, 0)
+        } else {
+            make(list)
+        }
+        c
+    }
 }
 
 /// A good a rival wants to bring to market (record 0x4C B).
@@ -725,28 +801,23 @@ impl Game {
     }
 
     fn place_distance(&self, a: usize, b: usize) -> f32 {
-        let (a, b) = (self.producers[a].pos, self.producers[b].pos);
-        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+        apart2(self.producers[a].pos, self.producers[b].pos).sqrt()
     }
 
     /// Extra points of missions for a connection `a`–`b`: how far it points the right way
     ///  and the weight of the missions that want
     /// `b`, twice for one whose good it carries.
     fn ai_mission_terms(&self, p: usize, s: &Scale, a: usize, b: usize) -> (f32, f32) {
-        let pos = |q: usize| [self.producers[q].pos[0], self.producers[q].pos[1]];
-        let unit = |a: [f32; 2], b: [f32; 2]| {
-            let (x, y) = (b[0] - a[0], b[1] - a[1]);
-            let l = x.hypot(y).max(1e-6);
-            [x / l, y / l]
-        };
+        let pos = |q: usize| self.producers[q].pos;
+        let way = |a: usize, b: usize| unit([pos(b)[0] - pos(a)[0], pos(b)[1] - pos(a)[1], 0.0]);
         let (mut align, mut bonus) = (0.0f32, 0.0f32);
-        let dir = unit(pos(a), pos(b));
+        let dir = way(a, b);
         for m in self.players[p].ai_state.missions.iter().filter(|m| !m.done) {
             if let Some((home, reach)) = m.home
                 && self.place_distance(home, b) < reach
             {
-                let to = unit(pos(a), pos(home));
-                align = align.max(dir[0] * to[0] + dir[1] * to[1]);
+                let to = way(a, home);
+                align = align.max(dir[1] * to[1] + dir[0] * to[0]);
             }
             if m.places.contains(&b) {
                 let w = m.weight * 0.001;
@@ -764,17 +835,8 @@ impl Game {
         (align, bonus * distance_factor(self.place_distance(a, b)))
     }
 
-    /// Whether place `q` makes good `g`: in a city only while there is some of it, its own as well as
-    /// that of its industries (of 1.1; before 1.1 its own always counted).
-    fn place_makes(&self, q: usize, g: usize) -> bool {
-        let alone = q >= self.world.cities.len();
-        self.place_group(q).iter().any(|&x| if alone { self.producers[x].makes(g) } else { self.producers[x].available(g) > 0.0 })
-    }
-
-    fn place_accepts(&self, q: usize, g: usize) -> bool {
-        self.place_group(q).iter().any(|&x| self.producers[x].accepts(g))
-    }
-
+    /// What every place makes and takes at the moment: a city what it and its industries have some of
+    /// (before 1.1 its own whether there was any or not), and all they take.
     fn ai_scale(&self) -> Scale {
         let (n, k) = (self.world.cities.len(), self.producers.len());
         let human =
@@ -783,7 +845,7 @@ impl Game {
         let last = [places.next(), places.next()];
         let mut s = Scale { w: self.ai_weights(), makes: vec![0; k], takes: vec![0; k], works: vec![0; k], last, human };
         for (q, pr) in self.producers.iter().enumerate() {
-            // an industry in a city counts for the city too; a city makes only what is there now
+            // (an industry in a city counts for the city too)
             let city = q.checked_sub(n).and_then(|i| self.world.industries[i].city);
             for at in std::iter::once(q).chain(city) {
                 for r in &pr.recipes {
@@ -794,6 +856,53 @@ impl Game {
             }
         }
         s
+    }
+
+    /// The same as the rivals know it, by the cards of the places: those of the places `anew` are
+    /// written now, and with `rest` all that are missing.
+    fn ai_known(&mut self, anew: &[usize], rest: bool) -> Scale {
+        // (one that plays our way always knows how things stand)
+        let rest = rest || ours();
+        if ours() {
+            self.known = Known::default();
+        }
+        let mut s = self.ai_scale();
+        self.known.cards.resize(self.producers.len(), [0; 3]);
+        self.known.listed.resize(self.producers.len(), false);
+        for (q, card) in self.known.cards.iter_mut().enumerate() {
+            if rest && card[0] | card[1] == 0 || anew.contains(&q) {
+                *card = [s.makes[q], s.takes[q], s.works[q]];
+            }
+            [s.makes[q], s.takes[q], s.works[q]] = *card;
+        }
+        s
+    }
+
+    /// What the connections of place `a` count as worked up, once for each card of it.
+    fn ai_note_worked(&mut self, s: &Scale, a: usize) {
+        if std::mem::replace(&mut self.known.listed[a], true) {
+            return;
+        }
+        for b in self.ai_places().into_iter().filter(|&b| b != a) {
+            *self.known.worked.entry((a, b)).or_default() |= s.worked_up(a, b);
+        }
+    }
+
+    /// The card of the place of producer `q` is torn up when a good is on it of which there is none
+    /// left here, or not on it though there is some.
+    pub(crate) fn ai_check_card(&mut self, q: usize) {
+        let Some(card) = self.known.cards.get(self.place_of_producer(q)) else { return };
+        let wrong = |r: &crate::producers::Recipe| r.output.is_some_and(|g| (card[0] >> g & 1 == 1) != (r.stock_out > 0.0));
+        if self.producers[q].recipes.iter().any(wrong) {
+            self.ai_tear_card(q);
+        }
+    }
+
+    pub(crate) fn ai_tear_card(&mut self, q: usize) {
+        let at = self.place_of_producer(q);
+        if at < self.known.cards.len() {
+            (self.known.cards[at], self.known.listed[at]) = ([0; 3], false);
+        }
     }
 
     /// Score of a connection from place `a` to place `b` for player `p`: (alignment + 1)·value + bonus. The value is that
@@ -808,48 +917,48 @@ impl Game {
     /// Refresh the list of possible connections, best first: they are scored again,
     /// and those of the new station `at` added, or of every station when there are none.
     fn ai_collect(&mut self, p: usize, at: Option<usize>) {
+        self.ai_rescore(p);
         let from = match at {
             Some(s) => vec![s],
             None if !self.players[p].ai_state.list.is_empty() => Vec::new(),
             None => self.stations_of(p),
         };
-        let trains = self.trains.iter().filter(|t| t.owner == p).count();
+        // (places on its list of trains, so one that sold its first and has another counts as two)
+        let trains = self.ai_train_places(p);
         let reach = if trains < 2 && !self.players[p].ai_state.wide { REACH_FIRST } else { REACH };
         self.ai_list(p, &from, reach);
     }
 
-    /// The list scored again, with the connections of stations `from` to every other place: one further than `reach` is worth nothing till the next
+    /// On the list with the connections of stations `from` to every other place: one further than `reach` is worth nothing till the next
     /// scoring (before 1.1 it was left out).
     fn ai_list(&mut self, p: usize, from: &[usize], reach: f32) {
-        self.ai_rescore(p);
-        let scale = self.ai_scale();
+        let scale = self.ai_known(&[], true);
+        for &s in from {
+            self.ai_note_worked(&scale, self.place_of(s));
+        }
         let mut list = std::mem::take(&mut self.players[p].ai_state.list);
         let mut joined = self.ai_joined(p);
         for &s in from {
             let a = self.place_of(s);
             for b in self.ai_places().into_iter().filter(|&b| b != a) {
                 let score = if self.place_distance(a, b) > reach { 0.0 } else { self.ai_score(p, &scale, a, b, joined(a, b)) };
-                list.push(Candidate { score, from: a, to: b, station: s });
+                heap::push(&mut list, Candidate { score, from: a, to: b, station: s });
             }
         }
         drop(joined);
-        list.sort_by(|a, b| b.score.total_cmp(&a.score));
-        // ours: each connection once
-        let mut seen = std::collections::HashSet::new();
-        list.retain(|c| seen.insert((c.station, c.to)));
         self.players[p].ai_state.list = list;
     }
 
     /// The connections on the list with their scores as they are now, best first.
     fn ai_rescore(&mut self, p: usize) {
-        let scale = self.ai_scale();
+        let scale = self.ai_known(&[], true);
         let mut list = std::mem::take(&mut self.players[p].ai_state.list);
         let mut joined = self.ai_joined(p);
         for c in &mut list {
             c.score = self.ai_score(p, &scale, c.from, c.to, joined(c.from, c.to));
         }
         drop(joined);
-        list.sort_by(|a, b| b.score.total_cmp(&a.score));
+        heap::make(&mut list);
         self.players[p].ai_state.list = list;
     }
 
@@ -911,8 +1020,10 @@ impl Game {
         let rate = 30.0 * self.patent_mod(p, crate::events::TRACK_COST) * self.level_of(p).track_cost;
         let homes = self.ai_homes(p);
         let mut over: Option<i64> = None;
+        let mut best: Vec<(usize, &Candidate)> = s.list.iter().enumerate().filter(|(_, c)| c.score >= 1.0).collect();
+        best.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
         for new in [true, false] {
-            for (k, c) in s.list.iter().enumerate().filter(|(_, c)| c.score >= 1.0 && homes.contains_key(&c.to) != new) {
+            for &(k, c) in best.iter().filter(|(_, c)| homes.contains_key(&c.to) != new) {
                 let room = |x: usize| self.net.takes_track(x);
                 let fits = match homes.get(&c.to) {
                     Some(&o) => room(c.station) && room(o),
@@ -959,7 +1070,7 @@ impl Game {
         }
         if let Some(k) = pick {
             let s = &mut self.players[p].ai_state;
-            let c = s.list.remove(k);
+            let c = heap::take(&mut s.list, k);
             (s.pending, s.short) = (Some((now, c)), None);
             return true;
         }
@@ -1008,7 +1119,7 @@ impl Game {
         }
         let Some(first) = at.or_else(|| self.stations_of(p).first().copied()) else { return };
         let home = self.place_of(first);
-        let scale = self.ai_scale();
+        let scale = self.ai_known(&[home], true);
         let homes = self.ai_homes(p);
         let places: Vec<usize> = self.ai_places().into_iter().filter(|&q| q != home && !homes.contains_key(&q)).collect();
         let mut best: Option<(f32, usize, usize)> = None;
@@ -1019,6 +1130,7 @@ impl Game {
             if near > 8_000.0 {
                 continue;
             }
+            self.ai_note_worked(&scale, q);
             for &r in places.iter().filter(|&&r| r != q) {
                 let d = near + self.place_distance(q, r);
                 if best.is_some_and(|b| d >= b.0) {
@@ -1060,6 +1172,7 @@ impl Game {
             return;
         }
         self.ai_note_runs(p, stations);
+        self.ai_rescore(p);
         self.ai_list(p, stations, REACH_BOUGHT);
         for &s in stations {
             self.ai_update_missions(p, Some(self.place_of(s)));
@@ -1446,8 +1559,13 @@ impl Game {
     /// train that already runs, when three rounds' gain of a new train does not cover its price.
     fn ai_add_train(&mut self, p: usize, s: usize, partner: Option<usize>) -> Result<()> {
         let mine = self.stations_of(p);
+        let mut known = None;
         if partner.is_none() {
             self.ai_note_runs(p, &mine);
+            // (whatever comes of it, it looks at the places where its trains call anew)
+            let called: Vec<usize> =
+                self.trains.iter().filter(|t| t.owner == p).flat_map(|t| &t.stops).map(|&x| self.place_of(x)).collect();
+            known = Some(self.ai_known(&called, false));
             if self.trains_at(s) > 0 {
                 return Ok(());
             }
@@ -1460,17 +1578,18 @@ impl Game {
             (None, Some((.., o))) => (o, s),
             (None, None) => (s, self.ai_partner(p, &w, s, false, &mine).ok_or_else(|| anyhow::anyhow!("nothing to carry"))?.2),
         };
+        // (the runs are scored before the missions of this one are ticked off)
+        let longer = known
+            .filter(|_| self.difficulty <= 2)
+            .and_then(|k| self.ai_train_for(p, &k, s))
+            .filter(|&i| ours() || self.ai_may_join(i, s))
+            .and_then(|i| Some((i, self.ai_detour(p, &w, i, s)?)));
         self.ai_reached(p, from, to);
         // the pair by its one way, the way it was found
         let new = self.ai_run_worth(&w, from) / run_time(self.ai_run_long(from, to));
         let e = self.newest_engine(true).ok_or_else(|| anyhow::anyhow!("No engines on sale"))?;
         let price = self.train_price(&self.world.engines[e]);
-        if partner.is_none()
-            && self.difficulty <= 2
-            && let Some(i) = self.ai_train_for(p, &w, s)
-            && (ours() || self.ai_may_join(i, s))
-            && let Some(stops) = self.ai_detour(p, &w, i, s)
-        {
+        if let Some((i, stops)) = longer {
             // (the running train by its whole round)
             let old = self.ai_round_worth(&w, &self.trains[i].stops, 0.0);
             let mut seen = stops.clone();
@@ -1499,10 +1618,12 @@ impl Game {
     /// missions for one of the two places are done, when the other one makes their good.
     fn ai_reached(&mut self, p: usize, a: usize, b: usize) {
         let (a, b) = (self.place_of(a), self.place_of(b));
+        let now = ours().then(|| self.ai_scale());
         let mut missions = std::mem::take(&mut self.players[p].ai_state.missions);
         for m in missions.iter_mut().filter(|m| !m.offer) {
             let from = if m.target == Some(b) { a } else { b };
-            if (m.target == Some(a) || m.target == Some(b)) && self.place_makes(from, m.good) {
+            let makes = now.as_ref().map_or_else(|| self.known.cards.get(from).map_or(0, |c| c[0]), |s| s.makes[from]);
+            if (m.target == Some(a) || m.target == Some(b)) && makes >> m.good & 1 == 1 {
                 m.done = true;
                 self.players[p].ai_state.look = true;
             }
@@ -1510,30 +1631,40 @@ impl Game {
         self.players[p].ai_state.missions = missions;
     }
 
-    /// The train whose stations trade best with `s`.
-    fn ai_train_for(&self, p: usize, w: &[f32], s: usize) -> Option<usize> {
+    /// The train whose stations trade best with `s`. A good one of their cities works up counts for
+    /// what is made from it, less 1000, when that is more than the good itself brings.
+    fn ai_train_for(&self, p: usize, card: &Scale, s: usize) -> Option<usize> {
         let here = self.place_of(s);
         let mut best: Option<(f32, usize)> = None;
         for i in self.trains_in_order().into_iter().filter(|&i| self.trains[i].owner == p) {
             let mut stops = self.trains[i].stops.clone();
             stops.sort_unstable();
             stops.dedup();
-            let places: Vec<usize> = stops.iter().map(|&x| self.place_of(x)).collect();
+            let all = |of: &[u64]| stops.iter().fold(0, |m, &x| m | of[self.place_of(x)]);
+            let (out, into) = (card.makes[here] & all(&card.takes), card.takes[here] & all(&card.makes));
+            let works = card.works[here] | all(&card.works);
             let near = stops.iter().map(|&x| self.station_distance(x, s)).fold(f32::MAX, f32::min);
-            let sum: f32 = (0..w.len())
-                .map(|g| {
-                    let out = self.place_makes(here, g) && places.iter().any(|&q| self.place_accepts(q, g));
-                    let into = self.place_accepts(here, g) && places.iter().any(|&q| self.place_makes(q, g));
-                    (out as u32 + into as u32) as f32 * w[g] * 0.001
-                })
-                .sum();
-            let many = if stops.len() < 5 { 1.0 } else { 1.0 / stops.len() as f32 };
-            let v = sum * distance_factor(near) * many;
+            let mut v = 0.0;
+            for (g, &w1) in card.w.iter().enumerate() {
+                let mut worth = ((out >> g & 1) + (into >> g & 1)) as f32 * w1 * 0.001;
+                if worth > 0.0 && works >> g & 1 == 1 {
+                    worth = self.made_from(g).map_or(worth, |made| worth.max(card.w[made] * 0.001 - 1.0));
+                }
+                v += worth * distance_factor(near);
+            }
+            if stops.len() > 4 {
+                v *= 1.0 / stops.len() as f32;
+            }
             if best.is_none_or(|b| v > b.0) {
                 best = Some((v, i));
             }
         }
         best.map(|b| b.1)
+    }
+
+    /// What is made from `good`: by the last row of the list of who makes what.
+    fn made_from(&self, good: usize) -> Option<usize> {
+        self.makers.iter().rev().find(|m| m.0 == Some(good) && self.car_price(m.1) > 0).map(|m| m.1)
     }
 
     /// Whether the original finds station `s` in what it takes for the stations of train `i`: it marks the numbers of the entries of the round, whose first stop is
@@ -1615,7 +1746,8 @@ impl Game {
     fn route_value(&self, p: usize, s: &Scale, a: usize, b: usize) -> f32 {
         let late = self.calendar.year.saturating_sub(self.calendar.start) > 3;
         let fd = distance_factor(self.place_distance(a, b));
-        let ((there, back), worked) = (s.ways(a, b), s.worked_up(a, b));
+        let (there, back) = s.ways(a, b);
+        let worked = self.known.worked.get(&(a, b)).copied().unwrap_or_else(|| s.worked_up(a, b));
         let mut best = 0.0f32;
         for (g, w) in s.w.iter().enumerate() {
             let dirs = (there >> g & 1) + (back >> g & 1);
@@ -1642,31 +1774,31 @@ impl Game {
         if value < 1.0 {
             return 0.0;
         }
-        let near = s.human.iter().map(|&q| (self.place_distance(q, b), q)).min_by(|x, y| x.0.total_cmp(&y.0));
-        let Some((d, q)) = near else { return 0.0 };
-        if d == 0.0 && self.players[p].ai_state.avoid {
+        let pos = |q: usize| self.producers[q].pos;
+        let near = s.human.iter().map(|&q| (apart2(pos(q), pos(b)), q)).min_by(|x, y| x.0.total_cmp(&y.0));
+        let Some((d2, q)) = near else { return 0.0 };
+        if d2 == 0.0 && self.players[p].ai_state.avoid {
             return value;
         }
         if self.difficulty > 2 {
             return 0.0;
         }
-        let d2 = d * d;
         let mut hold = if d2 < 1e6 {
-            0.5
+            value * 0.5
         } else if d2 < 6.4e7 {
-            0.5 * (1.0 - (d2 - 1e6) / 6.3e7)
+            (1.0 - (d2 - 1e6) * (1.0 / 6.3e7)) * 0.5 * value
         } else {
             0.0
         };
         if self.difficulty < 2 {
-            let pos = |q: usize| self.producers[q].pos;
-            let (o, h, t) = (pos(a), pos(q), pos(b));
-            let dot: f32 = (0..3).map(|k| (h[k] - o[k]) * (t[k] - o[k])).sum();
-            if dot > 0.0 {
-                hold += 0.4 * dot / (self.place_distance(a, q) * self.place_distance(a, b)).max(1e-6);
+            let from = |q: usize| [0, 1, 2].map(|k| pos(q)[k] - pos(a)[k]);
+            let dot = |u: [f32; 3], v: [f32; 3]| u[2] * v[2] + u[1] * v[1] + u[0] * v[0];
+            let (h, t) = (from(q), from(b));
+            if dot(h, t) > 0.0 {
+                hold += dot(unit(h), unit(t)) * 0.4 * value;
             }
         }
-        hold * value
+        hold
     }
 
     /// The producer a station stands for: its city, or the industry of an annex.
@@ -1675,14 +1807,6 @@ impl Game {
             Serves::City(c) => c,
             Serves::Industry(i) => self.world.cities.len() + i,
         }
-    }
-
-    /// Producers a station at place `q` serves.
-    fn place_group(&self, q: usize) -> Vec<usize> {
-        let n = self.world.cities.len();
-        std::iter::once(q)
-            .chain((0..self.world.industries.len()).filter(|&i| q < n && self.world.industries[i].city == Some(q)).map(|i| n + i))
-            .collect()
     }
 
     /// Both ends of a station's first platform.
@@ -2269,6 +2393,161 @@ mod tests {
         assert!(g.ai_may_join(0, 1));
     }
 
+    /// The best run to a new station is one for a mission, from a station the train does not visit:
+    /// its stops stay as they are, though the mission is done with that very run.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_longer_route_is_looked_for_while_the_mission_still_counts() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(2);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train_with(g.engines_for_sale()[0], 0, 1, &[0]).unwrap();
+        for k in 0..2 {
+            let s = crate::network::Station { slot: g.net.free_slot(1), ..g.net.stations[k].clone() };
+            g.net.stations.push(s);
+        }
+        g.trains[0].stops = vec![0, 1, 0, 1];
+        let n = g.world.cities.len();
+        let rural: Vec<usize> = g.ai_places().into_iter().filter(|&q| q >= n).collect();
+        for (s, q) in [(0, rural[0]), (2, rural[1])] {
+            g.net.stations[s].serves = super::Serves::Industry(q - n);
+        }
+        let super::Serves::City(city) = g.net.stations[3].serves else { panic!("no city") };
+        let w = g.ai_weights();
+        let mut freight: Vec<usize> = (0..w.len()).filter(|&k| g.world.goods[k].class > 1).collect();
+        freight.sort_by(|&a, &b| w[a].total_cmp(&w[b]));
+        let (cheap, dear) = (freight[0], freight[freight.len() - 1]);
+        let r = |input, output| crate::producers::Recipe { input, output, ratio: 1.0, max: 4.0, stock_in: 0.0, stock_out: 4.0 };
+        g.producers.iter_mut().for_each(|p| p.recipes.clear());
+        g.producers[rural[0]].recipes = vec![r(None, Some(dear))];
+        g.producers[rural[1]].recipes = vec![r(None, Some(cheap))];
+        g.producers[city].recipes = vec![r(Some(dear), None), r(Some(cheap), None)];
+        (g.makers, g.known) = Default::default();
+        g.note_makers(0);
+        g.ai_known(&[], true);
+        let mission = super::Mission { good: cheap, weight: 100_000.0, target: Some(city), places: vec![city], ..Default::default() };
+        g.players[1].ai_state.missions = vec![mission];
+        g.ai_add_train(1, 3, None).unwrap();
+        assert!(g.players[1].ai_state.missions[0].done);
+        assert_eq!((g.trains.len(), &g.trains[0].stops[..]), (1, &[0, 1, 0, 1][..]));
+        // with the mission done the dearer good would decide, and the train take the station in
+        assert_eq!(g.ai_detour(1, &w, 0, 3), Some(vec![0, 3, 0, 1, 0, 1]));
+    }
+
+    /// The mill of the new station's city makes the ore worth its steel, so the train from the mine
+    /// is the one to call there, though another one trades in more goods with the city.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_rival_hears_of_what_a_city_wants_when_a_store_there_changes_or_its_train_calls() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        g.add_ai(1);
+        let id = |g: &Game, name: &str| g.world.goods.iter().position(|x| x.name == name).unwrap();
+        let [mail, coal, steel, food, paper] = ["Mail", "Coal", "Steel", "Food", "Paper"].map(|n| id(&g, n));
+        let r = |input, output, stock_out| crate::producers::Recipe { input, output, ratio: 1.0, max: 4.0, stock_in: 0.0, stock_out };
+        // a city that makes mail, with a mill in it
+        let (city, mill) = (0, g.world.cities.len());
+        g.world.industries[0].city = Some(city);
+        g.producers[city].recipes = vec![r(None, Some(mail), 1.0)];
+        g.producers[mill].recipes = vec![r(Some(coal), Some(steel), 1.0)];
+        let wants = |g: &mut Game, good: usize| g.ai_known(&[], true).takes[city] >> good & 1 == 1;
+        assert!(wants(&mut g, coal));
+        // it grows and takes food: nobody is told, as long as the stores are as they were
+        g.producers[city].recipes.push(r(Some(food), None, 0.0));
+        (g.ai_check_card(city), g.ai_check_card(mill));
+        assert!(!wants(&mut g, food));
+        // the steel is all gone
+        g.producers[mill].recipes[0].stock_out = 0.0;
+        g.ai_check_card(mill);
+        let now = g.ai_known(&[], true);
+        assert!(now.takes[city] >> food & 1 == 1 && now.makes[city] >> steel & 1 == 0);
+        // there is some again
+        g.producers[city].recipes.push(r(Some(paper), None, 0.0));
+        assert!(!wants(&mut g, paper));
+        g.producers[mill].recipes[0].stock_out = 0.1;
+        g.ai_check_card(mill);
+        assert!(wants(&mut g, paper) && g.ai_known(&[], true).makes[city] >> steel & 1 == 1);
+        // a train of the rival calls there as it builds a station somewhere else, though nothing comes of it
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train(0, 1, &[]).unwrap();
+        let home = g.place_of(0);
+        let before = g.ai_known(&[], true).takes[home];
+        let new = before.trailing_ones() as usize;
+        g.producers[home].recipes.push(r(Some(new), None, 0.0));
+        g.ai_check_card(home);
+        assert_eq!(g.known.cards[home][1], before);
+        g.ai_add_train(1, 1, None).unwrap();
+        assert_eq!((g.known.cards[home][1], g.trains.len()), (before | 1 << new, 1));
+    }
+
+    /// The numbers of the original itself, from its Northeast.
+    #[test]
+    fn a_connection_is_as_long_as_in_the_original_to_the_last_digit() {
+        for (a, b, far, share) in [
+            ([3072.0, -6144.0, 771.50836], [6144.0, -3072.0, 1104.0001], 4357.169, 0.61632353),
+            ([3072.0, -6144.0, 771.50836], [4403.2, 1587.2001, 876.6015], 7845.6733, 0.2176373),
+            ([1024.0, 4096.0, 1032.0001], [4403.2, 1587.2001, 876.6015], 4211.558, 0.6329648),
+            ([-563.2, -2457.6, 682.8029], [-6656.0, -5324.8003, 691.39484], 6733.73, 0.34471655),
+        ] {
+            let d = super::apart2(a, b).sqrt();
+            assert_eq!((d, super::distance_factor(d)), (far, share));
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn the_train_for_a_new_station_is_chosen_by_what_its_city_makes_too() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(2);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        for _ in 0..2 {
+            g.buy_train_with(g.engines_for_sale()[0], 0, 1, &[0]).unwrap();
+        }
+        // four stations at one spot, so that only the goods tell the trains apart
+        for _ in 0..2 {
+            let s = crate::network::Station { slot: g.net.free_slot(1), ..g.net.stations[0].clone() };
+            g.net.stations.push(s);
+        }
+        let n = g.world.cities.len();
+        let rural: Vec<usize> = g.ai_places().into_iter().filter(|&q| q >= n).collect();
+        for (s, q) in [(0, rural[0]), (1, rural[0]), (2, rural[1])] {
+            g.net.stations[s].serves = super::Serves::Industry(q - n);
+        }
+        g.net.stations[1] = g.net.stations[0].clone();
+        (g.trains[0].stops, g.trains[1].stops) = (vec![0, 1], vec![2, 2]);
+        let good = |n: &str| g.world.goods.iter().position(|x| x.name == n).unwrap();
+        let (coal, steel, mail, people) = (good("Coal"), good("Steel"), good("Mail"), good("Passengers"));
+        let r = |input, output| crate::producers::Recipe { input, output, ratio: 1.0, max: 4.0, stock_in: 0.0, stock_out: 1.0 };
+        let super::Serves::City(city) = g.net.stations[3].serves else { panic!("no city") };
+        g.producers.iter_mut().for_each(|p| p.recipes.clear());
+        g.producers[rural[0]].recipes = vec![r(None, Some(mail)), r(None, Some(people))];
+        g.producers[rural[1]].recipes = vec![r(None, Some(coal))];
+        let mut w = vec![0.0; g.world.goods.len()];
+        (w[coal], w[steel], w[mail], w[people]) = (10_000.0, 40_000.0, 9_000.0, 9_000.0);
+        let chosen = |g: &mut Game, steelworks: bool| {
+            g.producers[city].recipes = vec![r(Some(mail), None), r(Some(people), None), r(Some(coal), steelworks.then_some(steel))];
+            g.makers.clear();
+            g.note_makers(0);
+            let card = super::Scale { w: w.clone(), ..g.ai_scale() };
+            g.ai_train_for(1, &card, 3)
+        };
+        assert_eq!(chosen(&mut g, false), Some(0), "two goods for 18, one for 10");
+        assert_eq!(chosen(&mut g, true), Some(1), "the coal for the 39 of its steel");
+        // it adds nothing to a good dearer than what is made from it
+        w[steel] = 12_000.0;
+        let card = super::Scale { w, ..g.ai_scale() };
+        assert_eq!(g.ai_train_for(1, &card, 3), Some(0));
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn above_financier_only_a_full_train_that_would_gain_by_it_gets_a_new_engine() {
@@ -2513,7 +2792,7 @@ mod tests {
         g.ai_update_missions(1, None);
         let m = &g.players[1].ai_state.missions[0];
         assert_eq!(m.stage, Some(coal));
-        assert!(m.places.iter().all(|&q| g.place_makes(q, coal)) && m.home.is_some());
+        assert!(m.places.iter().all(|&q| g.ai_scale().makes[q] >> coal & 1 == 1) && m.home.is_some());
         // the mines are worth more for it; the other places keep their own worth
         let w = g.ai_scale();
         let home = g.place_of(g.stations_of(1)[0]);
@@ -2541,11 +2820,11 @@ mod tests {
         for stock in [0.0, 0.5] {
             g.producers[n + i].recipes = vec![r(Some(coal), Some(steel), stock)];
             let w = g.ai_scale();
-            assert_eq!((g.place_makes(city, steel), w.makes[city] == 1 << steel), (stock > 0.0, stock > 0.0));
+            assert_eq!(w.makes[city] == 1 << steel, stock > 0.0);
             assert!(w.makes[n + i] == 1 << steel && w.takes[city] == 1 << coal);
             g.producers[n + i].recipes.clear();
             g.producers[city].recipes = vec![r(None, Some(steel), stock)];
-            assert_eq!((g.place_makes(city, steel), g.ai_scale().makes[city] == 1 << steel), (stock > 0.0, stock > 0.0));
+            assert_eq!(g.ai_scale().makes[city] == 1 << steel, stock > 0.0);
             g.producers[city].recipes.clear();
         }
         // both stages at one station: the second stays open
@@ -2840,6 +3119,7 @@ mod tests {
         g.players[1].ai_state.list.clear();
         g.players[1].ai_state.missions.clear();
         g.producers.iter_mut().for_each(|p| p.recipes.clear());
+        g.known = Default::default();
         assert_eq!(g.ai_choose(1), None);
     }
 
@@ -2950,6 +3230,61 @@ mod tests {
             g.ai_rescore(1);
             assert_eq!(score(&g, 2) > 0.0, !on);
         }
+    }
+
+    /// A rival's list moves as the original's, so of several connections worth the same both build the
+    /// same one. From a game played there (Midwest, ticks 264 to 306): scored again, the best one
+    /// built, scored again, and those of the new station added.
+    #[test]
+    fn of_equal_connections_the_same_comes_first_as_in_the_original() {
+        use super::{Candidate, heap};
+        let worth = |s, to| match (s, to) {
+            (0, 7) => 56.349,
+            (1, 3) => 47.903,
+            (0, 8) => 33.136,
+            (0, 3) => 30.217,
+            (0, 52) => 19.915,
+            (0, 47) => 9.675,
+            (1, 60) => 8.985,
+            (0, 49) => 2.657,
+            _ => 0.0,
+        };
+        let c = |s: usize, to: usize| Candidate { score: worth(s, to), from: 0, to, station: s };
+        let order = |l: &[Candidate]| l.iter().map(|c| (c.station, c.to)).collect::<Vec<_>>();
+        let mut list = [7, 8, 3, 52, 63, 47, 48, 49, 1, 58, 46].map(|q| c(0, q)).to_vec();
+        heap::make(&mut list);
+        assert_eq!(order(&list), [7, 8, 3, 52, 46, 47, 48, 49, 1, 58, 63].map(|q| (0, q)));
+        assert_eq!(heap::take(&mut list, 0).to, 7);
+        heap::make(&mut list);
+        [0, 3, 46, 48, 52, 58, 60, 63].into_iter().for_each(|q| heap::push(&mut list, c(1, q)));
+        let first = [(1, 3), (0, 52), (0, 8), (1, 60), (0, 58), (0, 3), (0, 48), (0, 49), (0, 1)];
+        let then = [(0, 46), (1, 0), (0, 47), (1, 46), (1, 48), (1, 52), (1, 58), (0, 63), (1, 63)];
+        assert_eq!(order(&list), [first, then].concat());
+        // from any place on the list, and the best is always on top
+        heap::take(&mut list, 5);
+        let scores: Vec<f32> = (0..list.len()).map(|_| heap::take(&mut list, 0).score).collect();
+        assert!(scores.is_sorted_by(|a, b| a >= b), "{scores:?}");
+    }
+
+    /// How far a rival looks goes by the places on its list of trains: one that sold
+    /// its first train and has another looks as far as one with two.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_rival_looks_as_far_as_its_list_of_trains_is_long() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train(0, 1, &[0]).unwrap();
+        let far = |g: &mut Game| {
+            g.players[1].ai_state.list.clear();
+            g.ai_collect(1, None);
+            g.players[1].ai_state.list.iter().any(|c| c.score > 0.0 && g.place_distance(c.from, c.to) > super::REACH_FIRST)
+        };
+        assert!(!far(&mut g));
+        g.trains[0].slot = 1;
+        assert!(far(&mut g));
     }
 
     /// A new platform lies on that side of the line already there which the next place is on, and
@@ -3301,7 +3636,7 @@ mod tests {
         g.demo("Wilmington", "Dover").unwrap();
         let a = g.place_of(0);
         let b = g.place_of(1);
-        let good = (0..g.world.goods.len()).find(|&x| g.place_makes(a, x)).unwrap();
+        let good = g.ai_known(&[], true).makes[a].trailing_zeros() as usize;
         g.players[1].ai_state.missions.clear();
         g.ai_add_mission(1, good, 10_000.0, Some(b), false);
         assert_ne!(a, b);

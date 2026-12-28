@@ -67,6 +67,8 @@ pub struct Game {
     /// Who makes what, as the rivals know it: what goes in and what comes out by a recipe,
     /// and the places that had it as the game began or was opened, or as the industry was built.
     pub(crate) makers: Vec<(Option<usize>, usize, Vec<usize>)>,
+    /// What the rivals know of the places.
+    pub(crate) known: crate::ai::Known,
     /// How far apart two joined stations of a rival were when it first looked at the run between them: it goes
     /// by that as long as both stand, wherever a new platform has moved them since. Saves do not hold it, nor
     /// do those of the original.
@@ -358,6 +360,7 @@ impl Game {
             calendar: start,
             producers,
             makers: Vec::new(),
+            known: Default::default(),
             apart: Default::default(),
             markets,
             auction: None,
@@ -641,14 +644,12 @@ impl Game {
         }
         g.calendar = f.calendar;
         g.producers = f.producers;
-        g.makers.clear();
-        g.note_makers(0);
         // a good that a mod has added since begins its market now
         for (m, k) in f.markets.into_iter().zip(now) {
             g.markets[k] = m;
         }
         (g.auction, g.auction_queue) = (f.auction, f.auction_queue);
-        g.restart_auction();
+        g.begin_as_loaded();
         (g.news, g.news_at) = (f.news, f.news_at);
         (g.links, g.column, g.view) = (f.links, f.column, f.view);
         g.told = g.news.len();
@@ -1243,8 +1244,15 @@ impl Game {
                 break;
             }
             let good = c.good;
+            // (goods made of others: none left is news to the rivals at once)
+            let stores =
+                |q: &Producer| q.recipes.iter().filter(|r| r.output == Some(good) && r.input.is_some() && r.stock_out > 0.0).count();
+            let before = stores(&self.producers[p]);
             let taken = self.producers[p].take(good, 1.0 - c.amount);
             c.amount += taken;
+            if stores(&self.producers[p]) < before {
+                self.ai_tear_card(p);
+            }
             total += taken;
             self.markets[good].loaded(taken);
             // picking up cargo counts toward growth
@@ -2229,6 +2237,7 @@ impl Game {
                     pr.share[1] = std::mem::take(&mut pr.share[0]);
                 }
                 let x = pr.decay();
+                self.ai_check_card(p);
                 if x != 0.0 {
                     self.grow(p, x);
                 }
@@ -2998,8 +3007,13 @@ impl Game {
         if self.world.name == "Tutorial" { AUCTION_TICKS / 3 } else { AUCTION_TICKS }
     }
 
-    /// The auction that runs begins anew at the next tick, with its bid: a loaded game does this.
-    pub fn restart_auction(&mut self) {
+    /// What a loaded game starts anew: the auction that runs, with its bid, and what the rivals know: who
+    /// makes what, what the places want and how far apart their stations are.
+    pub fn begin_as_loaded(&mut self) {
+        self.makers.clear();
+        self.note_makers(0);
+        self.known = Default::default();
+        self.apart.clear();
         if let Some(a) = self.auction.take() {
             self.auction_queue.insert(0, Auction { ticks: self.auction_ticks(), ..a });
         }
@@ -3074,6 +3088,7 @@ impl Game {
         p.price = cost;
         self.producers.push(p);
         self.note_makers(self.producers.len() - 1);
+        self.ai_tear_card(self.producers.len() - 1);
         Ok(i)
     }
 
