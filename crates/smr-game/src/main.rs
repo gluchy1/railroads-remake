@@ -2114,8 +2114,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             .or(with_ctrl(KeyCode::G).then_some(ui::act::CITY));
         // `.` and `,`: your next train or station in turn, the camera jumps there
         if key(KeyCode::Period) {
-            let own: Vec<usize> = (0..game.trains.len()).filter(|&i| game.trains[i].owner == 0).collect();
-            if let Some(i) = own.iter().copied().find(|&i| sel_train.is_some_and(|s| i > s)).or(own.first().copied()) {
+            let own: Vec<usize> = game.trains_in_order().into_iter().filter(|&i| game.trains[i].owner == 0).collect();
+            let next = own.iter().position(|&i| sel_train == Some(i)).map_or(0, |k| (k + 1) % own.len());
+            if let Some(&i) = own.get(next) {
                 // another train than the locked one frees the camera
                 lock_train &= sel_train == Some(i);
                 (sel_train, selected) = (Some(i), None);
@@ -5541,12 +5542,13 @@ impl BuyDialog {
     fn for_train(game: &Game, i: usize) -> Self {
         let t = &game.trains[i];
         let engine = game.world.engines.iter().position(|e| e.name == t.engine.name).unwrap_or(0);
-        let plan = if t.plan.len() == t.stops.len() {
-            t.plan.clone()
+        let (stops, plan) = t.ordered();
+        let plan = if plan.len() == stops.len() {
+            plan.to_vec()
         } else {
-            vec![smr_game::train::StopPlan { cars: t.cars.iter().map(|c| c.good).collect(), wait_full: false }; t.stops.len()]
+            vec![smr_game::train::StopPlan { cars: t.cars.iter().map(|c| c.good).collect(), wait_full: false }; stops.len()]
         };
-        Self { stops: t.stops.clone(), engine, plan, priority: t.priority, train: Some(i), ..NO_ROUTE }
+        Self { stops: stops.to_vec(), engine, plan, priority: t.priority, train: Some(i), ..NO_ROUTE }
     }
 
     /// The hall for another engine of train `i`, the one it has first.

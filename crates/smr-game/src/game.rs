@@ -257,7 +257,8 @@ impl SaveFile {
             moved(&mut t.engine.car_lens, now, n);
             moved(&mut t.engine.car_backs, now, n);
             t.cars.iter_mut().for_each(|c| c.good = now[c.good]);
-            t.plan.iter_mut().flat_map(|p| &mut p.cars).chain(&mut t.part_loaded).for_each(|g| *g = now[*g]);
+            let lists = t.plan.iter_mut().chain(t.waiting.iter_mut().flat_map(|w| &mut w.1));
+            lists.flat_map(|p| &mut p.cars).chain(&mut t.part_loaded).for_each(|g| *g = now[*g]);
         }
         for r in self.producers.iter_mut().flat_map(|p| &mut p.recipes) {
             r.input.iter_mut().chain(&mut r.output).for_each(|g| *g = now[*g]);
@@ -1076,7 +1077,8 @@ impl Game {
 
     /// One action at the stop train `i` stands at:
     /// unload a car, drop a car the stop's list has no place for (with its cargo), add a missing
-    /// one, put one in the station's queue for loading. Cars are added only where the station
+    /// one, put one in the station's queue for loading. Once there was nothing to unload or drop, that
+    /// part is over for this stop. Cars are added only where the station
     /// makes their good, 8 at most. While another train is being loaded here it only waits.
     /// False when there is nothing left to do.
     fn service(&mut self, i: usize) -> bool {
@@ -1092,8 +1094,14 @@ impl Game {
         // At the end of the loop it is only unloaded; the next one begins first.
         let starting = self.trains[i].arrivals == 0 || self.trains[i].begun;
         let ends = self.trains[i].loop_ends();
+        let empties = !taken && !starting && !self.trains[i].emptied;
+        if empties && self.trains[i].first_move != 0.0 && self.has_to_empty(i) && self.pull_up(i) {
+            return true;
+        }
+        let unloads = empties && (self.deliver(i) > 0 || self.drop_surplus_car(i));
+        self.trains[i].emptied |= !taken && !starting && !unloads;
         let acted = taken
-            || (!starting && (self.deliver(i) > 0 || self.drop_surplus_car(i)))
+            || unloads
             || !ends && {
                 let add = self.missing_car(i);
                 let load = if add.is_none() { self.next_load(i) } else { None };
@@ -1105,6 +1113,7 @@ impl Game {
                 } else if let Some(g) = add {
                     let car = self.trains[i].engine.new_car(g);
                     self.trains[i].cars.push(car);
+                    self.trains[i].unlisted = false;
                     true
                 } else if let Some(Some(car)) = load {
                     if self.trains[i].request.is_none_or(|r| r.0 != car) {
@@ -1124,12 +1133,25 @@ impl Game {
         acted
     }
 
-    /// Of a good with more cars than the stop's list has, the first car goes, loaded or not.
+    /// Whether train `i` has a car to unload or to drop at its stop.
+    fn has_to_empty(&self, i: usize) -> bool {
+        let t = &self.trains[i];
+        let (at, local) = (t.stations[1], self.station_producers(t.stations[1]));
+        let sold =
+            |c: &crate::economy::Car| c.amount > 0.0 && c.source != Some(at) && local.iter().any(|&p| self.producers[p].accepts(c.good));
+        t.cars.iter().any(sold) || self.surplus_car(i).is_some()
+    }
+
+    /// Of a good with more cars than the stop's list has, the first car.
+    fn surplus_car(&self, i: usize) -> Option<usize> {
+        let t = &self.trains[i];
+        let plan = t.plan.get(t.leg)?;
+        t.cars.iter().position(|c| t.with_good(c.good) > plan.with_good(c.good))
+    }
+
+    /// It goes, loaded or not.
     fn drop_surplus_car(&mut self, i: usize) -> bool {
-        let t = &mut self.trains[i];
-        let Some(plan) = t.plan.get(t.leg) else { return false };
-        let extra = t.cars.iter().position(|c| t.with_good(c.good) > plan.with_good(c.good));
-        extra.map(|k| t.cars.remove(k)).is_some()
+        self.surplus_car(i).map(|k| self.trains[i].cars.remove(k)).is_some()
     }
 
     /// First good of the stop's list that has more cars there than on the train and is made here:
@@ -1188,21 +1210,15 @@ impl Game {
         sum
     }
 
-    /// At an annex, move on so that the next car stands under the loader; elsewhere a new train goes
-    /// to its place. True when it has to.
+    /// At an annex, move on so that the next car stands under the loader, or back at once when its
+    /// list of cars has changed meanwhile; elsewhere a new train goes to its place, and one whose place
+    /// a new route has moved. True when it has to.
     fn pull_up(&mut self, i: usize) -> bool {
         let lead = self.lead(i);
         let t = &mut self.trains[i];
         let first = std::mem::take(&mut t.first_move);
-        if !t.loads_car_by_car(&self.net) {
-            if first != 0.0 {
-                t.limit = t.dist + first;
-                t.state = TrainState::Running;
-            }
-            return first != 0.0;
-        }
-        let to = t.service_pos(&self.net, lead);
-        if to <= t.dist + 0.01 {
+        let to = t.annex_pos(&self.net, lead).unwrap_or(t.dist + first);
+        if (to - t.dist).abs() <= 0.01 {
             return false;
         }
         t.limit = to;
@@ -1511,7 +1527,7 @@ impl Game {
             ensure!(tracks.len() <= 2 || !tracks[1..tracks.len() - 1].contains(&p), "Can't delete this piece of track.");
         }
         let gone = self.only_on(p);
-        if let Some(t) = self.trains.iter().find(|t| t.stops.iter().any(|s| gone.contains(s))) {
+        if let Some(t) = self.trains.iter().find(|t| t.stops.iter().chain(t.ordered().0).any(|s| gone.contains(s))) {
             anyhow::bail!("A train to {} has no other way", self.station_label(t.stops[0]));
         }
         let mut net = self.net.clone();
@@ -1583,12 +1599,12 @@ impl Game {
     /// Every leg of every train's loop that had a way still has one on `net`, the network with a
     /// piece taken out (walks the whole loop of stops).
     fn loops_survive(&self, net: &Network) -> Result<()> {
-        for t in &self.trains {
-            if self.net.whole_loop(&t.stops).is_some() && net.whole_loop(&t.stops).is_none() {
-                anyhow::bail!("A train to {} has no other way", self.station_label(t.stops[0]));
+        for stops in self.trains.iter().flat_map(|t| [Some(&t.stops), t.waiting.as_ref().map(|w| &w.0)]).flatten() {
+            if self.net.whole_loop(stops).is_some() && net.whole_loop(stops).is_none() {
+                anyhow::bail!("A train to {} has no other way", self.station_label(stops[0]));
             }
-            for k in 0..t.stops.len() {
-                let (a, b) = (t.stops[k], t.stops[(k + 1) % t.stops.len()]);
+            for k in 0..stops.len() {
+                let (a, b) = (stops[k], stops[(k + 1) % stops.len()]);
                 if a != b && self.net.route(a, b).is_some() && net.route(a, b).is_none() {
                     anyhow::bail!("A train to {} has no other way", self.station_label(b));
                 }
@@ -1624,7 +1640,8 @@ impl Game {
             if t.stations[0] == s {
                 t.stations[0] = t.stations[1];
             }
-            for x in t.stops.iter_mut().chain(t.stations.iter_mut()) {
+            let waiting = t.waiting.iter_mut().flat_map(|w| &mut w.0);
+            for x in t.stops.iter_mut().chain(t.stations.iter_mut()).chain(waiting) {
                 *x = renum(*x);
             }
         }
@@ -1632,31 +1649,43 @@ impl Game {
     }
 
     /// Train `i` on the new stops without a transfer: with the same stops, or
-    /// more of them after the old ones, it carries on. Before its loop has set out it stands at
+    /// more of them after the old ones, it goes on (`Train::go_on`). Before its loop has set out it stands at
     /// once at the new first stop and goes on loading (since 1.1). Else the whole new loop must join up
     /// platform by platform, and it goes on to the stop it is heading for when that is on the new
     /// route, or leaves at once for the nearest new stop (the first stop is never picked, as in
     /// the original). `None` when no track leads there.
     fn rerouted(&self, i: usize, stops: &[usize]) -> Option<Train> {
         let old = &self.trains[i];
+        let mut t = old.clone();
+        t.waiting = None;
         if stops == old.stops {
-            return Some(old.clone());
+            return Some(t);
         }
         if old.at_first_stop() {
             return Train::new(&self.net, old.engine.clone(), stops, &[], &self.taken_track(Some(i)))
                 .map(|new| old.starts_over(&self.net, new));
         }
-        let mut t = old.clone();
         t.stops = stops.to_vec();
-        t.loop_plan.clear();
-        t.ran.clear();
-        if stops.starts_with(&old.stops) && t.loop_goes_on(&self.net) {
-            return Some(t);
+        let taken = self.taken_track(Some(i));
+        if stops.starts_with(&old.stops) {
+            if t.leaves_for_more(&self.net, old.stops.len()) {
+                t.ran.clear();
+                return Some(t);
+            }
+            // (on its way back to the first stop only the next loop takes them up)
+            if old.leg == 0 && t.reaches(&self.net, old.stops.len()) {
+                (t.stops, t.waiting) = (old.stops.clone(), Some((stops.to_vec(), Vec::new())));
+                return Some(t);
+            }
+            if old.leg != 0 && t.go_on(&self.net, |p| !taken.contains(&p)) {
+                t.ran.clear();
+                return Some(t);
+            }
         }
+        t.ran.clear();
         let legs = self.net.whole_loop(stops)?;
         (t.strict, t.diverted) = (self.routing != 0, true);
         let platform = |k: usize| legs[k - 1].last().map(|r| r.0);
-        let taken = self.taken_track(Some(i));
         let sent = |t: &Train, k: usize| t.headed_for(&self.net, k, platform(k)?, |p| !taken.contains(&p));
         let same = (1..stops.len()).filter(|&k| stops[k] == old.stations[1]).find_map(|k| sent(&t, k));
         same.or_else(|| (1..stops.len()).filter_map(|k| sent(&t, k)).min_by(|a, b| a.1.total_cmp(&b.1))).map(|x| x.0)
@@ -1722,8 +1751,9 @@ impl Game {
         ensure!(plan.iter().all(|p| p.cars.len() <= 8), "At most 8 cars");
         ensure!(stops.iter().all(|&s| self.net.stations[s].owner == self.actor), "Trains can only stop at your stations");
         if let Some(mut t) = self.rerouted(i, stops).filter(|_| asked.unwrap_or(0) == 0) {
-            t.plan = plan.to_vec();
+            *t.waiting.as_mut().map_or(&mut t.plan, |w| &mut w.1) = plan.to_vec();
             self.trains[i] = t;
+            self.list_anew(self.actor);
             // where it halts at the stop ahead goes by its cars there and the track of the leg after;
             // a head already past that point stays where it is
             if !self.trains[i].turned && self.trains[i].serving.is_none() {
@@ -1750,6 +1780,7 @@ impl Game {
         t.strict = strict;
         t.stats = std::mem::take(&mut old.stats);
         *old = t;
+        self.list_anew(self.actor);
         self.update_load(i);
         Ok(cost)
     }
@@ -1791,6 +1822,7 @@ impl Game {
         ensure!(i < self.trains.len(), "No such train");
         ensure!(self.trains[i].owner == self.actor, "Not yours to delete!");
         let t = self.trains.remove(i);
+        self.list_anew(self.actor);
         self.tend_column();
         let (value, paid) = (self.train_value(&t), self.trade_in(&t) / 2);
         let pl = &mut self.players[self.actor];
@@ -2101,8 +2133,17 @@ impl Game {
             train.look = Some(Look { color: paint.0.unwrap_or(look.color), logo: paint.1.unwrap_or(look.logo), ..look });
         }
         train.set_at_first_stop(&self.net);
+        train.unlisted = true;
         self.trains.push(train);
         Ok(self.trains.len() - 1)
+    }
+
+    /// The trains as the original keeps them: railroad by railroad, each by its place on
+    /// its railroad's list, where a new one takes the first that is free.
+    pub fn trains_in_order(&self) -> Vec<usize> {
+        let mut all: Vec<usize> = (0..self.trains.len()).collect();
+        all.sort_by_key(|&i| (self.trains[i].owner, self.trains[i].slot));
+        all
     }
 
     /// The first free place in the list of trains of player `p`.
@@ -2255,8 +2296,12 @@ impl Game {
         if planned {
             self.dispatch();
         }
-        for i in 0..self.trains.len() {
+        for i in self.trains_in_order() {
+            let lead = self.lead(i);
+            self.trains[i].check_arrival(&self.net, lead);
             self.serve_stop(i);
+            let lead = self.lead(i);
+            self.trains[i].ask_place(&self.net, lead);
             let t = &self.trains[i];
             if t.state == TrainState::Running || (t.state == TrainState::Stopped(1) && !t.departing()) {
                 if planned && t.strict {
@@ -2321,7 +2366,8 @@ impl Game {
         t.request = None;
         t.state = TrainState::Stopped(2);
         t.lead = lead;
-        let begins = t.loop_ends() && t.begin_loop(&self.net);
+        let begins = t.loop_ends() && (self.begin_anew(i) || self.trains[i].begin_loop(&self.net));
+        let t = &mut self.trains[i];
         if !begins {
             t.turn_around(&self.net);
         }
@@ -2333,6 +2379,16 @@ impl Game {
         }
     }
 
+    /// Train `i` has run its loop, and new stops wait for the next one. False when there are none, or
+    /// no track joins them any more.
+    fn begin_anew(&mut self, i: usize) -> bool {
+        let t = &self.trains[i];
+        let Some((stops, plan)) = t.waiting.clone() else { return false };
+        let Some(new) = Train::new(&self.net, t.engine.clone(), &stops, &[], &self.taken_track(Some(i))) else { return false };
+        self.trains[i].begin_anew(&self.net, new, plan);
+        true
+    }
+
     /// A signal at every junction.
     pub fn auto_signals(&mut self) {
         for n in &mut self.net.nodes {
@@ -2341,6 +2397,7 @@ impl Game {
             }
         }
         self.blocks = self.net.blocks();
+        self.list_anew(self.actor);
     }
 
     /// After new track from piece `first` on, each piece in turn as the original carries out its
@@ -2469,7 +2526,7 @@ impl Game {
     }
 
     /// Train `a` goes before train `b` in a block: lower panel
-    /// priority, full load, passengers/mail only, faster engine, lower id.
+    /// priority, full load, passengers/mail only, faster engine, the place on its railroad's list.
     fn before(&self, a: usize, b: usize) -> bool {
         let key = |i: usize| {
             let t = &self.trains[i];
@@ -2477,7 +2534,7 @@ impl Game {
             let pax = !t.cars.is_empty() && t.cars.iter().all(|c| self.world.goods[c.good].class < 2);
             let speed =
                 crate::train::engine_speed_with(&t.engine, t.counter, t.load, 0.0, self.patent_mod(t.owner, crate::events::LOCO_POWER));
-            (t.priority, !full, !pax, -speed, i)
+            (t.priority, !full, !pax, -speed, (t.slot, i))
         };
         let (ka, kb) = (key(a), key(b));
         (ka.0, ka.1, ka.2).cmp(&(kb.0, kb.1, kb.2)).then(ka.3.total_cmp(&kb.3)).then(ka.4.cmp(&kb.4)).is_lt()
@@ -2508,7 +2565,7 @@ impl Game {
 
     fn blocks_with_trains(&self, but: Option<usize>) -> Vec<bool> {
         let mut busy = vec![false; self.blocks.iter().max().map_or(0, |m| m + 1)];
-        for (_, t) in self.trains.iter().enumerate().filter(|x| Some(x.0) != but) {
+        for (_, t) in self.trains.iter().enumerate().filter(|x| Some(x.0) != but && !x.1.unlisted) {
             for (p, _) in t.pieces_between(t.dist - t.length(), t.dist) {
                 if let Some(&b) = self.blocks.get(p) {
                     busy[b] = true;
@@ -2516,6 +2573,12 @@ impl Game {
             }
         }
         busy
+    }
+
+    /// All trains of railroad `p` are written into their blocks anew, one just bought too:
+    /// with every change of its track, signals and routes, when it sells a train or one is stuck for long.
+    fn list_anew(&mut self, p: usize) {
+        self.trains.iter_mut().filter(|t| t.owner == p).for_each(|t| t.unlisted = false);
     }
 
     /// Block occupancy: each train is in the blocks under its length, in
@@ -2531,6 +2594,9 @@ impl Game {
 
     fn occupy(&self, lists: &mut [Vec<usize>], i: usize, block: impl Fn(usize) -> usize) {
         let t = &self.trains[i];
+        if t.unlisted {
+            return;
+        }
         for (p, _) in t.pieces_between(t.dist - t.length(), t.dist) {
             let l = &mut lists[block(p)];
             if !l.contains(&i) {
@@ -2609,6 +2675,7 @@ impl Game {
                 }
             }
         }
+        let mut anew = Vec::new();
         for t in &mut self.trains {
             let held = t.state == TrainState::Running && t.dist >= t.block_limit && t.block_limit <= t.limit || t.table.shut;
             // as the original: everything at a stop counts as moving. Attaching (bit 9)
@@ -2619,6 +2686,9 @@ impl Game {
                 continue;
             }
             t.stuck += 1;
+            if t.stuck == 37 || t.stuck == crate::train::STUCK_TICKS {
+                anew.push(t.owner);
+            }
             // (ours: one whose turn will come waits for it)
             if t.stuck < 6 * crate::train::STUCK_TICKS && t.strict && t.table.hope && crate::ways::smart() {
                 continue;
@@ -2651,6 +2721,7 @@ impl Game {
                 }
             }
         }
+        anew.into_iter().for_each(|p| self.list_anew(p));
     }
 
     /// Drop a signal on piece `p` at arc length `s` (CREATESIGNAL): one per node; inside a
@@ -2668,6 +2739,7 @@ impl Game {
         };
         self.net.nodes[node].signal = true;
         self.blocks = self.net.blocks();
+        self.list_anew(self.actor);
         Ok(node)
     }
 
@@ -3240,6 +3312,35 @@ pub(crate) mod tests {
         assert!((t.length() - t.engine_len() - 588.31).abs() < 0.05, "{}", t.length() - t.engine_len());
     }
 
+    /// Another engine takes the place of the old one by the origins of their models.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_new_engine_takes_the_place_of_the_old() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.players[0].cash = 10_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train(0, 1, &[0]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way() && t.dist > 1500.0);
+        let new = g.world.engines.iter().position(|e| e.name.contains("Mikado")).unwrap();
+        g.calendar.year = 1950;
+        let origin = |t: &Train| t.dist - t.engine.front;
+        let (at, nose, long) = (origin(&g.trains[0]), g.trains[0].engine.front, g.trains[0].length());
+        g.upgrade_train(0, new).unwrap();
+        // it halts by the length noted when it set out, and by its own on the next way
+        assert!(g.trains[0].long == long && (g.trains[0].length() - long).abs() > 10.0);
+        let mut later = Game {
+            world: g.world.clone(),
+            net: g.net.clone(),
+            trains: g.trains.clone(),
+            blocks: g.blocks.clone(),
+            ..Game::new(g.world.clone())
+        };
+        steps_until(&mut later, |t| t.stations[1] == 0 && t.under_way());
+        assert_eq!(later.trains[0].long, later.trains[0].length());
+        let t = &g.trains[0];
+        assert!((t.engine.front - nose).abs() > 10.0 && (origin(t) - at).abs() < 0.01, "{at} -> {}", origin(t));
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn a_changed_route_takes_effect_on_the_way() {
@@ -3483,7 +3584,176 @@ pub(crate) mod tests {
         assert!((now[0] - at[0]).hypot(now[1] - at[1]) > 100.0, "its head is on the other side of the stop");
     }
 
-    /// Sent back to the platform it is just leaving a train runs the way that was laid, and never twice over the same piece.
+    /// What a way leads on over past its platform is settled as the loop is planned:
+    /// track laid there later counts from the next loop on.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn track_laid_past_a_platform_counts_from_the_next_loop() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.players[0].cash = 10_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        let home = g.net.stations[0].piece;
+        let end = [g.net.pieces[home].a, g.net.pieces[home].b].into_iter().find(|&n| g.net.nodes[n].pieces.len() == 1).unwrap();
+        let (p, h) = (g.net.nodes[end].pos, g.net.nodes[end].out);
+        let far = [p[0] + 1500.0 * h.cos(), p[1] + 1500.0 * h.sin(), p[2]];
+        let beyond = g.net.add_node(far, h);
+        let new = g.net.add_piece(end, beyond, crate::network::Curve::new(p, h, far, h).unwrap());
+        g.blocks = g.net.blocks();
+        for last in [home, new] {
+            steps_until(&mut g, |t| t.stations[1] == 0 && t.under_way());
+            assert_eq!(g.trains[0].route().last().unwrap().0, last);
+            steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        }
+        assert!(crate::health::check(&g).is_empty());
+    }
+
+    /// With more stops after the old ones a train goes on to the one ahead, by a way planned anew from
+    /// the piece after the one under its engine to a platform that is free, and the new
+    /// ones come after it.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_route_grows_while_its_train_is_under_way() {
+        let (mut g, far) = line_of_three();
+        let plan = |n: usize| vec![StopPlan::default(); n];
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        let mut other = g.trains[0].clone();
+        assert_eq!(g.set_route(0, &[0, 1, far], &plan(3)).unwrap(), 0);
+        let t = &g.trains[0];
+        assert_eq!((t.leg, t.stations[1], t.diverted), (1, 1, false));
+        assert_eq!(t.loop_plan.iter().map(|x| x.0).collect::<Vec<_>>(), [2, 0]);
+        for stop in [far, 0, 1, far] {
+            steps_until(&mut g, |t| t.stations[1] == stop && t.under_way());
+        }
+        assert!(crate::health::check(&g).is_empty());
+
+        let mut net = Network::default();
+        let at = |k: usize| [k as f32 * 1000.0, 0.0, 0.0];
+        let n: Vec<_> = (0..5).map(|k| net.add_node(at(k), 0.0)).collect();
+        for (a, bow) in [(0, 0.0), (1, 0.0), (2, 0.0), (3, 0.0), (3, 0.3)] {
+            net.add_piece(n[a], n[a + 1], crate::network::Curve::new(at(a), bow, at(a + 1), -bow).unwrap());
+        }
+        net.stations.push(crate::network::Station::new("", 0, Serves::City(0)));
+        net.stations.push(crate::network::Station { extra: vec![4], ..crate::network::Station::new("", 3, Serves::City(0)) });
+        other.route_for_test(vec![(0, true), (1, true), (2, true), (3, true)], &net);
+        other.dist = 500.0 + other.engine.front;
+        for (taken, to) in [(vec![], 3), (vec![3], 4), (vec![3, 4], 3)] {
+            let mut t = other.clone();
+            assert!(t.go_on(&net, |p| !taken.contains(&p)));
+            assert_eq!(t.route(), [0, 1, 2, to].map(|p| (p, true)), "{taken:?} taken");
+        }
+    }
+
+    /// How far past the stop point of station `s`, on its way, train 0 stands.
+    fn past_stop(g: &Game, s: usize) -> f32 {
+        let (t, net) = (&g.trains[0], &g.net);
+        let k = t.route().iter().position(|r| net.station_tracks(s).contains(&r.0)).unwrap();
+        let (p, on) = t.route()[k];
+        let (at, long) = (net.stop_on_way(s, p), net.pieces[p].curve.length);
+        t.dist - t.route()[..k].iter().map(|r| net.pieces[r.0].curve.length).sum::<f32>() - if on { at } else { long - at }
+    }
+
+    /// A long train that the end of the track held back at its stop goes on to its place, before it
+    /// drops another car, once a new route leads on from there.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_at_a_stop_goes_to_its_place_when_the_track_leads_on() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.players[0].cash = 10_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train(0, 1, &[0; 8]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.serving.is_some());
+        let (held, half) = (past_stop(&g, 1), g.trains[0].length() * 0.5);
+        assert!(held < half - 20.0, "{held} of {half}");
+        let far = on_to_a_third(&mut g);
+        assert_eq!(g.set_route(0, &[0, 1, far, 1], &vec![StopPlan::default(); 4]).unwrap(), 0);
+        assert_eq!(past_stop(&g, 1), held);
+        let cars = g.trains[0].cars.len();
+        steps_until(&mut g, |t| t.first_move == 0.0 && t.dist == t.limit);
+        let (now, t) = (past_stop(&g, 1), &g.trains[0]);
+        assert!(now > held + 20.0 && t.cars.len() == cars && t.stations[1] == 1, "{now} {held}, {} cars", t.cars.len());
+        steps_until(&mut g, |t| t.cars.is_empty());
+        assert_eq!(past_stop(&g, 1), now, "it stays there however long it is");
+        for stop in [far, 1, 0, 1, far] {
+            steps_until(&mut g, |t| t.stations[1] == stop && t.under_way());
+        }
+        assert!(crate::health::check(&g).is_empty());
+    }
+
+    /// A train just bought is on the list of no block until it first moves, or until its
+    /// railroad's lists are made anew.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_new_train_takes_no_block_until_it_moves() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.players[0].cash = 10_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        let busy = |g: &Game| g.busy_blocks().contains(&true);
+        g.buy_train(0, 1, &[0]).unwrap();
+        let (at, mut steps) = (g.trains[0].dist, 0);
+        while g.trains[0].dist == at && g.trains[0].cars.is_empty() {
+            assert!(!busy(&g));
+            g.step();
+            steps += 1;
+        }
+        assert!(busy(&g) && steps > 3, "{steps}");
+        g.trains.clear();
+        g.buy_train(0, 1, &[0]).unwrap();
+        assert!(!busy(&g));
+        let p = g.net.stations[1].piece;
+        g.place_signal(p, 300.0).unwrap();
+        assert!(busy(&g));
+    }
+
+    /// Stops added just as a train is let go from the last one it had come before the way back
+    /// to the first: only the next step carries that out.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn new_stops_come_first_as_a_train_leaves_its_last() {
+        let (mut g, far) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.leg == 0 && t.arrivals > 0 && t.serving.is_none());
+        let stood = past_stop(&g, 1);
+        assert_eq!(g.set_route(0, &[0, 1, far, 1], &vec![StopPlan::default(); 4]).unwrap(), 0);
+        let t = &g.trains[0];
+        assert_eq!((t.leg, t.stations, t.waiting.is_none()), (2, [1, far], true));
+        assert!((past_stop(&g, 1) - stood).abs() < 0.1, "{} {stood}", past_stop(&g, 1));
+        for stop in [far, 1, 0, 1, far] {
+            steps_until(&mut g, |t| t.stations[1] == stop && t.under_way());
+        }
+        assert!(crate::health::check(&g).is_empty());
+    }
+
+    /// Stops added while a train is on its way back to its first one wait for the next loop. The player sees
+    /// them at once.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn new_stops_wait_while_a_train_returns_to_its_first() {
+        let (mut g, far) = line_of_three();
+        let plan = |n: usize| vec![StopPlan::default(); n];
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 0 && t.under_way());
+        let way = g.trains[0].route().to_vec();
+        assert_eq!(g.set_route(0, &[0, 1, far], &plan(3)).unwrap(), 0);
+        let t = &g.trains[0];
+        assert_eq!((&t.stops[..], t.ordered().0, t.route()), (&[0, 1][..], &[0, 1, far][..], &way[..]));
+        // given back its old stops nothing waits any more
+        assert_eq!(g.set_route(0, &[0, 1], &plan(2)).unwrap(), 0);
+        assert!(g.trains[0].waiting.is_none());
+        assert_eq!(g.set_route(0, &[0, 1, far], &plan(3)).unwrap(), 0);
+        steps_until(&mut g, |t| t.waiting.is_none());
+        let t = &g.trains[0];
+        assert!(t.stops == [0, 1, far] && t.plan.len() == 3 && t.begun && t.arrivals == 2);
+        for stop in [1, far, 0, 1] {
+            steps_until(&mut g, |t| t.stations[1] == stop && t.under_way());
+        }
+        assert!(crate::health::check(&g).is_empty());
+    }
+
+    /// Sent back to the platform it is just leaving a train runs the way that was laid, and never twice over
+    /// the same piece.
     #[test]
     #[ignore = "needs the original game"]
     fn a_train_on_the_platform_of_its_new_stop_runs_as_it_was_laid() {
@@ -3556,6 +3826,7 @@ pub(crate) mod tests {
         g.buy_train(0, 1, &[]).unwrap();
         let (ahead, other) = (g.trains[0].length() + 240.0, &mut g.trains[1]);
         (other.dist, other.serving, other.state) = (other.dist + ahead, None, TrainState::Stopped(u32::MAX));
+        other.unlisted = false;
         steps_until(&mut g, |t| t.begun && t.state == TrainState::Running);
         let t = &g.trains[0];
         assert!(t.cars.iter().all(|c| c.amount == 0.0) && t.dist >= t.block_limit && !t.under_way(), "unloaded, waits: {t:?}");
@@ -4195,6 +4466,77 @@ pub(crate) mod tests {
         for w in at.windows(2) {
             assert!((w[1] - w[0] - len).abs() < 0.5, "one car length on: {at:?}");
         }
+    }
+
+    /// The stop point of an annex may lie at the very end of its track: a train halts there, not
+    /// short of it, and turns on the spot.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn an_annex_at_the_end_of_its_track_is_reached() {
+        for loads in [false, true] {
+            let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+            let (sa, sb, good) = g.demo_freight(None).unwrap();
+            let piece = g.net.stations[sa].piece;
+            g.net.stations[sa].stands = vec![crate::network::Stand { piece, t: 0.0, at: g.net.pieces[piece].curve.point(0.0) }];
+            g.buy_train(sb, sa, &vec![good; if loads { 2 } else { 0 }]).unwrap();
+            let mut there = 0;
+            while g.trains[0].arrivals < 3 {
+                g.step();
+                let wrong: Vec<_> = crate::health::check(&g).into_iter().map(|p| p.what).collect();
+                assert!(wrong.is_empty(), "{wrong:?}");
+                there += u32::from(g.trains[0].arrivals == 1);
+                assert!(there < 5000);
+            }
+        }
+    }
+
+    /// The place at an annex is asked for again before every car: with the one ahead of the first to
+    /// load dropped, that one has to stand under the loader, so the train goes back.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_at_an_annex_goes_back_for_a_shorter_list() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        let (sa, sb, good) = g.demo_freight(None).unwrap();
+        let mill = g.station_producers(sa)[0];
+        let other = (0..g.world.goods.len()).find(|&x| x != good && !g.producers[mill].accepts(x) && !g.producers[mill].makes(x)).unwrap();
+        g.buy_train(sb, sa, &[other, good]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == sa && t.under_way());
+        g.trains[0].turns = Some(false);
+        g.trains[0].cars[0].amount = 1.0;
+        steps_until(&mut g, |t| t.arrivals == 1);
+        let place = g.trains[0].dist;
+        g.trains[0].plan[1].cars = vec![good];
+        steps_until(&mut g, |t| t.arrivals == 1 && t.cars.len() == 1 && t.dist < place - 20.0);
+    }
+
+    /// Where a train halts at an annex goes by the list of cars as it is in every step,
+    /// not as it was when it set out.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn an_annex_is_reached_by_the_cars_as_they_are_now() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        let (sa, sb, good) = g.demo_freight(None).unwrap();
+        g.buy_train(sb, sa, &[good; 3]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == sa && t.under_way());
+        // (one that turns there halts with its engine at the stop, whatever its cars)
+        g.trains[0].turns = Some(false);
+        steps_until(&mut g, |t| t.limit - t.dist < 1000.0);
+        let with = g.trains[0].limit;
+        // with no cars to load it halts with the engine at the stop
+        let list = std::mem::take(&mut g.trains[0].plan[1].cars);
+        g.step();
+        let without = g.trains[0].limit;
+        assert!(with - without > 40.0, "{with} {without}");
+        g.trains[0].plan[1].cars = list;
+        g.step();
+        assert!((with - g.trains[0].limit).abs() < 0.01);
+        // an arrival counts a step later, at the place asked for then
+        steps_until(&mut g, |t| t.arrivals == 1);
+        g.trains[0].plan[1].cars.clear();
+        g.step();
+        let t = &g.trains[0];
+        assert!(t.arrivals == 1 && (without - t.dist).abs() < 0.01, "{without} {} {}", t.dist, t.arrivals);
+        assert!(crate::health::check(&g).is_empty());
     }
 
     #[test]
@@ -5137,6 +5479,35 @@ pub(crate) mod tests {
         assert!(g.trains[0].clone().try_reroute(&g.net, on, |_| true).is_none());
     }
 
+    /// A new train goes to its place at its first stop only when there is something to take on; at
+    /// the next one it is in its place already.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_new_train_without_cars_takes_them_on_where_it_halts() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train(0, 1, &[]).unwrap();
+        g.trains[0].plan[1].cars = vec![0, 0];
+        steps_until(&mut g, |t| t.arrivals > 0 && t.turned && t.speed == 0.0);
+        let at = g.trains[0].dist;
+        steps_until(&mut g, |t| t.cars.len() == 2);
+        assert_eq!(g.trains[0].dist, at);
+    }
+
+    /// A new engine is put down facing north, and its first step feels the whole turn from there.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_new_train_turns_from_the_north() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train(0, 1, &[0]).unwrap();
+        steps_until(&mut g, |t| t.speed > 0.0);
+        let t = &g.trains[0];
+        let off = (t.heading.unwrap() - std::f32::consts::FRAC_PI_2).rem_euclid(std::f32::consts::TAU);
+        let turn = off.min(std::f32::consts::TAU - off);
+        assert!(turn > 0.1 && (t.turning - turn * 0.008).abs() < 1e-4, "{} after a turn of {turn}", t.turning);
+    }
+
     /// London's river is no place for a depot, not even on a bridge (version 1.1).
     #[test]
     #[ignore = "needs the original game"]
@@ -5728,6 +6099,12 @@ pub(crate) mod tests {
         let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
         g.players[0].cash = 10_000_000;
         g.demo("Wilmington", "Dover").unwrap();
+        let far = on_to_a_third(&mut g);
+        (g, far)
+    }
+
+    /// A third station, on from the end of the track at Dover.
+    fn on_to_a_third(g: &mut Game) -> usize {
         let dover = g.city("Dover").unwrap();
         let mut cities: Vec<(f32, String, [f32; 2])> = g
             .world
@@ -5738,7 +6115,6 @@ pub(crate) mod tests {
             .collect();
         cities.sort_by(|a, b| a.0.total_cmp(&b.0));
         let free = g.net.pieces[g.net.stations[1].piece].b;
-        let mut third = None;
         for (_, name, pos) in cities.iter().take(4) {
             let mut trial = Game { world: g.world.clone(), net: g.net.clone(), trains: Vec::new(), ..Game::new(g.world.clone()) };
             trial.players[0].cash = g.players[0].cash;
@@ -5749,12 +6125,12 @@ pub(crate) mod tests {
             let end = trial.net.pieces[trial.net.stations[s].piece].a;
             if trial.build_track(free, Target::Node(end)).is_ok() {
                 eprintln!("third stop {name}");
-                g = trial;
-                third = Some(s);
-                break;
+                assert_eq!(g.build_station(at, h).unwrap(), s);
+                g.build_track(free, Target::Node(end)).unwrap();
+                return s;
             }
         }
-        (g, third.expect("a third city reachable from Dover"))
+        panic!("no third city reachable from Dover")
     }
 
     #[test]
@@ -6118,6 +6494,25 @@ pub(crate) mod tests {
         assert!(after > to[2] + 5.0, "{after} after {to:?}");
     }
 
+    /// Once a train had nothing more to unload at its stop, it keeps the cars it has there, though
+    /// the stop's list gets shorter.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_that_loads_drops_no_more_cars() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        let pax = g.world.goods.iter().position(|x| x.class == 1).unwrap();
+        g.buy_train(0, 1, &[pax, pax]).unwrap();
+        steps_until(&mut g, |t| t.leg == 1 && t.loading.is_some());
+        g.trains[0].plan[1].cars.clear();
+        steps_until(&mut g, |t| t.leg == 0);
+        assert_eq!(g.trains[0].cars.len(), 2);
+        // at the next stop it drops what that one's list has no place for
+        g.trains[0].plan[0].cars.truncate(1);
+        steps_until(&mut g, |t| t.leg == 1);
+        assert_eq!(g.trains[0].cars.len(), 1);
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn empty_stop_consist_drops_all_cars() {
@@ -6221,6 +6616,28 @@ pub(crate) mod tests {
             t.review_due(16)
         });
         assert_eq!(due, [false, true, true]);
+    }
+
+    /// Trains have their turns railroad by railroad, each by its place on the railroad's list, and of
+    /// two equal ones the first there goes first. A new train takes the first place that is free.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn trains_go_by_railroad_and_place_on_its_list() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        g.players.iter_mut().for_each(|p| p.cash = 10_000_000);
+        g.actor = 1;
+        g.demo("Baltimore", "Washington").unwrap();
+        g.buy_train(0, 1, &[]).unwrap();
+        g.actor = 0;
+        g.demo("Wilmington", "Dover").unwrap();
+        (0..3).for_each(|_| _ = g.buy_train(2, 3, &[]).unwrap());
+        assert_eq!(g.trains_in_order(), [1, 2, 3, 0]);
+        g.sell_train(1).unwrap();
+        let new = g.buy_train(2, 3, &[]).unwrap();
+        assert_eq!((g.trains[new].slot, g.trains_in_order()[0]), (0, new));
+        let old = g.trains_in_order()[1];
+        assert!(old < new && g.before(new, old) && !g.before(old, new));
     }
 
     #[test]

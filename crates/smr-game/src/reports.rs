@@ -545,7 +545,7 @@ impl Reports {
     /// Your trains in the list's order: sorted by a click on its buttons and whenever there are
     /// others, not while their figures change.
     fn sorted(&mut self, game: &Game) -> Vec<usize> {
-        let mut mine: Vec<usize> = (0..game.trains.len()).filter(|&i| game.trains[i].owner == 0).collect();
+        let mut mine: Vec<usize> = game.trains_in_order().into_iter().filter(|&i| game.trains[i].owner == 0).collect();
         let place = |order: &[usize], i: usize| order.iter().position(|&id| id == game.trains[i].id);
         if mine.len() != self.order.len() || mine.iter().any(|&i| place(&self.order, i).is_none()) {
             let (k, up) = self.sort;

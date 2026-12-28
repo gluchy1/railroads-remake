@@ -1837,8 +1837,9 @@ impl Game {
         let ways: Vec<(usize, Way)> = found.legs.iter().map(|l| (l.stop, l.way.iter().map(|w| piece_of(w.0)).collect())).collect();
         t.table.legs = found.legs.into_iter().map(|l| l.way).collect();
         if t.opens(end) {
-            t.loop_plan = ways.into();
+            t.set_plan(&self.net, Some(ways.into()));
             if t.serving.is_none() {
+                t.lengthen(&self.net);
                 t.measure(&self.net);
                 t.limit = t.limit.max(t.dist);
             }

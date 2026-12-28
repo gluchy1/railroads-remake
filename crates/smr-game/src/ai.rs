@@ -1311,7 +1311,7 @@ impl Game {
         }
         let Some(newest) = self.usual_rival_engine(p) else { return };
         let slot = self.calendar.slot();
-        let mine: Vec<usize> = (0..self.trains.len()).filter(|&i| self.trains[i].owner == p).collect();
+        let mine: Vec<usize> = self.trains_in_order().into_iter().filter(|&i| self.trains[i].owner == p).collect();
         if self.difficulty > 2 {
             let name = self.world.engines[newest].name.clone();
             let mut gained = false;
@@ -1595,7 +1595,7 @@ impl Game {
     fn ai_train_for(&self, p: usize, w: &[f32], s: usize) -> Option<usize> {
         let here = self.place_of(s);
         let mut best: Option<(f32, usize)> = None;
-        for i in (0..self.trains.len()).filter(|&i| self.trains[i].owner == p) {
+        for i in self.trains_in_order().into_iter().filter(|&i| self.trains[i].owner == p) {
             let mut stops = self.trains[i].stops.clone();
             stops.sort_unstable();
             stops.dedup();
