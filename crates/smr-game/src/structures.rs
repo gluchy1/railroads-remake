@@ -59,6 +59,12 @@ impl Structures {
         let list = defs[span.ty].list(span.side);
         span.pieces.iter().map(|&k| list[k].len).sum()
     }
+
+    /// From where to where the bridges among `spans` reach, as shares of a track `long`.
+    pub fn bridged(&self, spans: &[Span], long: f32) -> Vec<(f32, f32)> {
+        let bridges = spans.iter().filter(|s| s.kind == Kind::Bridge);
+        bridges.map(|s| (s.start / long, (s.start + self.span_len(s)) / long)).collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
