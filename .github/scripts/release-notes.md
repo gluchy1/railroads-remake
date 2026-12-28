@@ -6,18 +6,17 @@ You need the original game. Please follow the [**installation guide**](@URL@/blo
 
 ### Improvements
 
-- Rival companies pay the right price for track and stations, and build them in better places
-- Trains with added stops go on to the nearest one instead of turning back
-- Trains stop in the right place at stations
+- Rival companies choose their lines and trains more like in the original game
+- Extended: mods that came as an installer, such as SMR Intercontinental, can go into the mods folder as they are. The game reads the installer and never runs it.
 
 ### Bug fixes
 
-- Plain track next to a rival's platform no longer becomes part of its station
-- The logo in the main menu is no longer shown twice with the Mac version of the original game
+- A new train no longer blocks other trains before it starts moving
+- A standing train no longer ends up past the end of the track when it gets a longer engine
+- Extended: rivals now start even when the rules make track very expensive for them
 
 ### Known issues
 
 - Mac version of the original game: no holiday map and no film in the main menu
-- Extended: rivals may build nothing when the rules make track very expensive for them
 
 Source code: [Classic](@URL@/tree/@TAG@). All changes since @LATEST_VERSION@: [Classic](@URL@/compare/@LATEST@...@TAG@)

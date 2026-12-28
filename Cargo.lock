@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "smr-animation"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "serde",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "smr-assets"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "serde",
@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "smr-data"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "roxmltree",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "smr-game"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "macroquad",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "smr-map"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "serde",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "smr-nif"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "roxmltree",
@@ -583,7 +583,7 @@ dependencies = [
 
 [[package]]
 name = "smr-sim"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "serde",
