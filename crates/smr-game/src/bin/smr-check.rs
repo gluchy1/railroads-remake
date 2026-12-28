@@ -209,7 +209,7 @@ fn same_after_load(game: &mut Game, land: World) -> Result<(), String> {
     let mut other = loaded?;
     // a loaded game measures the shore anew, on the ground as it has become
     game.world.shore.clone_from(&other.world.shore);
-    game.restart_auction();
+    game.begin_as_loaded();
     for k in 0..800 {
         let cash = |g: &Game| g.players.iter().map(|p| p.cash).collect::<Vec<_>>();
         let trains = |g: &Game| g.trains.iter().map(|t| (t.dist, t.route().to_vec())).collect::<Vec<_>>();

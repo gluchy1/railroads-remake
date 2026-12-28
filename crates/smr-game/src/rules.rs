@@ -626,7 +626,7 @@ mod tests {
             std::fs::remove_file(&path).ok();
             assert_eq!(h.rules, g.rules);
             g.world.shore.clone_from(&h.world.shore);
-            g.restart_auction();
+            g.begin_as_loaded();
             for k in 0..800 {
                 let at = |g: &Game| {
                     (g.players.iter().map(|p| p.cash).collect::<Vec<_>>(), g.trains.iter().map(|t| t.dist.to_bits()).collect::<Vec<_>>())
