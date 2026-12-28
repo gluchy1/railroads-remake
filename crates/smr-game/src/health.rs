@@ -161,8 +161,8 @@ pub fn check(g: &Game) -> Vec<Problem> {
                 break;
             }
         }
-        // (while its way is taken a train may go round a ring of track once more)
-        let ahead = t.route().get(t.route_index((t.dist - t.engine.front).max(0.0))..=t.way_end(net)).unwrap_or_default();
+        // (while its way is taken a train may go round a ring of track once more, counted from its front)
+        let ahead = t.route().get(t.route_index(t.dist)..=t.way_end(net)).unwrap_or_default();
         if ahead.iter().any(|r| ahead.iter().filter(|q| *q == r).count() > 2) {
             bad(format!("train {i} goes round and round: {}", describe(g, t)), at);
         }
