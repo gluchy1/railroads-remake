@@ -144,7 +144,7 @@ pub fn check(g: &Game) -> Vec<Problem> {
         }
     }
     for (i, t) in g.trains.iter().enumerate() {
-        if t.stops.iter().chain(&t.stations).any(|&s| s >= net.stations.len()) {
+        if t.stops.iter().chain(&t.stations).chain(t.ordered().0).any(|&s| s >= net.stations.len()) {
             bad(format!("train {i} stops at {:?}", t.stops), None);
             continue;
         }
