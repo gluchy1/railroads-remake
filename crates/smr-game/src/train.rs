@@ -145,6 +145,10 @@ pub struct Train {
     /// built meanwhile is used from the next loop on.
     #[serde(default)]
     pub loop_plan: std::collections::VecDeque<(usize, Vec<(PieceId, bool)>)>,
+    /// The rest of its loop was planned anew while it stood at a stop, already turned round to go on. That
+    /// stop is counted twice then, and its plan is one longer.
+    #[serde(default)]
+    pub replanned: bool,
     /// The track each of those ways leads on over past its platform, as it lay when they were
     /// planned.
     #[serde(default)]
@@ -482,6 +486,7 @@ impl Train {
             reviewed: 0,
             review: false,
             full: false,
+            replanned: false,
             loop_plan: legs.into_iter().enumerate().map(|(k, way)| ((k + 1) % stops.len(), way)).collect(),
             loop_past: Default::default(),
             ran: Vec::new(),
@@ -1016,6 +1021,7 @@ impl Train {
             return false;
         };
         self.set_plan(net, Some(plan));
+        self.replanned = false;
         let (next, way) = self.loop_plan[0].clone();
         let way = self.led(net, next, way);
         let turns = way[0].1 != self.route[i].1;
@@ -1549,6 +1555,7 @@ impl Train {
                     plan.push_front((ahead, self.route[self.at_stop(net)..].to_vec()));
                 }
                 self.set_plan(net, Some(plan));
+                self.replanned = self.turned;
                 self.lengthen(net);
                 self.measure(net);
                 self.limit = stands.unwrap_or(self.limit);
@@ -1590,6 +1597,7 @@ impl Train {
         let at = self.at_stop(net);
         let plan = self.plan_loop(net, self.leg, self.route[at].0);
         self.set_plan(net, plan);
+        self.replanned = self.turned;
         if self.turned
             && let Some((next, way)) = self.loop_plan.front().cloned()
             && way[0].1 == self.route[at].1
@@ -1678,6 +1686,13 @@ impl Train {
         self.waiting.as_ref().map_or((&self.stops, &self.plan), |w| (&w.0, &w.1))
     }
 
+    /// The stops its plan goes through: all of them and the first once more, and the second too when it was
+    /// made anew at a stop.
+    pub fn round(&self) -> Vec<usize> {
+        let more = 1 + usize::from(self.replanned);
+        self.stops.iter().cycle().take(self.stops.len() + more).copied().collect()
+    }
+
     /// Stop `leg` can be reached from the piece after the one under its engine, either way, and the
     /// rest of the loop from there.
     pub fn reaches(&self, net: &Network, leg: usize) -> bool {
@@ -1701,7 +1716,7 @@ impl Train {
         self.set_at_first_stop(net);
         (self.cars, (self.heading, self.turning, self.pitch)) = (cars, felt);
         (self.speed, self.new, self.stays, self.long, self.lead) = (0.0, false, false, 0.0, 0.0);
-        (self.begun, self.arrived, self.state) = (true, true, TrainState::Stopped(1));
+        (self.begun, self.arrived, self.state, self.replanned) = (true, true, TrainState::Stopped(1), false);
         self.find_first_move(net);
     }
 
@@ -1787,6 +1802,7 @@ impl Train {
         // (the last leg of the loop has none after it yet)
         let plan = if leg == 0 { None } else { t.plan_loop(net, leg, goal) };
         t.set_plan(net, plan);
+        t.replanned = false;
         t.loading = None;
         t.request = None;
         t.part_loaded.clear();

@@ -3838,6 +3838,29 @@ pub(crate) mod tests {
         assert!(crate::health::check(&g).is_empty());
     }
 
+    /// Stops added while a train stands at a later stop, turned round to go on, make its plan one longer, until
+    /// the next loop. On its way they do not.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_plan_made_at_a_stop_is_one_longer() {
+        let plan = vec![StopPlan::default(); 4];
+        let (mut g, far) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        assert_eq!(g.trains[0].round(), [0, 1, 0]);
+        steps_until(&mut g, |t| t.leg == 1 && t.under_way());
+        g.set_route(0, &[0, 1, far, 1], &plan).unwrap();
+        assert_eq!(g.trains[0].round(), [0, 1, far, 1, 0]);
+        let (mut g, far) = line_of_three();
+        g.buy_train(0, 1, &[0]).unwrap();
+        steps_until(&mut g, |t| t.leg == 1 && t.turned);
+        g.set_route(0, &[0, 1, far, 1], &plan).unwrap();
+        assert_eq!(g.trains[0].round(), [0, 1, far, 1, 0, 1]);
+        steps_until(&mut g, |t| t.leg == 0 && t.under_way());
+        assert_eq!(g.trains[0].round(), [0, 1, far, 1, 0, 1]);
+        steps_until(&mut g, |t| t.begun);
+        assert_eq!(g.trains[0].round(), [0, 1, far, 1, 0]);
+    }
+
     /// Stops added while a train is on its way back to its first one wait for the next loop. The player sees
     /// them at once.
     #[test]

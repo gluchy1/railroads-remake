@@ -1736,7 +1736,7 @@ impl Game {
         let price = self.train_price(&self.world.engines[e]);
         if let Some((i, stops)) = longer {
             // (the running train by its whole round)
-            let old = self.ai_round_worth(&w, &self.trains[i].stops, 0.0);
+            let old = self.ai_round_worth(&w, &self.ai_round(i), 0.0);
             let mut seen = stops.clone();
             seen.push(s);
             seen.sort_unstable();
@@ -1816,7 +1816,20 @@ impl Game {
     /// there again at the end, not the stations' own. So a train of two stops takes in only the
     /// first three stations of its railroad, and then two more for each one it took in.
     fn ai_may_join(&self, i: usize, s: usize) -> bool {
-        self.net.stations[s].slot % 32 <= self.trains[i].stops.len()
+        self.net.stations[s].slot % 32 < self.trains[i].round().len()
+    }
+
+    /// The stops of train `i` as the original's rivals read them: from its plan, not from its orders. A plan
+    /// made anew at a stop has some of them twice (`Train::round`), and a longer route is made from all of it.
+    fn ai_round(&self, i: usize) -> Vec<usize> {
+        if self.ours() {
+            return self.trains[i].stops.clone();
+        }
+        let mut round = self.trains[i].round();
+        if round.first() == round.last() {
+            round.pop();
+        }
+        round
     }
 
     /// Stops of train `i` with a visit to `s` and back put in where it first comes to the partner of
@@ -1826,7 +1839,7 @@ impl Game {
     /// not count, and the next best is not looked for.
     fn ai_detour(&self, p: usize, w: &[f32], i: usize, s: usize) -> Option<Vec<usize>> {
         let mine = self.stations_of(p);
-        let mut stops = self.trains[i].stops.clone();
+        let mut stops = self.ai_round(i);
         let mut near = stops.clone();
         near.sort_by_key(|&x| self.net.stations[x].slot);
         near.dedup();
@@ -2656,6 +2669,10 @@ mod tests {
         g.producers[rural[2]].recipes.clear();
         g.ai_known(&[], true);
         assert_eq!(g.ai_detour(1, &w, 0, 1), Some(vec![0, 4]));
+        // planned anew as it stood at the second stop, its plan goes there twice: more stations count as its own
+        g.trains[0].replanned = true;
+        assert!(g.ai_may_join(0, 3) && !g.ai_may_join(0, 4));
+        assert_eq!(g.ai_detour(1, &w, 0, 1), Some(vec![0, 4, 0, 4]));
     }
 
     /// The best run to a new station is one for a mission, from a station the train does not visit:
