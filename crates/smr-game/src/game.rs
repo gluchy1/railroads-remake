@@ -4841,7 +4841,8 @@ pub(crate) mod tests {
         let ground = |g: &Game, p: [f32; 2]| [p[0], p[1], crate::structures::surface(&g.world, p).0];
         let refused = |g: &Game, q: Result<Quote>| {
             let e = q.err().expect("no end to it");
-            assert_eq!(e.to_string(), "Turn too sharp");
+            // which of the two comes first is up to the last digits, which differ between machines
+            assert!(["Turn too sharp", "Overlaps Bridge"].contains(&e.to_string().as_str()), "{e}");
             assert!(!g.refused_plan(&e).is_empty());
         };
         for (start, h, end) in
