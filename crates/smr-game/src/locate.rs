@@ -78,6 +78,24 @@ const NEEDED: [(&str, bool); 9] = [
     ("Resource/Themes", true),
 ];
 
+/// The same for the Mac version, which has folders instead of the archives.
+const NEEDED_MAC: [(&str, bool); 9] = [
+    ("Assets/XML/RRT_Goods.xml", false),
+    ("Assets/XML/RRT_Trains.xml", false),
+    ("Assets/XML/RRT_Industries.xml", false),
+    ("Assets/XML/_SCENARIOS_", true),
+    ("Assets/Localization", true),
+    ("Assets/Interface", true),
+    ("Assets/Trains", true),
+    ("Assets/Industries", true),
+    ("Resource/Themes", true),
+];
+
+/// Only the Mac version has its last update as a folder.
+const MAC_UPDATE: &str = "Assets/Update_1_1_0_0";
+/// Its files are here, beside the program.
+const MAC_DATA: &str = "SMRailroadsData";
+
 /// How every archive of the game starts.
 const ARCHIVE: &[u8; 9] = b"\x04\0\0\0FPK_\0";
 
@@ -116,10 +134,15 @@ pub fn choose(picked: &Path) -> Result<PathBuf, Fault> {
     Ok(dir)
 }
 
+/// The files of the Mac version. (Its small letters are found only where the disk ignores the case.)
+pub fn mac_version(dir: &Path) -> bool {
+    dir.join(MAC_UPDATE).is_dir()
+}
+
 /// Version of the original's files: the patches add archives.
 pub fn version(dir: &Path) -> &'static str {
     let has = |name: &str| below(dir, name).is_some();
-    if has("Assets/Update_1_1_0_00.FPK") {
+    if has("Assets/Update_1_1_0_00.FPK") || mac_version(dir) {
         "1.1"
     } else if has("Assets/Update_1_0_1_00.FPK") {
         "1.01"
@@ -219,11 +242,12 @@ fn check(dir: &Path) -> Result<(), Fault> {
     if !gone.is_empty() {
         return Err(Fault::Other(gone));
     }
-    let gone = missing(dir, &NEEDED);
+    let needed = if mac_version(dir) { NEEDED_MAC } else { NEEDED };
+    let gone = missing(dir, &needed);
     if !gone.is_empty() {
         return Err(Fault::Incomplete(gone));
     }
-    let odd: Vec<_> = NEEDED.iter().filter(|n| !n.1 && !as_expected(dir, n.0)).map(|n| n.0).collect();
+    let odd: Vec<_> = needed.iter().filter(|n| !n.1 && !as_expected(dir, n.0)).map(|n| n.0).collect();
     if odd.is_empty() { Ok(()) } else { Err(Fault::Damaged(odd)) }
 }
 
@@ -253,9 +277,9 @@ fn game_in(picked: &Path) -> Result<PathBuf, Fault> {
         return Err(Fault::Closed);
     }
     let mut fault = None;
-    for dir in top.ancestors().take(4) {
-        match check(dir) {
-            Ok(()) => return Ok(dir.to_path_buf()),
+    for dir in top.ancestors().take(4).flat_map(|d| [d.to_path_buf(), d.join(MAC_DATA)]) {
+        match check(&dir) {
+            Ok(()) => return Ok(dir),
             Err(found @ (Fault::Incomplete(_) | Fault::Damaged(_))) => fault = fault.or(Some(found)),
             Err(_) => {}
         }
@@ -324,7 +348,8 @@ fn steam(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for apps in libraries.iter().filter_map(|l| below(l, "steamapps")) {
         let named = vdf(&text(apps.join(format!("appmanifest_{STEAM_APP}.acf"))), |k| k == "installdir");
-        out.extend(named.iter().map(String::as_str).chain(NAMES).map(|name| apps.join("common").join(name)));
+        let folders = named.iter().map(String::as_str).chain(NAMES).map(|name| apps.join("common").join(name));
+        out.extend(folders.flat_map(|dir| [dir.clone(), dir.join(MAC_DATA)]));
     }
     let fetched = ["steamapps/content", "ubuntu12_32/steamapps/content", "Steam.AppBundle/Steam/Contents/MacOS/steamapps/content"];
     out.extend(fetched.iter().map(|at| root.join(at).join(STEAM_DEPOT)));
@@ -475,6 +500,33 @@ mod tests {
         ] {
             assert_eq!(game_in(&picked), Ok(game.clone()), "{picked:?}");
         }
+    }
+
+    /// The Mac version: unpacked, and beside its program.
+    #[test]
+    fn the_mac_version_is_found() {
+        let disk = Disk::new("mac");
+        let at = "Steam/steamapps/common/Sid Meier's Railroads";
+        for (rel, folder) in IDENTITY.iter().chain(&NEEDED_MAC) {
+            let rel = format!("{at}/{MAC_DATA}/{}", rel.to_lowercase());
+            if *folder {
+                std::fs::create_dir_all(disk.0.join(rel)).unwrap();
+            } else {
+                disk.file(&rel, "<x/>");
+            }
+        }
+        let (top, game) = (disk.0.join(at), disk.0.join(at).join(MAC_DATA));
+        if !game.join("Assets").exists() {
+            return; // this disk tells the letter case apart
+        }
+        assert_eq!(game_in(&game), Err(Fault::Incomplete(NEEDED[5..8].iter().map(|n| n.0).collect())));
+        std::fs::create_dir_all(game.join("assets/update_1_1_0_0")).unwrap();
+        std::fs::create_dir_all(top.join("Sid Meiers Railroads.app/Contents/MacOS")).unwrap();
+        for picked in [&game, &top, &top.join("Sid Meiers Railroads.app"), &top.join("Sid Meiers Railroads.app/Contents/MacOS")] {
+            assert_eq!(game_in(picked), Ok(game.clone()), "{picked:?}");
+        }
+        assert_eq!(version(&game), "1.1");
+        assert_eq!(steam(&disk.0.join("Steam")).into_iter().find(|p| check(p).is_ok()), Some(game));
     }
 
     #[test]

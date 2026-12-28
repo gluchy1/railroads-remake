@@ -392,7 +392,11 @@ fn stored() -> Bindings {
 }
 
 /// The keys the original begins with in the player's language; [`COMMANDS`] has the English ones.
+/// Those of the Mac version move F9, F12 and Delete to where ours are not.
 fn first() -> Bindings {
+    if crate::locate::mac_version(&crate::world::install_dir()) {
+        return Bindings::default();
+    }
     let name = format!("Assets/Localization/KeyMap_{}.xml", crate::lang::code());
     let theirs = std::fs::read(crate::files::file(&crate::world::install_dir(), &name));
     theirs.map(|x| read(&String::from_utf8_lossy(&x))).unwrap_or_default()
@@ -485,8 +489,9 @@ mod tests {
         for (command, _, id, ctrl, _) in COMMANDS {
             assert!(name(start(id, ctrl).key).is_some(), "{command}");
         }
-        let theirs = crate::world::install_dir().join("Assets/Localization/KeyMap_ENU.xml");
-        if let Ok(xml) = std::fs::read_to_string(theirs) {
+        let install = crate::world::install_dir();
+        let theirs = std::fs::read_to_string(install.join("Assets/Localization/KeyMap_ENU.xml"));
+        if let Some(xml) = theirs.ok().filter(|_| !crate::locate::mac_version(&install)) {
             assert!(read(&xml).is_empty(), "the original's own map is our default: {:?}", read(&xml));
         }
     }
