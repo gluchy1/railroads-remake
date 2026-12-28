@@ -3192,9 +3192,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         // the ground is cut and filled for the planned track as the cursor moves; a few times a second is enough to follow it
         let plan_key = plan_key(&plan);
         if plan_key != plan_ground.0 && (plan.is_empty() || get_time() - plan_ground.2 > 0.1 || shot.is_some()) {
-            let curves: Vec<_> = plan.iter().map(|p| p.0.clone()).collect();
             let before = plan_ground.1;
-            plan_ground = game.with_plan_ground(&curves, |world, now| {
+            plan_ground = game.with_plan_ground(&plan, |world, now| {
                 if let Some(r) = smr_game::earthworks::union(before, now)
                     && let Err(e) = terrain.refresh(world, r)
                 {

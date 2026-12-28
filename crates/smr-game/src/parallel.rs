@@ -347,6 +347,17 @@ mod tests {
             assert!(new.iter().zip(&plain).all(|(a, b)| (s.span_len(a) - s.span_len(b)).abs() < 200.0));
             assert_eq!(price, new.iter().map(|s| s.cost).sum::<i64>());
         }
+        // a saved game keeps them as they were built, also where the ground would not give them now;
+        // only one begun before 2026-12-25 has them found anew
+        let path = std::env::temp_dir().join(format!("smr-tunnels-{}.json", std::process::id()));
+        g.net.pieces[0].spans[0].cost += 1;
+        for apart in [true, false] {
+            g.world.layout.apart = apart;
+            g.save_game(&path).unwrap();
+            let h = Game::load_game(g.world.clone(), &path).unwrap();
+            assert_eq!(h.net.pieces[0].spans[0].cost == g.net.pieces[0].spans[0].cost, apart);
+        }
+        std::fs::remove_file(&path).ok();
         let model = |side: usize| g.world.structures.tunnels[plain[0].ty].list(side)[0].model.to_lowercase();
         assert_eq!(
             [0, 1, 2, 3].map(model),

@@ -9,8 +9,12 @@ use crate::world::{GRID, VERTICAL_SCALE, World};
 const R1: f32 = 120.0;
 const R2: f32 = 180.0;
 const DROP: f32 = 10.0;
-/// Half the width of the rail model, which the piece's box is made of (turned track a little less).
-const RAILS: f32 = 45.0;
+/// Copies of the rail model lie end to end, so long each.
+const COPY: f32 = 90.0979;
+/// How far the corners of a copy reach to either side, by how far along it they lie: on its bed of
+/// gravel, and without one.
+const BED: [(f32, f32); 2] = [(0.03, 45.017), (90.07, 45.017)];
+const BARE: [(f32, f32); 6] = [(0.0, 26.2), (9.19, 34.08), (20.89, 34.08), (70.15, 34.08), (81.85, 34.08), (90.1, 26.2)];
 const WINDOW: i32 = 8;
 const CELL: f32 = 64.0;
 /// Grid origin: column 0 / row 0 in world units.
@@ -42,8 +46,26 @@ pub fn union(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
     }
 }
 
-/// Conform the terrain to one track piece. Returns the rectangle written, if any.
-pub fn conform(world: &mut World, curve: &Curve, samples: &[Sample], mode: Mode) -> Option<Rect> {
+/// How far the rails of a piece reach to +x and to −y: a copy
+/// that starts on one of the `bridges` (from and to, shares of the way) has no gravel, and what hangs
+/// over the end of the track is pressed onto it.
+fn rails_reach(curve: &Curve, bridges: &[(f32, f32)]) -> (f32, f32) {
+    let (mut max_x, mut min_y) = (f32::MIN, f32::MAX);
+    for k in 0..=(curve.length / COPY) as usize {
+        let from = k as f32 * COPY;
+        let bare = bridges.iter().any(|b| (b.0..=b.1).contains(&(from / curve.length)));
+        for &(along, half) in if bare { &BARE[..] } else { &BED } {
+            let t = ((from + along) / curve.length).min(1.0);
+            let (p, h) = (curve.point(t), curve.heading(t));
+            (max_x, min_y) = (max_x.max(p[0] + half * h.sin().abs()), min_y.min(p[1] - half * h.cos().abs()));
+        }
+    }
+    (max_x, min_y)
+}
+
+/// Conform the terrain to one track piece, `bridges` as for [`rails_reach`]. Returns the rectangle
+/// written, if any.
+pub fn conform(world: &mut World, curve: &Curve, bridges: &[(f32, f32)], samples: &[Sample], mode: Mode) -> Option<Rect> {
     if world.track_core.len() != GRID * GRID {
         world.track_core = vec![false; GRID * GRID];
     }
@@ -59,9 +81,7 @@ pub fn conform(world: &mut World, curve: &Curve, samples: &[Sample], mode: Mode)
         return None;
     }
     // limits from the piece's box: only the +x and −y sides are clipped (exclusive)
-    let n = curve.polyline(32);
-    let max_x = n.iter().map(|p| p[0]).fold(f32::MIN, f32::max) + RAILS;
-    let min_y = n.iter().map(|p| p[1]).fold(f32::MAX, f32::min) - RAILS;
+    let (max_x, min_y) = rails_reach(curve, bridges);
     let mut col_max = ((max_x + R1 - OX) / CELL) as i32;
     if col_max < GRID as i32 - 1 {
         col_max += 1;
@@ -261,6 +281,26 @@ mod tests {
     use super::*;
     use crate::game::Game;
     use crate::world::{World, install_dir, world_to_grid};
+
+    /// Boxes of rails read in the running original.
+    #[test]
+    fn the_rails_of_a_piece_reach_as_far_as_in_the_original() {
+        let reach = |a, h0, b, h1, bridges: &[(f32, f32)]| rails_reach(&Curve::new(a, h0, b, h1).unwrap(), bridges);
+        let near = |got: (f32, f32), want: (f32, f32)| {
+            assert!((got.0 - want.0).abs() < 0.05 && (got.1 - want.1).abs() < 0.05, "{got:?}, not {want:?}");
+        };
+        // a platform that runs north: wide to the side, not past its end
+        near(reach([4896.2236, 845.6964, 869.27655], 1.5882596, [4870.0303, 2345.4678, 915.06683], 1.5882596, &[]), (4941.233, 844.93445));
+        // one that starts on a bridge
+        let bridges = [(-0.21828309, 0.45161638), (-0.15519941, 0.9218662)];
+        near(
+            reach([1174.4982, -1459.7322, 742.8395], 1.0663615, [1657.8108, -584.28436, 742.8395], 1.0663615, &bridges),
+            (1697.2207, -1472.3988),
+        );
+        // the first half of a line, with the bridge at the end of the whole of it
+        let (a, b) = ([1657.8108, -584.28436, 742.8395], [2019.9014, 175.13869, 775.7657]);
+        near(reach(a, 1.0663615, b, 1.1368604, &[(0.7123981, 1.0148746)]), (2050.8203, -606.01935));
+    }
 
     #[test]
     #[ignore = "needs the original game"]

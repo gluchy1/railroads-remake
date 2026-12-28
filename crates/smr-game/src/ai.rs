@@ -335,10 +335,11 @@ impl Game {
             let from = self.net.add_free_start(&q);
             self.net.build(from, to, q);
             for p in first..self.net.pieces.len() {
-                self.conform_piece(p, crate::earthworks::Mode::Build);
+                self.conform_piece(p);
             }
             // the building on the side of the city
             let s = self.net.add_station(&self.world, first, Serves::City(city), true);
+            self.net.settle(s);
             // the biggest kind, counted at its full price
             if let Some(d) = self.world.depots.called("Terminal") {
                 self.net.stations[s].become_kind(d.clone());
@@ -1676,7 +1677,7 @@ impl Game {
         // ...which then takes the shape of a new platform at the start, the line and the one at its
         // end, in this order
         held.sort_by_key(|&q| if q == end.1 { 2 } else { (q >= line) as usize });
-        held.into_iter().for_each(|q| self.conform_piece(q, crate::earthworks::Mode::Build));
+        held.into_iter().for_each(|q| self.conform_piece(q));
         let long = self.net.pieces[line..].iter().map(|p| p.curve.length).sum();
         self.ai_join(s, start.0, start.1, long);
         self.ai_join(new, end.0, end.1, long);
@@ -1716,9 +1717,11 @@ impl Game {
         } else {
             *ends = None;
             let own = self.ai_ends(s);
+            // (the height decides where both ends lie as far away)
             let far = |e: &End| {
                 let q = self.net.nodes[e.node].pos;
-                (q[0] - aim[0]).hypot(q[1] - aim[1])
+                let [x, y, z] = std::array::from_fn(|k| aim[k] - q[k]);
+                x * x + y * y + z * z
             };
             let near = (far(&own[1]) < far(&own[0])) as usize;
             let (track, o) = match there {

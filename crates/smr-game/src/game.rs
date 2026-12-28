@@ -661,13 +661,15 @@ impl Game {
             Some(cells) => g.terrain_dirty = crate::earthworks::import(&mut g.world, cells),
             None => {
                 for p in 0..g.net.pieces.len() {
-                    g.conform_piece(p, crate::earthworks::Mode::Build);
+                    g.conform_piece(p);
                 }
             }
         }
-        // older saves: some track went through hills without its tunnels, and those side by
-        // side were as any other
-        for p in 0..g.net.pieces.len() {
+        // older saves: some track went through hills without its tunnels, and those side by side were
+        // as any other. In all others they stay as they were built: a rival's are those of its plan,
+        // which the ground would not give now.
+        let old = !g.world.layout.apart;
+        for p in (0..g.net.pieces.len()).filter(|_| old) {
             use crate::structures::Kind::Tunnel;
             let piece = &g.net.pieces[p];
             let s = &g.world.structures;
@@ -936,7 +938,8 @@ impl Game {
             if car.source == Some(at) {
                 continue;
             }
-            let Some((from, from_city)) = car.origin.or_else(|| car.source.map(|s| (self.station_xyz(s), self.station_city(s)))) else {
+            // (from where its station stands now, though it has moved since)
+            let Some((from, from_city)) = car.source.map(|s| (self.station_xyz(s), self.station_city(s))).or(car.origin) else {
                 continue;
             };
             let takers: Vec<usize> = local.iter().copied().filter(|&p| self.producers[p].accepts(car.good)).collect();
@@ -1248,7 +1251,7 @@ impl Game {
         }
         self.spend(format!("Station {name}"), cost)?;
         self.raise(self.actor, paid(cost), self.station_xyz(s), false);
-        self.conform_piece(self.net.stations[s].piece, crate::earthworks::Mode::Build);
+        self.conform_piece(self.net.stations[s].piece);
         self.net.attach_new_station(s);
         self.station_added(s);
         Ok(s)
@@ -1460,7 +1463,7 @@ impl Game {
                 net.lead_with(s, next);
                 let (at, c) = (net.station_centre(s), &net.pieces[next].curve);
                 let to = c.point(crate::network::nearest_point(c, [at[0], at[1]]).0);
-                net.stations[s].moved = Some(to);
+                net.stations[s].moved = Some([to[0], to[1], self.world.surface_at([to[0], to[1]]).0]);
             }
         }
         let moved = net.remove_piece(p);
@@ -1748,15 +1751,29 @@ impl Game {
     /// Split a track piece at arc length `s` for a junction (free); trains on it keep going.
     pub fn split_track(&mut self, piece: usize, s: f32) -> Result<NodeId> {
         ensure!(self.net.pieces[piece].owner == self.actor, "That is not your track");
-        let (node, new) = self.net.split(&self.world, piece, s, self.calendar.year)?;
-        self.conform_piece(piece, crate::earthworks::Mode::Split);
-        self.conform_piece(new, crate::earthworks::Mode::Split);
-        for t in &mut self.trains {
-            t.on_split(&self.net, piece, s, new);
-        }
-        self.moved_last(piece, new);
+        let (node, _) = self.cut_piece(piece, s)?;
         self.auto_signals();
         Ok(node)
+    }
+
+    /// Split piece `p` at arc length `s`, with the ground under both halves and the trains on it. The
+    /// ground changes as far as the rails reach, made before the bridges are found anew: the first
+    /// half has those of the whole piece then, the second none.
+    fn cut_piece(&mut self, p: usize, s: f32) -> Result<(NodeId, usize)> {
+        let k = &self.net.pieces[p];
+        let bridges = self.world.structures.bridged(&k.spans, k.curve.length);
+        let (node, new) = self.net.split(&self.world, p, s, self.calendar.year)?;
+        for (q, bridges) in [(p, &bridges[..]), (new, &[])] {
+            let curve = &self.net.pieces[q].curve;
+            let samples = crate::structures::sample(&self.world, &self.world.structures, curve);
+            let r = crate::earthworks::conform(&mut self.world, curve, bridges, &samples, crate::earthworks::Mode::Split);
+            self.terrain_dirty = crate::earthworks::union(self.terrain_dirty, r);
+        }
+        for t in &mut self.trains {
+            t.on_split(&self.net, p, s, new);
+        }
+        self.moved_last(p, new);
+        Ok((node, new))
     }
 
     /// Anybody may lay track through a building, as in the original; with F10 rivals go
@@ -1772,8 +1789,8 @@ impl Game {
         Ok(n)
     }
 
-    /// The same as part of a longer plan (double track), whose every piece costs one `share`, and
-    /// after which the signals of stations are still to come.
+    /// The same as part of a longer plan (double track), whose every piece costs one `share`, joins
+    /// the stations it passes, and after which the signals of stations are still to come.
     pub(crate) fn lay_track(&mut self, from: NodeId, to: Target, share: Option<(i64, i64)>) -> Result<NodeId> {
         self.check_node_owner(from)?;
         if let Target::Piece(..) = to {
@@ -1785,32 +1802,37 @@ impl Game {
         self.net.builder = self.actor;
         let q = self.quote(from, to)?;
         self.check_through(&q)?;
+        let double = share.is_some();
         let share = share.unwrap_or_else(|| Quote::shares(std::slice::from_ref(&q), self.actor != 0));
         self.spend("Track".into(), share.0 * q.plan.len() as i64)?;
         let first = self.net.pieces.len();
         let n = self.net.build(from, to, q);
         self.built(first, share);
-        for p in first..self.net.pieces.len() {
-            self.conform_piece(p, crate::earthworks::Mode::Build);
-        }
-        self.signals_after_building(first);
+        self.signals_after_building(first, double);
         Ok(n)
     }
 
     /// Track from a free point not attached to any track (start segment −1).
     /// Returns the far node.
     pub fn build_track_free(&mut self, start: [f32; 2], to: Target) -> Result<NodeId> {
-        let n = self.build_free(to, None, |g, to| g.quote_free(start, to))?;
+        let n = self.build_free(to, None, false, |g, to| g.quote_free(start, to))?;
         self.drop_station_signals();
         Ok(n)
     }
 
-    /// The same at a given height and in a given direction, for a `share` as in `lay_track`.
+    /// The same at a given height and in a given direction, for double track (at a `share` as in
+    /// `lay_track`) or a rival's platform: it joins the stations it passes.
     pub(crate) fn lay_track_headed(&mut self, start: [f32; 3], h0: f32, to: Target, share: Option<(i64, i64)>) -> Result<NodeId> {
-        self.build_free(to, share, |g, to| g.quote_headed(start, h0, to))
+        self.build_free(to, share, true, |g, to| g.quote_headed(start, h0, to))
     }
 
-    fn build_free(&mut self, to: Target, share: Option<(i64, i64)>, quote: impl Fn(&Game, Target) -> Result<Quote>) -> Result<NodeId> {
+    fn build_free(
+        &mut self,
+        to: Target,
+        share: Option<(i64, i64)>,
+        joins: bool,
+        quote: impl Fn(&Game, Target) -> Result<Quote>,
+    ) -> Result<NodeId> {
         if let Target::Piece(p, _) = to {
             ensure!(self.net.pieces[p].owner == self.actor, "That track belongs to another railroad");
         }
@@ -1826,10 +1848,7 @@ impl Game {
         let from = self.net.add_free_start(&q);
         let n = self.net.build(from, to, q);
         self.built(first, share);
-        for p in first..self.net.pieces.len() {
-            self.conform_piece(p, crate::earthworks::Mode::Build);
-        }
-        self.signals_after_building(first);
+        self.signals_after_building(first, joins);
         Ok(n)
     }
 
@@ -2248,13 +2267,18 @@ impl Game {
     }
 
     /// After new track from piece `first` on, each piece in turn as the original carries out its
-    /// orders for them: the signal of a junction it makes, or if it makes none the
-    /// places for those of all the player's stations. These wait for the last piece of the plan
-    /// ([`Self::drop_station_signals`]).
-    fn signals_after_building(&mut self, first: usize) {
+    /// orders for them: it `joins` the stations it passes if it is double track or a rival's platform
+    /// (with F10 all track does) and shapes the ground, whose heights change only with the next frame
+    /// there, so a station that moves to it stands on the ground of before. Then the signal of a
+    /// junction it makes, or if it makes none the places for those of all the player's stations. These
+    /// wait for the last piece of the plan ([`Self::drop_station_signals`]).
+    fn signals_after_building(&mut self, first: usize, joins: bool) {
         let own: Vec<usize> = (0..self.net.stations.len()).filter(|&s| self.net.stations[s].owner == self.actor).collect();
         for p in first..self.net.pieces.len() {
-            self.net.attach_station_tracks(&[p]);
+            if joins || crate::network::shaping() {
+                self.net.attach_station_tracks(&[p], |q| self.world.surface_at(q).0);
+            }
+            self.conform_piece(p);
             let ends = [self.net.pieces[p].a, self.net.pieces[p].b];
             let forks: Vec<usize> =
                 ends.into_iter().filter(|&n| self.net.nodes[n].pieces.iter().filter(|&&q| q <= p).count() >= 3).collect();
@@ -2362,13 +2386,7 @@ impl Game {
             if self.net.nodes[b].pieces.len() >= 2 {
                 self.net.nodes[b].signal = true;
             }
-        } else if let Ok((m, new)) = self.net.split(&self.world, p, cut, self.calendar.year) {
-            self.conform_piece(p, crate::earthworks::Mode::Split);
-            self.conform_piece(new, crate::earthworks::Mode::Split);
-            for t in &mut self.trains {
-                t.on_split(&self.net, p, cut, new);
-            }
-            self.moved_last(p, new);
+        } else if let Ok((m, _)) = self.cut_piece(p, cut) {
             self.net.nodes[m].signal = true;
         }
     }
@@ -2568,14 +2586,7 @@ impl Game {
         } else if s >= len {
             b
         } else {
-            let (m, new) = self.net.split(&self.world, p, s, self.calendar.year)?;
-            self.conform_piece(p, crate::earthworks::Mode::Split);
-            self.conform_piece(new, crate::earthworks::Mode::Split);
-            for t in &mut self.trains {
-                t.on_split(&self.net, p, s, new);
-            }
-            self.moved_last(p, new);
-            m
+            self.cut_piece(p, s)?.0
         };
         self.net.nodes[node].signal = true;
         self.blocks = self.net.blocks();
@@ -2583,28 +2594,25 @@ impl Game {
     }
 
     /// Reshape the terrain under piece `p`.
-    pub fn conform_piece(&mut self, p: usize, mode: crate::earthworks::Mode) {
-        if mode == crate::earthworks::Mode::Build
-            && let Some(held) = &mut self.held
-        {
+    pub fn conform_piece(&mut self, p: usize) {
+        if let Some(held) = &mut self.held {
             return held.push(p);
         }
         let curve = self.net.pieces[p].curve.clone();
         let samples = crate::structures::sample(&self.world, &self.world.structures, &curve);
         // the player's bridges and tunnels are found anew on the ground as the piece before left
         // it; a rival keeps those of its plan, and the price is the plan's
-        if mode == crate::earthworks::Mode::Build && self.actor == 0 {
+        if self.actor == 0 {
             self.net.fit_spans(&self.world, p, self.calendar.year, None);
         }
-        let r = crate::earthworks::conform(&mut self.world, &curve, &samples, mode);
+        let bridges = self.world.structures.bridged(&self.net.pieces[p].spans, curve.length);
+        let r = crate::earthworks::conform(&mut self.world, &curve, &bridges, &samples, crate::earthworks::Mode::Build);
         self.terrain_dirty = crate::earthworks::union(self.terrain_dirty, r);
-        if mode == crate::earthworks::Mode::Build {
-            // track there before gets the tunnels for one more beside it (1.1's)
-            for q in self.net.beside_tunnel(&curve, &samples, self.net.pieces[p].owner, Some(p)).concat() {
-                self.net.fit_spans(&self.world, q, self.calendar.year, None);
-            }
+        // track there before gets the tunnels for one more beside it (1.1's)
+        for q in self.net.beside_tunnel(&curve, &samples, self.net.pieces[p].owner, Some(p)).concat() {
+            self.net.fit_spans(&self.world, q, self.calendar.year, None);
         }
-        if let Some(t) = self.towns.as_mut().filter(|_| mode == crate::earthworks::Mode::Build) {
+        if let Some(t) = &mut self.towns {
             t.laid(&curve, &self.net.pieces[p].spans, self.actor == 0);
         }
     }
@@ -2612,16 +2620,17 @@ impl Game {
     /// The ground as it would be with the pieces `plan` laid, shown to `look` with the rectangle changed, and put back at once.
     pub fn with_plan_ground<T>(
         &mut self,
-        plan: &[crate::network::Curve],
+        plan: &[(crate::network::Curve, Vec<crate::structures::Span>)],
         look: impl FnOnce(&World, Option<crate::earthworks::Rect>) -> T,
     ) -> T {
         crate::earthworks::begin(&mut self.world);
         let mut rect = None;
-        for curve in plan {
+        for (curve, spans) in plan {
             let samples = crate::structures::sample(&self.world, &self.world.structures, curve);
+            let bridges = self.world.structures.bridged(spans, curve.length);
             rect = crate::earthworks::union(
                 rect,
-                crate::earthworks::conform(&mut self.world, curve, &samples, crate::earthworks::Mode::Build),
+                crate::earthworks::conform(&mut self.world, curve, &bridges, &samples, crate::earthworks::Mode::Build),
             );
         }
         let r = look(&self.world, rect);
@@ -3660,6 +3669,11 @@ mod tests {
     /// A second platform beside a terminus: a dead-end track 150 to the side from past the
     /// station's open end, joining the line 450 out on the other side.
     fn add_siding(g: &mut Game, s: usize) -> Result<()> {
+        siding(g, s, true)
+    }
+
+    /// The same laid as double track, which joins the station, or as ordinary track.
+    fn siding(g: &mut Game, s: usize, double: bool) -> Result<()> {
         let sp = g.net.stations[s].piece;
         let c = g.net.pieces[sp].curve.clone();
         let (m, h) = (c.point(0.5), c.heading(0.5));
@@ -3669,8 +3683,30 @@ mod tests {
         let q = *g.net.nodes[line].pieces.iter().find(|&&q| q != sp).ok_or_else(|| anyhow::anyhow!("terminus has no line"))?;
         let len = g.net.pieces[q].curve.length;
         let at = 450f32.min(len - 70.0);
-        g.build_track_free(beside, Target::Piece(q, if g.net.pieces[q].a == line { at } else { len - at }))?;
+        let to = Target::Piece(q, if g.net.pieces[q].a == line { at } else { len - at });
+        if double {
+            g.build_free(to, None, true, |g, to| g.quote_free(beside, to))?;
+            g.drop_station_signals();
+        } else {
+            g.build_track_free(beside, to)?;
+        }
         Ok(())
+    }
+
+    /// Ordinary track beside a station is no platform of it, double track is; with F10 both are.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn only_double_track_joins_a_station_it_passes() {
+        let world = World::load_us_east(&install_dir()).unwrap();
+        for (double, ours) in [(false, false), (true, false), (false, true)] {
+            crate::network::set_shaping(ours);
+            let mut g = Game::new(world.clone());
+            g.players[0].cash = 10_000_000;
+            g.demo("Wilmington", "Dover").unwrap();
+            siding(&mut g, 1, double).unwrap();
+            assert_eq!(g.net.stations[1].extra.len(), (double || ours) as usize, "double {double}, F10 {ours}");
+        }
+        crate::network::set_shaping(false);
     }
 
     #[test]
@@ -4136,7 +4172,7 @@ mod tests {
             let at = |k: f32| [m[0] - h.sin() * aside + h.cos() * k, m[1] + h.cos() * aside + h.sin() * k, m[2]];
             let (a, b) = (net.add_node(at(-400.0), h + std::f32::consts::PI), net.add_node(at(400.0), h));
             let p = net.add_piece(a, b, crate::network::Curve::new(at(-400.0), h, at(400.0), h).unwrap());
-            net.attach_station_tracks(&[p]);
+            net.attach_station_tracks(&[p], |_| 0.0);
             assert_eq!(net.stations[0].extra.contains(&p), joins, "{aside}");
             // on the building's side the station goes over to the new track
             assert_eq!(net.stations[0].moved.is_some(), joins && net.stations[0].flip, "{aside}");
@@ -4225,7 +4261,7 @@ mod tests {
             net.stations[0].become_kind(kind);
             for (k, y) in [97.5, -97.5, 195.0, -195.0].into_iter().enumerate() {
                 let p = lay(&mut net, y);
-                net.attach_station_tracks(&[p]);
+                net.attach_station_tracks(&[p], |_| 0.0);
                 assert_eq!(net.station_tracks(0).len(), (k + 2).min(room), "{serves:?}");
             }
         }
@@ -5817,6 +5853,9 @@ mod tests {
         let mut h = Game::load_game(world, &path).unwrap();
         std::fs::remove_file(&path).ok();
         assert_eq!(h.ai_prices, g.ai_prices);
+        // a station has noted where it stands on its track since it was founded
+        let stands = |g: &Game| g.net.stations.iter().map(|s| s.stands.iter().map(|x| (x.piece, x.t)).collect()).collect::<Vec<Vec<_>>>();
+        assert!(stands(&g).iter().all(|s| s.len() == 1) && stands(&g) == stands(&h));
         for _ in 0..700 {
             g.step();
             h.step();
@@ -5904,6 +5943,50 @@ mod tests {
         let before = g.players[0].cash;
         g.deliver(ti);
         assert_eq!(g.players[0].cash - before, 18_000);
+    }
+
+    /// A load is paid by the way from where its station stands now, though it has moved since.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_load_counts_its_way_from_where_its_station_stands_now() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        let pax = g.world.goods.iter().position(|x| x.class == 1).unwrap();
+        let ti = g.buy_train(0, 1, &[pax]).unwrap();
+        g.trains[ti].stations = [0, 1];
+        let (home, far, city) = (g.station_xyz(0), g.station_xyz(1), g.station_city(0));
+        // (as far again away from the other one)
+        let paid = [0.0, 1.0].map(|k| {
+            g.net.stations[0].moved = Some([0, 1, 2].map(|i| home[i] + k * (home[i] - far[i])));
+            g.markets[pax] = crate::economy::Market::start(100.0);
+            let (source, origin) = (Some(0), Some((home, city)));
+            g.trains[ti].cars = vec![crate::economy::Car { good: pax, amount: 1.0, source, origin, counter: 100, body: None }];
+            let before = g.players[0].cash;
+            g.deliver(ti);
+            g.players[0].cash - before
+        });
+        assert!(paid[1] > paid[0] && paid[0] > 0, "{paid:?}");
+    }
+
+    /// A station that a new track takes over stands there on the ground as it was before the track
+    /// shaped it.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_station_moves_onto_the_ground_of_before() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        let c = g.net.pieces[g.net.stations[0].piece].curve.clone();
+        let (m, h) = (c.point(0.5), c.heading(0.5));
+        let aside = if g.net.stations[0].flip { 97.5 } else { -97.5 };
+        let at = |k: f32| [m[0] - h.sin() * aside + h.cos() * k, m[1] + h.cos() * aside + h.sin() * k, m[2] + 40.0];
+        let (a, b) = (g.net.add_node(at(-400.0), h + std::f32::consts::PI), g.net.add_node(at(400.0), h));
+        let p = g.net.add_piece(a, b, crate::network::Curve::new(at(-400.0), h, at(400.0), h).unwrap());
+        let before = g.world.clone();
+        g.signals_after_building(p, true);
+        let to = g.net.stations[0].moved.unwrap();
+        assert_eq!(to[2], before.surface_at([to[0], to[1]]).0);
+        let after = g.world.surface_at([to[0], to[1]]).0;
+        assert!(after > to[2] + 5.0, "{after} after {to:?}");
     }
 
     #[test]

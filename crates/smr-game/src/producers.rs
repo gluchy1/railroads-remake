@@ -88,7 +88,7 @@ pub fn producers(world: &World) -> Vec<Producer> {
     let mut out = Vec::new();
     for (i, c) in world.cities.iter().enumerate() {
         let recipes = world.city_type(c.level).into_iter().flat_map(|t| &t.recipes).filter_map(|d| recipe(world, d, d.max)).collect();
-        let pos = [c.pos[0], c.pos[1], world.height_at(c.pos)];
+        let pos = [c.pos[0], c.pos[1], world.surface_at(c.pos).0];
         out.push(Producer::new(Owner::City(i), c.name.clone(), c.level, false, pos, recipes));
     }
     for i in 0..world.industries.len() {
@@ -126,7 +126,7 @@ pub fn industry_producer(world: &World, i: usize) -> Producer {
     let in_city = ind.city.is_some();
     let max = 4.0 * (ind.level + 1 + in_city as u32) as f32;
     let recipes = t.recipes.iter().filter_map(|d| recipe(world, d, max)).collect();
-    let pos = [ind.pos[0], ind.pos[1], world.height_at(ind.pos)];
+    let pos = [ind.pos[0], ind.pos[1], world.surface_at(ind.pos).0];
     Producer::new(Owner::Industry(i), industry_name(world, i), ind.level, in_city, pos, recipes)
 }
 
@@ -257,6 +257,16 @@ impl Producer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A place in the water stands on its surface, by which the way to it is paid.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn places_in_the_water_stand_on_its_surface() {
+        let w = World::load_scenario(&crate::world::install_dir(), "UK").unwrap();
+        let above = producers(&w).iter().map(|q| q.pos[2] - w.height_at([q.pos[0], q.pos[1]])).collect::<Vec<_>>();
+        assert!(above.iter().all(|&x| x >= 0.0));
+        assert!(above.iter().filter(|&&x| x > 1.0).count() >= 5, "{above:?}");
+    }
 
     fn town_passengers() -> Producer {
         let r = Recipe { input: None, output: Some(0), ratio: 0.33, max: 4.0, stock_in: 0.0, stock_out: 0.0 };

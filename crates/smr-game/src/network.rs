@@ -735,7 +735,9 @@ impl Network {
         let a = self.add_node(pa, h + PI);
         let b = self.add_node(pb, h);
         let piece = self.add_piece(a, b, curve);
-        Ok(self.add_station(world, piece, serves, false))
+        let s = self.add_station(world, piece, serves, false);
+        self.settle(s);
+        Ok(s)
     }
 
     /// The first free place in the list of stations of player `p`.
@@ -1430,8 +1432,7 @@ impl Network {
             .map(|(t, k, u)| {
                 let c = &self.pieces[k].curve;
                 let (p, heading) = (c.point(u), curve.heading(t));
-                let deg = |h: f32| h.to_degrees().trunc();
-                let half = 500.0 * (deg(c.heading(u)) - deg(heading)).to_radians().cos().abs() + 100.0;
+                let half = 500.0 * (c.heading(u) - heading).cos().abs() + 100.0;
                 Crossing { at: [p[0], p[1]], z: p[2], heading, half, bridge }
             })
             .collect()
@@ -1702,8 +1703,8 @@ impl Network {
 
     /// Join the pieces `new`, just laid, to the stations they pass: each with room for it, whose own tracks it does not continue,
     /// nearer than its reach and to the side. A track on the building's side takes the station
-    /// over to itself.
-    pub fn attach_station_tracks(&mut self, new: &[PieceId]) {
+    /// over to itself: it stands on the ground there (`ground`: how high that is).
+    pub fn attach_station_tracks(&mut self, new: &[PieceId], ground: impl Fn([f32; 2]) -> f32) {
         for &k in new {
             for s in 0..self.stations.len() {
                 if !self.takes_track(s) {
@@ -1712,7 +1713,7 @@ impl Network {
                 let Some((q, left)) = self.passes(s, k) else { continue };
                 // the building stands to the right (the model's +X) unless flipped
                 if (left > 0.0) == self.stations[s].flip {
-                    self.stations[s].moved = Some(q);
+                    self.stations[s].moved = Some([q[0], q[1], ground([q[0], q[1]])]);
                 }
                 self.add_track(s, k);
             }
@@ -2498,6 +2499,11 @@ mod tests {
         assert_eq!(x.len(), 1);
         assert!((x[0].at[0] - 710.0).abs() < 40.0 && x[0].at[1].abs() < 1.0 && x[0].z == 900.0);
         assert!((x[0].half - 100.0).abs() < 10.0 && turn(x[0].heading, PI / 2.0) < 0.01);
+        // it is as long as the angle between both asks for, to a part of a degree
+        let (sin, cos) = 0.9_f32.sin_cos();
+        let slant = Curve::new([710.0 - 500.0 * cos, -500.0 * sin, 1100.0], 0.9, [710.0 + 500.0 * cos, 500.0 * sin, 1100.0], 0.9).unwrap();
+        let long = net.crossings(&world, &slant, &[])[0].half;
+        assert!((long - (500.0 * cos + 100.0)).abs() < 0.5, "{long}");
         assert!(net.crossings(&world, &over(710.0, 1200.0), &[]).is_empty(), "300 above");
         assert!(net.crossings(&world, &over(130.0, 900.0), &net.attached(0, 0.0)).is_empty());
         assert_eq!(net.crossings(&world, &over(710.0, 900.0), &net.attached(0, 0.0)).len(), 1);
