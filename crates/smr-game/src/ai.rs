@@ -1171,10 +1171,11 @@ impl Game {
             self.players.iter_mut().filter(|q| q.ai).for_each(|q| q.ai_state.rescore = true);
             return;
         }
-        self.ai_note_runs(p, stations);
         self.ai_rescore(p);
-        self.ai_list(p, stations, REACH_BOUGHT);
+        // one station after the other, so that the missions changed by one count for the next
         for &s in stations {
+            self.ai_note_runs(p, &[s]);
+            self.ai_list(p, &[s], REACH_BOUGHT);
             self.ai_update_missions(p, Some(self.place_of(s)));
         }
     }
@@ -3301,6 +3302,48 @@ mod tests {
         // a Tycoon does something else first
         (g.difficulty, g.players[1].last_row[0]) = (4, 1_000_000);
         assert_eq!([(); 3].map(|_| g.ai_save_score(1)), [0, 10, 20]);
+    }
+
+    /// The stations of a railroad bought are looked at one after the other: what one of them changes
+    /// in the missions counts for the lines from the next.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn stations_bought_are_looked_at_one_by_one() {
+        let start = || {
+            let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+            g.add_ai(1);
+            g.actor = 1;
+            g.players[1].cash = 5_000_000;
+            let (a, b, _) = g.demo_freight(None).unwrap();
+            let far = (0..g.world.cities.len())
+                .max_by(|&x, &y| g.place_distance(g.place_of(a), x).total_cmp(&g.place_distance(g.place_of(a), y)))
+                .unwrap();
+            let mission = super::Mission { good: 0, weight: 100_000.0, target: Some(far), places: vec![far], ..Default::default() };
+            g.players[1].ai_state.missions = vec![mission];
+            g.players[1].ai_state.list.clear();
+            (g, a, b)
+        };
+        let lines = |g: &Game, s: usize| {
+            g.players[1]
+                .ai_state
+                .list
+                .iter()
+                .filter(|c| c.station == s)
+                .map(|c| (c.to, c.score.to_bits()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let (mut both, a, b) = start();
+        both.stations_bought(1, &[a, b]);
+        let (mut one, ..) = start();
+        one.stations_bought(1, &[a]);
+        assert!(one.players[1].ai_state.missions[0].home.is_some());
+        one.players[1].ai_state.list.clear();
+        one.stations_bought(1, &[b]);
+        assert_eq!(lines(&both, b), lines(&one, b));
+        // with nothing before it the same station has other lines in mind
+        let (mut alone, ..) = start();
+        alone.stations_bought(1, &[b]);
+        assert_ne!(lines(&both, b), lines(&alone, b));
     }
 
     /// A place beyond its reach is listed at once, but worth nothing till the next scoring; one
