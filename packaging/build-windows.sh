@@ -11,8 +11,9 @@ target=${CARGO_TARGET_DIR:-target}
 cargo build --locked --release -p smr-game --bin smr-game
 rm -rf "$target/pkg" "$name-windows.zip"; mkdir "$target/pkg"
 cp "$target/release/smr-game.exe" "$target/pkg/$name.exe"
-powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows-icon.ps1 \
-  -Program "$(cygpath -w "$target/pkg/$name.exe")" -Picture packaging/macos/icon.png
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows-resources.ps1 \
+  -Program "$(cygpath -w "$target/pkg/$name.exe")" -Picture packaging/macos/icon.png -Title "$title" \
+  -Version "$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
 cp LICENSE THIRD-PARTY-NOTICES.txt packaging/README.txt "$target/pkg/"
 sh packaging/check-paths.sh "$target/pkg/$name.exe"
 zip="$PWD/$name-windows.zip"

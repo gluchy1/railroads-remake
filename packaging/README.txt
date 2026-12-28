@@ -5,8 +5,10 @@ An open-source remake of Sid Meier's Railroads! (2006).
 This is Extended, the experimental version with more rivals, larger maps
 and mods.
 You need the original game. No game files are included.
+On a Mac, the Mac version from Steam is enough.
 
-Windows   Run Railroads-RE-Extended.exe.
+Windows   Run Railroads-RE-Extended.exe. It is not signed, so Windows blocks it
+          the first time: click "More info", then "Run anyway".
 macOS     Move Railroads-RE-Extended.app to Applications and open it. The app
           is not signed, so macOS blocks it the first time: open System
           Settings > Privacy & Security and click "Open Anyway".
