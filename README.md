@@ -19,7 +19,7 @@ There are two versions:
 | | Windows | macOS |
 |---|---|---|
 | **Classic** | [Download](../../releases/latest/download/Railroads-RE-windows.zip) | [Download](../../releases/latest/download/Railroads-RE-macos.zip) |
-| **Extended** | [Download](../../releases/download/v0.2.0-next.2/Railroads-RE-Extended-windows.zip) | [Download](../../releases/download/v0.2.0-next.2/Railroads-RE-Extended-macos.zip) |
+| **Extended** | [Download](../../releases/download/v0.2.0-next.3/Railroads-RE-Extended-windows.zip) | [Download](../../releases/download/v0.2.0-next.3/Railroads-RE-Extended-macos.zip) |
 
 Follow the [**installation guide**](docs/getting-the-game-data.md) to set up the game. The keys are listed in
 [**Controls**](docs/controls.md). All versions are on the [**Releases**](../../releases) page.
