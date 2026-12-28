@@ -94,9 +94,9 @@ const ARC_TO: f32 = 150.0 * PI / 180.0;
 
 const TABLE: usize = 256;
 
-/// How far apart the points are at which two tracks are looked at for a crossing (version 1.1; 25
-/// in 1.0).
-const CROSS_STEP: f32 = 50.0;
+/// Points to a unit of length at which two tracks are looked at for a crossing: one every 50
+/// (version 1.1; 25 in 1.0).
+const CROSS_STEPS: f32 = 0.02;
 /// Track that has not come to its end after so many cuts is refused; ten or so do for ends on the map.
 const MOST_CUTS: usize = 100;
 
@@ -1425,7 +1425,7 @@ impl Network {
     }
 
     /// Crossings of a planned curve with existing track: both
-    /// are stepped by `CROSS_STEP`, even in t, the new one only up to its last whole step but one, the
+    /// are walked in `CROSS_STEPS`, even in t, the new one only up to its last whole step but one, the
     /// other past its start; where they meet within 230 in height is a crossing, at the step of
     /// the existing track after it. `skip`: parts of t of pieces the new track is joined to.
     /// Crossings closer than 1000 along the new track become one overpass: the place of the
@@ -1437,8 +1437,14 @@ impl Network {
             p.iter().fold(none, |b, q| [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])])
         };
         let apart = |a: [f32; 4], b: [f32; 4]| a[0] > b[2] + 1.0 || b[0] > a[2] + 1.0 || a[1] > b[3] + 1.0 || b[1] > a[3] + 1.0;
-        let dt = CROSS_STEP / curve.length;
-        let mine: Vec<_> = (0..(curve.length / CROSS_STEP) as usize).map(|i| curve.point(i as f32 * dt)).collect();
+        // (counted up and rounded each time: that decides whether the last one falls on the very end)
+        let step = |c: &Curve| 1.0 / (c.length * CROSS_STEPS);
+        let steps = |c: &Curve| {
+            let by = step(c);
+            std::iter::successors(Some(0.0f32), move |t| Some(t + by))
+        };
+        let dt = step(curve);
+        let mine: Vec<_> = steps(curve).take((curve.length * CROSS_STEPS) as usize).map(|t| curve.point(t)).collect();
         if mine.len() < 2 {
             return Vec::new();
         }
@@ -1459,14 +1465,14 @@ impl Network {
             if d2(mid(ma, mb), mid(pa, pb)) >= 0.75 * (d2(ma, mb) + d2(pa, pb)) {
                 continue;
             }
-            let du = CROSS_STEP / c.length;
-            let theirs: Vec<_> = (0..=(c.length / CROSS_STEP) as usize).map(|i| c.point(i as f32 * du)).collect();
+            let at: Vec<f32> = steps(c).take_while(|&t| t <= 1.0).collect();
+            let theirs: Vec<_> = at.iter().map(|&t| c.point(t)).collect();
             if apart(my_box, ground(&theirs)) {
                 continue;
             }
             let part = skip.iter().find(|x| x.0 == k);
             for (j, v) in theirs.windows(2).enumerate() {
-                let u = (j + 1) as f32 * du;
+                let u = at[j + 1];
                 let their_box = ground(v);
                 if part.is_some_and(|x| u >= x.1 && u <= x.2) || apart(my_box, their_box) {
                     continue;
@@ -2606,6 +2612,25 @@ mod tests {
         assert!(net.crossings(&world, &over(710.0, 1200.0), &[]).is_empty(), "300 above");
         assert!(net.crossings(&world, &over(130.0, 900.0), &net.attached(0, 0.0)).is_empty());
         assert_eq!(net.crossings(&world, &over(710.0, 900.0), &net.attached(0, 0.0)).len(), 1);
+    }
+
+    /// The steps along a track are counted up, and the last of them decides whether another one is
+    /// seen to cross its last stretch.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn the_steps_to_a_crossing_are_counted_up() {
+        let world = World::load_us_east(&crate::world::install_dir()).unwrap();
+        let crossed = |long: f32| {
+            let mut net = Network::default();
+            let far = [long, 0.0, 900.0];
+            let (a, b) = (net.add_node([0.0, 0.0, 900.0], PI), net.add_node(far, 0.0));
+            net.add_piece(a, b, Curve::new([0.0, 0.0, 900.0], 0.0, far, 0.0).unwrap());
+            assert_eq!(net.pieces[0].curve.length, long);
+            let x = long - 10.0;
+            let over = Curve::new([x, -500.0, 900.0], PI / 2.0, [x, 500.0, 900.0], PI / 2.0).unwrap();
+            net.crossings(&world, &over, &[]).len()
+        };
+        assert_eq!([2349.9998, 2350.0, 900.0, 900.01].map(crossed), [1, 1, 0, 1]);
     }
 
     #[test]
