@@ -9,6 +9,15 @@
 //! the rivals do, every ten years), `--original` (trains and rivals by the original's rules),
 //! `--rules FILE` (the rules of a game as its window keeps them, or the name of some that come with
 //! the game).
+//!
+//! `--brains 0,1` sets the rivals against each other instead: each goes by the next number of the
+//! list, over and over. `--seeds A..B` (default 1..20, on each map), `--swap` (each seed again with the
+//! neighbours' seats changed), `--difficulty N` (default 2, Financier), `--ai N` (default 4), `--years N`
+//! (default 50), `--csv FILE` (a row for each rival; the same command writes the same file) and
+//! `--jobs N` (games side by side; with 1 the times tell most).
+
+#[path = "smr-check/cup.rs"]
+mod cup;
 
 use smr_game::game::Game;
 use smr_game::health;
@@ -363,12 +372,81 @@ fn whole(install: &Path, folder: &str) -> Result<bool, String> {
     Ok(faults.is_empty())
 }
 
+/// Plays all games of a cup, writes their rows in order as they come in, and says how it went.
+fn contest(install: &Path, maps: &[String], cup: &cup::Cup, csv: Option<&Path>, jobs: usize, ask: Ask) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::Mutex;
+    let games: Vec<(&String, u32, bool)> = maps
+        .iter()
+        .flat_map(|m| cup.seeds().flat_map(move |s| [false, true].into_iter().take(1 + usize::from(cup.swap)).map(move |w| (m, s, w))))
+        .collect();
+    let mut file = csv.map(std::fs::File::create).transpose().map_err(|e| format!("the rows: {e}"))?;
+    if let Some(f) = &mut file {
+        writeln!(f, "{}", cup::head()).map_err(|e| format!("the rows: {e}"))?;
+    }
+    // what has come in, how much of it is written, and the times
+    let done = Mutex::new((vec![None; games.len()], 0, file, Vec::new()));
+    let (next, failed) = (AtomicUsize::new(0), Mutex::new(None));
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.clamp(1, games.len().max(1)) {
+            scope.spawn(|| {
+                smr_game::ways::set_smart(!ask.original);
+                let mut land: Option<(&String, World)> = None;
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(map, seed, swapped)) = games.get(k) else { return };
+                    if land.as_ref().is_none_or(|l| l.0 != map) {
+                        let read = place(install, map).and_then(|at| {
+                            World::load_layout(&at, map, Layout { size: cup.size, ..Layout::default() }).map_err(|e| format!("{e:#}"))
+                        });
+                        match read {
+                            Ok(w) => land = Some((map, w)),
+                            Err(e) => return *failed.lock().unwrap() = Some(format!("{map}: {e}")),
+                        }
+                    }
+                    let Some((_, w)) = &land else { return };
+                    let (rows, tally) = cup::play(w.clone(), map, seed, swapped, cup, ask.rules);
+                    let mut all = done.lock().unwrap();
+                    let (rows_of, written, file, times) = &mut *all;
+                    times.extend(tally.times);
+                    rows_of[k] = Some(rows);
+                    while let Some(Some(rows)) = rows_of.get(*written) {
+                        if let Some(f) = file {
+                            let lines: String = rows.iter().map(|r| r.line(cup.level) + "\n").collect();
+                            if let Err(e) = f.write_all(lines.as_bytes()) {
+                                return *failed.lock().unwrap() = Some(format!("the rows: {e}"));
+                            }
+                        }
+                        *written += 1;
+                    }
+                    eprintln!(
+                        "{map} {seed}{}: {} of {}",
+                        if swapped { " again" } else { "" },
+                        rows_of.iter().flatten().count(),
+                        games.len()
+                    );
+                }
+            });
+        }
+    });
+    if let Some(e) = failed.into_inner().unwrap() {
+        return Err(e);
+    }
+    let (rows, _, _, mut times) = done.into_inner().unwrap();
+    let rows: Vec<cup::Row> = rows.into_iter().flatten().flatten().collect();
+    println!("{}", cup::told(&rows, &mut times));
+    Ok(())
+}
+
 fn main() {
     // as the game runs
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mut ticks, mut map, mut keep, mut saves) = (12_000, None, None, Vec::new());
     let (mut rivals, mut size, mut files, mut flow, mut stand, mut original) = (3, 0, false, false, false, false);
     let (mut why, mut by) = (false, None);
+    let (mut brains, mut seeds, mut swap, mut csv) = (None, [1, 20], false, None);
+    let (mut level, mut years, mut beside) = (2, 50, std::thread::available_parallelism().map_or(4, |n| n.get()));
+    let mut seats = 4;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -380,7 +458,17 @@ fn main() {
             "--rules" => by = it.next().cloned(),
             "--ticks" => ticks = it.next().and_then(|v| v.parse().ok()).unwrap_or(ticks),
             "--map" => map = it.next().cloned(),
-            "--ai" => rivals = it.next().and_then(|v| v.parse().ok()).unwrap_or(rivals),
+            "--ai" => {
+                rivals = it.next().and_then(|v| v.parse().ok()).unwrap_or(rivals);
+                seats = rivals;
+            }
+            "--brains" => brains = it.next().map(|v| v.split(',').filter_map(|b| b.parse().ok()).collect::<Vec<u32>>()),
+            "--seed" | "--seeds" => seeds = it.next().and_then(|v| cup::span(v)).unwrap_or(seeds),
+            "--swap" => swap = true,
+            "--csv" => csv = it.next().map(PathBuf::from),
+            "--difficulty" => level = it.next().and_then(|v| v.parse().ok()).unwrap_or(level),
+            "--years" => years = it.next().and_then(|v| v.parse().ok()).unwrap_or(years),
+            "--jobs" => beside = it.next().and_then(|v| v.parse().ok()).unwrap_or(beside),
             "--size" => size = it.next().and_then(|v| v.parse().ok()).unwrap_or(size),
             "--game-dir" => _ = it.next(),
             "--save" => keep = it.next().map(PathBuf::from),
@@ -413,6 +501,15 @@ fn main() {
         }),
     });
     let ask = Ask { ticks, keep: keep.as_deref(), flow, why, rivals: stand, original, rules: by.as_ref() };
+    if let Some(brains) = brains {
+        let maps: Vec<String> = jobs.into_iter().map(|j| j.0).filter(|m| m != "Tutorial").collect();
+        let cup = cup::Cup { seeds, level, brains, rivals: seats, size, swap, ticks: years * cup::YEAR };
+        if let Err(e) = contest(&install, &maps, &cup, csv.as_deref(), beside, ask) {
+            println!("FAIL {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // every map is its own game: play them side by side
     let (next, failed) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(jobs.len());

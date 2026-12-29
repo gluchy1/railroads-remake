@@ -1050,6 +1050,7 @@ impl Game {
                         // plus an AI's slush fund on cash
                         let earned = amount as i64;
                         let cash_gain = earned + self.players[self.actor].slush;
+                        crate::tally::gift(self.actor, cash_gain - earned);
                         if cash_gain != 0 {
                             self.waiting = false;
                         }
@@ -2291,7 +2292,7 @@ impl Game {
                 self.new_engines();
             }
             if !self.waiting {
-                self.ai_tick();
+                crate::tally::timed(|| self.ai_tick());
             }
             // world tick: producers (production & decay), trains, stations, market
             for p in 0..self.producers.len() {

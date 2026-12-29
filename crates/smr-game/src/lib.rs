@@ -62,6 +62,7 @@ pub mod stands;
 pub mod stocks;
 pub mod structures;
 pub mod tables;
+pub mod tally;
 pub mod terrain_mat;
 pub mod tga;
 pub mod towns;

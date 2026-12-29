@@ -931,6 +931,7 @@ impl Trade {
 
     /// The same for a round between two stops yet to be connected, if anything goes there.
     fn quick(&self, e: &Engine, stops: &[Halt; 2], legs: &[Leg; 2]) -> Option<(f32, f32)> {
+        crate::tally::count(|w| w.quick += 1);
         let flows = self.flows(stops, None, false);
         (!flows.is_empty() && legs.iter().all(|l| l.long.is_finite())).then(|| self.gain(e, stops, legs, &flows))
     }
@@ -1143,6 +1144,7 @@ impl Game {
 
     /// The same for a round with these stops and ways.
     fn look_at(&self, t: &Trade, engines: &[usize], round: &[usize], stops: &[Halt], legs: &[Leg]) -> Option<Offer> {
+        crate::tally::count(|w| w.looks += 1);
         if legs.iter().any(|l| !l.long.is_finite()) {
             return None;
         }
@@ -1228,6 +1230,7 @@ impl Game {
     /// nothing when none brings enough. One that has found nothing for years and has no train is
     /// content with less, as it would never earn anything.
     fn best_plan(&self, p: usize) -> Choice {
+        crate::tally::count(|w| w.plans += 1);
         let t = self.trade(p, None);
         let taste = self.taste(p, &t);
         let best = self.best_plan_for(p, &t, taste);

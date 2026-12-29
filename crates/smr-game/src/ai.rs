@@ -509,6 +509,7 @@ impl Game {
             && let Some(p) = self.ai_gate()
         {
             self.ai_slush(p);
+            crate::tally::turn(p);
             let actor = std::mem::replace(&mut self.actor, p);
             self.drawing(Draws::Rival(p), |g| g.ai_step(p));
             self.actor = actor;
@@ -1347,6 +1348,7 @@ impl Game {
             if side == 1 && ends.is_none() {
                 continue;
             }
+            crate::tally::count(|w| w.tries += 1);
             let snapshot = (self.net.clone(), self.trains.clone(), self.players[p].clone(), self.blocks.clone());
             crate::earthworks::begin(&mut self.world);
             let dirty = self.terrain_dirty;
