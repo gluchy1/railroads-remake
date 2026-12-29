@@ -19,3 +19,10 @@ smr-map = { path = "../smr-map" }
 smr-sim = { path = "../smr-sim" }
 quad-snd = "0.2.8"
 nanomp3 = { version = "0.2", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+matroska-demuxer = "0.8.3"
+sk-vpx-sys = "0.16"
+oxideav-core = "0.3"
+oxideav-vp8 = "0.2.3"
+lewton = { version = "0.10", default-features = false }

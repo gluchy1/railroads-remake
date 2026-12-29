@@ -113,20 +113,13 @@ impl CityModels {
         let global = read_xml(&crate::files::file(install, "Assets/XML/RRT_Cities.xml"))?;
         let scenario = read_xml(scenario_cities)?;
         let spacing = block_in([&scenario, &global]) * CITY_SCALE;
-        let wanted: Vec<String> = scenario
-            .tree
-            .child("RRTModels")
-            .map(|m| m.named("Model").filter_map(|x| x.value("szNifName")).map(str::to_lowercase).collect())
-            .unwrap_or_default();
+        let local: Vec<_> = scenario.tree.child("RRTModels").into_iter().flat_map(|m| m.named("Model")).collect();
+        let wanted: Vec<String> = local.iter().filter_map(|x| x.value("szNifName")).map(str::to_lowercase).collect();
         let mut models = Vec::new();
-        let known: Vec<&str> = global
-            .tree
-            .child("RRTModels")
-            .context("RRT_Cities.xml: no RRTModels")?
-            .named("Model")
-            .filter_map(|m| m.value("szNifName"))
-            .collect();
-        for m in global.tree.child("RRTModels").context("RRT_Cities.xml: no RRTModels")?.named("Model") {
+        let mut all: Vec<_> = global.tree.child("RRTModels").context("RRT_Cities.xml: no RRTModels")?.named("Model").collect();
+        crate::world::add_definitions(&mut all, &local, "szNifName", "Type");
+        let known: Vec<&str> = all.iter().filter_map(|m| m.value("szNifName")).collect();
+        for m in all {
             let Some(nif) = m.value("szNifName") else { continue };
             if !wanted.is_empty() && !wanted.contains(&nif.to_lowercase()) {
                 continue;

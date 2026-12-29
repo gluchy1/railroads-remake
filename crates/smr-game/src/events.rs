@@ -170,15 +170,16 @@ fn date(s: &str) -> Option<(u32, u32)> {
 /// RRT_Events.xml, kept to the titles the scenario file lists (if any).
 pub fn load_events(install: &Path, scenario: Option<&Path>, goods: &[Good]) -> Vec<EventDef> {
     let Ok(all) = read_xml(&crate::files::file(install, "Assets/XML/RRT_Events.xml")) else { return Vec::new() };
-    let keep: Vec<String> = scenario
-        .and_then(|p| read_xml(p).ok())
-        .map(|x| x.tree.named("Event").filter_map(|e| e.value("szTitle").map(str::to_string)).collect())
-        .unwrap_or_default();
-    all.tree
-        .named("Event")
+    let scenario = scenario.and_then(|p| read_xml(p).ok());
+    let local: Vec<_> = scenario.iter().flat_map(|x| x.tree.named("Event")).collect();
+    let keep: Vec<_> = local.iter().filter_map(|e| e.value("szTitle")).collect();
+    let mut events: Vec<_> = all.tree.named("Event").collect();
+    crate::world::add_definitions(&mut events, &local, "szTitle", "Effects");
+    events
+        .into_iter()
         .filter_map(|e| {
             let title = e.value("szTitle")?.to_string();
-            if !keep.is_empty() && !keep.contains(&title) {
+            if !keep.is_empty() && !keep.contains(&title.as_str()) {
                 return None;
             }
             let mut fx = Vec::new();

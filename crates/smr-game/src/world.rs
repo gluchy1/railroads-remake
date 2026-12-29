@@ -228,7 +228,7 @@ pub struct World {
     /// Year of the oldest engine of the game, whatever the map: prices and
     /// production count their years from it.
     pub first_year: u32,
-    /// Scenario goods (RRT_Goods.xml): Passengers 0, Mail 1, then freight.
+    /// Scenario goods in RRT_Goods.xml order.
     pub goods: Vec<Good>,
     /// Scenario car types, one per good they carry.
     pub car_types: Vec<CarType>,
@@ -309,6 +309,19 @@ fn run_length(n: &smr_data::XmlElement) -> f32 {
     n.value("RunLength").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0)
 }
 
+/// The holiday scenario includes full definitions alongside references to the common lists.
+/// Keep existing entries in their original order and add only new, defined entries.
+pub(crate) fn add_definitions<'a>(all: &mut Vec<&'a smr_data::XmlElement>, local: &[&'a smr_data::XmlElement], key: &str, field: &str) {
+    for &item in local {
+        if let Some(name) = item.value(key)
+            && item.child(field).is_some()
+            && !all.iter().any(|entry| entry.value(key).is_some_and(|v| v.eq_ignore_ascii_case(name)))
+        {
+            all.push(item);
+        }
+    }
+}
+
 fn load_car_types(install: &Path, scenario: &Path, goods: &[Good]) -> Result<Vec<CarType>> {
     let xml = read_xml(&file(install, "Assets/XML/RRT_TrainCars.xml"))?;
     let theirs = if scenario.exists() { Some(read_xml(scenario)?) } else { None };
@@ -318,6 +331,7 @@ fn load_car_types(install: &Path, scenario: &Path, goods: &[Good]) -> Result<Vec
     }
     let mut all = Vec::new();
     xml.tree.descendants("TrainCar", &mut all);
+    add_definitions(&mut all, &wanted, "szName", "szModel");
     let mut out = Vec::new();
     for c in all {
         let Some(name) = c.value("szName") else { continue };
@@ -374,8 +388,8 @@ fn load_ages(install: &Path, scenario: Option<&Path>) -> Vec<Age> {
     years.tree.named("Era").filter_map(age).collect()
 }
 
-/// Scenario goods: Passengers and Mail (indices 0 and 1) and those of the scenario's list, in the
-/// order of RRT_Goods.xml (the scenario's file only picks).
+/// Keep the original passenger and mail priority for goods the scenario actually lists.
+/// Santa carries Elves in the passenger car.
 fn load_goods(install: &Path, scenario_goods: Option<&Path>) -> Result<Vec<Good>> {
     let xml = read_xml(&file(install, "Assets/XML/RRT_Goods.xml"))?;
     let mut names: Vec<String> = vec!["Passengers".into(), "Mail".into()];
@@ -383,6 +397,7 @@ fn load_goods(install: &Path, scenario_goods: Option<&Path>) -> Result<Vec<Good>
         let s = read_xml(p)?;
         let mut found = Vec::new();
         s.tree.descendants("szName", &mut found);
+        names.retain(|name| found.iter().any(|n| n.text.trim() == name));
         for n in found {
             let n = n.text.trim();
             if !n.is_empty() && !names.iter().any(|x| x == n) {
@@ -478,7 +493,10 @@ impl World {
         ensure!(source.len() == GRID * GRID, "Unexpected atlas plane size");
         let heights = smr_map::filter_heights_single(GRID, GRID, &source, &blend, VERTICAL_SCALE)?;
 
-        let names = Names::load(install);
+        let mut names = Names::load(install);
+        if let Ok(local) = read_xml(&scenario_folder(install, folder).join("Names_ENU.xml")) {
+            names.add(&local.tree);
+        }
         let cities_file = files.cities.as_ref().ok_or_else(|| anyhow::anyhow!("{folder}: no cities"))?;
         let cities_xml = read_xml(cities_file)?;
         let city_types = crate::cities::types(install, cities_file)?;
@@ -948,7 +966,7 @@ mod tests {
             return;
         }
         let all = scenarios(&install);
-        assert_eq!(all.len(), 16, "{all:?}");
+        assert_eq!(all.iter().filter(|s| s.0 != "Santa").count(), 16, "{all:?}");
         for (folder, name) in &all {
             let w = World::load_scenario(&install, folder).unwrap_or_else(|e| panic!("{folder}: {e:#}"));
             let g = crate::game::Game::new(w);
@@ -964,6 +982,27 @@ mod tests {
             );
             assert!(!g.world.cities.is_empty() && !g.world.engines.is_empty() && !g.world.goods.is_empty(), "{folder}");
         }
+    }
+
+    #[test]
+    #[ignore = "needs the Mac game"]
+    fn holiday_scenario_uses_its_own_lists() {
+        let install = install_dir();
+        if !crate::locate::mac_version(&install) {
+            return;
+        }
+        assert!(scenarios(&install).iter().any(|(id, name)| id == "Santa" && name == "A Tycoon's Tale"));
+        let w = World::load_scenario(&install, "Santa").unwrap();
+        assert!(w.cities.iter().any(|c| c.name == "Santa's Workshop"));
+        assert!(w.goods.iter().any(|g| g.name == "Toy Soldiers"));
+        assert!(w.goods.iter().any(|g| g.name == "Elves" && g.class == 1));
+        assert!(w.industry_types.iter().any(|i| i.kfm.eq_ignore_ascii_case("CookieFactory.kfm")));
+        assert!(w.engines[..w.own_engines].iter().any(|e| e.title.contains("Holiday Special")));
+        assert!(w.events.iter().any(|e| e.title == "ELF_WOOD_INCREASE" && !e.effects.is_empty()));
+        assert!((0..w.goods.len()).all(|i| w.car_types.iter().any(|c| c.good == i)));
+        let cities = ScenarioFiles::find(&install, "Santa").unwrap().cities.unwrap();
+        let models = crate::cities::CityModels::load(&install, &cities).unwrap();
+        assert!(models.models.iter().any(|m| m.nif.eq_ignore_ascii_case("SantaTree.nif")));
     }
 
     #[test]
@@ -1288,7 +1327,7 @@ impl ScenarioFiles {
 
 /// The Mac version has its folders in small letters; saved games and the menu know them like this.
 fn as_known(folder: String) -> String {
-    const KNOWN: [&str; 8] = ["France", "Germany", "Tutorial", "UK", "US_East", "US_Midwest", "US_Northwest", "US_Southwest"];
+    const KNOWN: [&str; 9] = ["France", "Germany", "Santa", "Tutorial", "UK", "US_East", "US_Midwest", "US_Northwest", "US_Southwest"];
     let several = (1..=8).map(|n| format!("Multiplayer_{n:02}"));
     KNOWN.iter().map(|k| k.to_string()).chain(several).find(|k| k.eq_ignore_ascii_case(&folder)).unwrap_or(folder)
 }
@@ -1299,8 +1338,6 @@ pub fn scenarios(install: &Path) -> Vec<(String, String)> {
         .list()
         .into_iter()
         .filter_map(|p| Some(p.file_name()?.to_str()?.to_string()))
-        // the holiday map, which only the Mac version brings, is not supported yet
-        .filter(|f| !f.eq_ignore_ascii_case("Santa"))
         .filter_map(|f| {
             let name = read_xml(&scenario_file(install, &f).ok()?).ok()?.tree.value("szMapName")?.to_string();
             Some((as_known(f), name))
