@@ -15,9 +15,15 @@
 //! neighbours' seats changed), `--difficulty N` (default 2, Financier), `--ai N` (default 4), `--years N`
 //! (default 50), `--csv FILE` (a row for each rival; the same command writes the same file) and
 //! `--jobs N` (games side by side; with 1 the times tell most).
+//!
+//! `--provoke NAME,NAME` or `--provoke all` plays a player who provokes the rivals, once from the years 5,
+//! 15 and 30 of each seed (default 1..10, each on the next map), and tells what they do about it, with the
+//! same options; `--provoke honest` looks whether they know what the news does not say.
 
 #[path = "smr-check/cup.rs"]
 mod cup;
+#[path = "smr-check/poke.rs"]
+mod poke;
 
 use smr_game::game::Game;
 use smr_game::health;
@@ -438,6 +444,56 @@ fn contest(install: &Path, maps: &[String], cup: &cup::Cup, csv: Option<&Path>, 
     Ok(())
 }
 
+/// The player provokes the rivals: games from the seeds, each on the next map.
+fn provoke(install: &Path, maps: &[String], seeds: [u32; 2], ask: &poke::Ask, csv: Option<&Path>, jobs: usize) -> Result<bool, String> {
+    use std::sync::Mutex;
+    let all: Vec<u32> = (seeds[0]..=seeds[1]).collect();
+    let (next, done) = (AtomicUsize::new(0), Mutex::new(vec![None; all.len()]));
+    let honest = ask.what.iter().any(|w| w == "honest");
+    if let Some(w) = ask.what.iter().find(|w| !matches!(w.as_str(), "all" | "honest") && !poke::names().contains(&w.as_str())) {
+        return Err(format!("no move {w}: there are {}", poke::names().join(", ")));
+    }
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.clamp(1, all.len()) {
+            scope.spawn(|| {
+                smr_game::ways::set_smart(true);
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&seed) = all.get(k) else { return };
+                    let map = &maps[k % maps.len()];
+                    let file = std::env::temp_dir().join(format!("smr-check-{}-p{k}.json", std::process::id()));
+                    let land =
+                        place(install, map).and_then(|at| World::load_layout(&at, map, Layout::default()).map_err(|e| format!("{e:#}")));
+                    let got = land.and_then(|land| match honest {
+                        true => poke::honest(&land, seed, ask, &file).map(|h| (Vec::new(), h)),
+                        false => poke::play(&land, map, seed, ask, &file).map(|r| (r, Vec::new())),
+                    });
+                    eprintln!("{map} {seed}");
+                    done.lock().unwrap()[k] = Some(got.map_err(|e| format!("{map} {seed}: {e}")));
+                }
+            });
+        }
+    });
+    let mut rows = Vec::new();
+    let mut same = Vec::new();
+    for got in done.into_inner().unwrap().into_iter().flatten() {
+        let (r, h) = got?;
+        rows.extend(r);
+        same.extend(h);
+    }
+    if honest {
+        let good = same.iter().filter(|x| x.is_none()).count();
+        println!("{good} of {} saves the same until the prices parted {:?}", same.len(), same.iter().flatten().collect::<Vec<_>>());
+        return Ok(good == same.len());
+    }
+    if let Some(file) = csv {
+        let lines: String = std::iter::once(poke::head().to_string()).chain(rows.iter().map(|r| r.line())).map(|l| l + "\n").collect();
+        std::fs::write(file, lines).map_err(|e| format!("the rows: {e}"))?;
+    }
+    print!("{}", poke::told(&rows, ask.brains));
+    Ok(true)
+}
+
 fn main() {
     // as the game runs
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -446,7 +502,7 @@ fn main() {
     let (mut why, mut by) = (false, None);
     let (mut brains, mut seeds, mut swap, mut csv) = (None, [1, 20], false, None);
     let (mut level, mut years, mut beside) = (2, 50, std::thread::available_parallelism().map_or(4, |n| n.get()));
-    let mut seats = 4;
+    let (mut seats, mut pokes, mut given) = (4, None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -463,7 +519,11 @@ fn main() {
                 seats = rivals;
             }
             "--brains" => brains = it.next().map(|v| v.split(',').filter_map(|b| b.parse().ok()).collect::<Vec<u32>>()),
-            "--seed" | "--seeds" => seeds = it.next().and_then(|v| cup::span(v)).unwrap_or(seeds),
+            "--provoke" => pokes = it.next().map(|v| v.split(',').map(String::from).collect::<Vec<_>>()),
+            "--seed" | "--seeds" => {
+                seeds = it.next().and_then(|v| cup::span(v)).unwrap_or(seeds);
+                given = true;
+            }
             "--swap" => swap = true,
             "--csv" => csv = it.next().map(PathBuf::from),
             "--difficulty" => level = it.next().and_then(|v| v.parse().ok()).unwrap_or(level),
@@ -501,6 +561,15 @@ fn main() {
         }),
     });
     let ask = Ask { ticks, keep: keep.as_deref(), flow, why, rivals: stand, original, rules: by.as_ref() };
+    if let Some(what) = pokes {
+        let maps: Vec<String> = jobs.into_iter().map(|j| j.0).filter(|m| m != "Tutorial").collect();
+        let ask = poke::Ask { what: &what, years: &[5, 15, 30], brains: &brains.unwrap_or(vec![0]), level, rivals: seats };
+        let ok = provoke(&install, &maps, if given { seeds } else { [1, 10] }, &ask, csv.as_deref(), beside);
+        if let Err(e) = &ok {
+            println!("FAIL {e}");
+        }
+        std::process::exit(i32::from(ok != Ok(true)));
+    }
     if let Some(brains) = brains {
         let maps: Vec<String> = jobs.into_iter().map(|j| j.0).filter(|m| m != "Tutorial").collect();
         let cup = cup::Cup { seeds, level, brains, rivals: seats, size, swap, ticks: years * cup::YEAR };

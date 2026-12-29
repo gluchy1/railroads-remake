@@ -87,7 +87,6 @@ struct Seen {
     gave_up: Vec<(usize, usize, u64)>,
     dropped: u32,
     again: u32,
-    fights: Vec<String>,
 }
 
 #[derive(Default)]
@@ -96,11 +95,11 @@ struct Watch {
     size: [usize; 2],
     /// By the train's number: its stops, and when they last changed.
     rounds: HashMap<usize, (Vec<[i32; 2]>, Option<u64>)>,
-    /// The auction as it stood, and what each rival would give at most, by itself and by its cash.
-    auction: Option<(Auction, Vec<Option<[i64; 2]>>)>,
+    fights: Fights,
 }
 
-fn profit(g: &Game, p: usize) -> i64 {
+/// Of the last twelve months.
+pub fn profit(g: &Game, p: usize) -> i64 {
     g.players[p].history.iter().map(|m| m[0] - m[1]).sum()
 }
 
@@ -157,13 +156,29 @@ impl Watch {
                 *r = (stops, Some(g.ticks));
             }
         }
-        self.bids(g);
+        self.fights.look(g);
+    }
+}
+
+/// The auctions: who fought for each, and what ended that.
+#[derive(Clone, Debug, Default)]
+pub struct Fights {
+    /// The one that runs, and what each rival would give at most, by itself and by its cash.
+    now: Option<(Auction, Vec<Option<[i64; 2]>>)>,
+    /// Whether it was a patent, who got it, and for how much.
+    pub sold: Vec<(bool, Option<usize>, i64)>,
+    /// The part of each rival: its number, how it ended for it, and that with the prices.
+    pub parts: Vec<(usize, &'static str, String)>,
+}
+
+impl Fights {
+    pub fn ended(&self, how: &str) -> usize {
+        self.parts.iter().filter(|p| p.1 == how).count()
     }
 
-    /// Follows the auction: who fought for it, and what ended that.
-    fn bids(&mut self, g: &Game) {
+    pub fn look(&mut self, g: &Game) {
         let same = |a: &Auction, b: &Auction| (a.industry, a.patent) == (b.industry, b.patent);
-        if let Some((a, most)) = &self.auction
+        if let Some((a, most)) = &self.now
             && g.auction.as_ref().is_none_or(|now| !same(a, now))
         {
             for (p, most) in most.iter().enumerate() {
@@ -175,9 +190,10 @@ impl Watch {
                     _ => "late",
                 };
                 let what = if a.patent.is_some() { "patent" } else { "works" };
-                self.seen[p].fights.push(format!("{what} {how} {} of {worth}", a.bid));
+                self.parts.push((p, how, format!("{what} {how} {} of {worth}", a.bid)));
             }
-            self.auction = None;
+            self.sold.push((a.patent.is_some(), a.led.then_some(a.leader), a.bid));
+            self.now = None;
         }
         let Some(a) = &g.auction else { return };
         let limit = |p: usize| {
@@ -191,7 +207,7 @@ impl Watch {
             };
             g.players[p].ai_state.bidding.as_ref().map(|b| [b.value, cash])
         };
-        self.auction = Some((a.clone(), (0..g.players.len()).map(limit).collect()));
+        self.now = Some((a.clone(), (0..g.players.len()).map(limit).collect()));
     }
 }
 
@@ -262,11 +278,13 @@ pub fn play(land: World, map: &str, seed: u32, swapped: bool, cup: &Cup, rules: 
         }
     }
     let work = tally::end();
-    let rows = (1..g.players.len()).map(|p| row(&g, &watch.seen[p], work.work.get(p).copied().unwrap_or_default(), map, seed, swapped, p));
+    let fights = |p: usize| watch.fights.parts.iter().filter(|x| x.0 == p).map(|x| x.2.as_str()).collect::<Vec<_>>().join("; ");
+    let of = |p: usize| row(&g, p, &watch.seen[p], fights(p), work.work.get(p).copied().unwrap_or_default());
+    let rows = (1..g.players.len()).map(|p| Row { map: map.to_string(), seed, swapped, ..of(p) });
     (rows.collect(), work)
 }
 
-fn row(g: &Game, s: &Seen, w: Work, map: &str, seed: u32, swapped: bool, p: usize) -> Row {
+fn row(g: &Game, p: usize, s: &Seen, fights: String, w: Work) -> Row {
     let pl = &g.players[p];
     let trains: Vec<_> = g.trains.iter().filter(|t| t.owner == p).collect();
     let age: i64 = trains.iter().map(|t| i64::from(g.calendar.year) - i64::from(t.engine.year)).sum();
@@ -292,9 +310,9 @@ fn row(g: &Game, s: &Seen, w: Work, map: &str, seed: u32, swapped: bool, p: usiz
         w.looks,
         w.plans,
         w.tries,
-        s.fights.join("; "),
+        fights,
     );
-    Row { map: map.to_string(), seed, swapped, seat: p, brain: pl.brain, marks, rest }
+    Row { map: String::new(), seed: 0, swapped: false, seat: p, brain: pl.brain, marks, rest }
 }
 
 /// How much more the first kind of rivals got than the second, seed by seed: the mean, how far off

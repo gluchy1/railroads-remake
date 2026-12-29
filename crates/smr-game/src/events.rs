@@ -331,7 +331,12 @@ impl Game {
             return;
         }
         let k = ok[self.rand_int(ok.len() as u32 - 1) as usize];
-        let e = self.world.events[k].clone();
+        self.fire_event_of(k);
+    }
+
+    /// Event `k`, whatever its dates.
+    pub fn fire_event_of(&mut self, k: usize) {
+        let Some(e) = self.world.events.get(k).cloned() else { return };
         for fx in &e.effects {
             match *fx {
                 Effect::Good { good, min, max, ticks, accel, decel } => {
