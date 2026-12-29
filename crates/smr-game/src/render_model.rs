@@ -212,7 +212,7 @@ impl ModelCache {
         let plain = [[128, 128, 255, 255], [0, 0, 0, 255], [0, 0, 0, 255]];
         let own = |k: usize| {
             (!key.0[k].is_empty())
-                .then(|| texture_of(assets, &key.0[k]))
+                .then(|| self.textures.get(&key.0[k]).cloned().or_else(|| texture_of(assets, &key.0[k])))
                 .flatten()
                 .unwrap_or_else(|| Texture2D::from_rgba8(1, 1, &plain[k]))
         };
@@ -290,6 +290,23 @@ impl ModelCache {
     /// The body of a tender, a wagon or an engine, `read` at the first look.
     pub fn body(&mut self, kfm: &str, read: impl FnOnce() -> Option<Body>) -> Option<Rc<Body>> {
         self.bodies.entry(kfm.to_string()).or_insert_with(|| read().map(Rc::new)).clone()
+    }
+
+    /// Steel cars share the game's KFM but have their own bodies and pictures at each length.
+    pub fn wagon(&mut self, assets: &Assets, kfm: &str, size: Option<crate::steel::Size>, by: [f32; 2]) -> Option<Rc<Body>> {
+        let read = || Body::load(assets, kfm, &crate::wagons::EVENTS);
+        let Some(size) = size else { return self.body(kfm, read) };
+        self.bodies
+            .entry(size.key(kfm))
+            .or_insert_with(|| {
+                let mut body = read()?;
+                crate::steel::replace(&mut body, size, by, |name, pixels| {
+                    use crate::wagon_model::{HEIGHT, WIDTH};
+                    self.textures.insert(name, crate::scene3d::upload(WIDTH, HEIGHT, &pixels, true, true));
+                });
+                Some(Rc::new(body))
+            })
+            .clone()
     }
 
     /// `nif`, read as `model`, to be posed. A tender or wagon has its train's logo; the skin is the

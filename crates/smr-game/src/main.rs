@@ -28,6 +28,7 @@ use smr_game::render_model::InRoom;
 use smr_game::render_model::ModelCache;
 use smr_game::render_model::{InstGroup, InstShading};
 use smr_game::scene3d::{Terrain3d, pick_ground};
+use smr_game::steel;
 use smr_game::train::{STEPS_PER_SECOND, Train};
 use smr_game::wagons::{self, Engineer, Wagon};
 use smr_game::world::{self, World};
@@ -4121,8 +4122,17 @@ struct Rolling {
 struct Pulled {
     logo: u8,
     tender: (Option<String>, Option<Rc<Rolling>>),
-    cars: Vec<(usize, String, Option<Rc<Rolling>>)>,
+    cars: Vec<PulledCar>,
 }
+
+struct PulledCar {
+    good: usize,
+    style: String,
+    steel: Option<steel::Size>,
+    model: Option<Rc<Rolling>>,
+}
+
+type VehicleFiles = (String, String, f32, Option<steel::Size>);
 
 /// The tender and the wagons.
 type Towed = (Option<Rc<Rolling>>, Vec<Option<Rc<Rolling>>>);
@@ -4339,17 +4349,16 @@ impl Models {
     }
 
     /// A tender or wagon (its bounding box where its hookups are missing), with its `RunLength`.
-    fn vehicle(&mut self, kfm: &str, dummies: &str, turn: f32, logo: u8) -> Option<Rc<Rolling>> {
-        let key = vehicle_key(kfm, dummies, logo);
+    fn vehicle(&mut self, files: &VehicleFiles, logo: u8) -> Option<Rc<Rolling>> {
+        let (kfm, dummies, turn, steel) = files;
+        let key = vehicle_key(files, logo);
         if !self.vehicles.contains_key(&key) {
-            let v = self.cache.body(kfm, || Body::load(&self.assets, kfm, &wagons::EVENTS)).map(|body| {
+            let mut hooks = smr_game::model::Couplings::load(&self.assets, dummies, kfm);
+            let by = steel.zip(hooks.as_mut()).map_or([0.0; 2], |(size, c)| size.fit(c));
+            let v = self.cache.wagon(&self.assets, kfm, *steel, by).map(|body| {
                 let gpu = self.cache.posed(&self.assets, &body.nif, &body.model, Some(logo));
                 let (min, max) = (gpu.min.y, gpu.max.y);
-                let couplings = smr_game::model::Couplings::load(&self.assets, dummies, kfm).unwrap_or(smr_game::model::Couplings {
-                    front: max,
-                    back: min,
-                    pivots: [max * 0.6, min * 0.6],
-                });
+                let couplings = hooks.unwrap_or(smr_game::model::Couplings { front: max, back: min, pivots: [max * 0.6, min * 0.6] });
                 Rc::new(Rolling { body, gpu, couplings, turn: turn.max(1.0) })
             });
             self.vehicles.insert(key.clone(), v);
@@ -4382,32 +4391,39 @@ impl Models {
             p.logo == logo
                 && p.tender.0 == t.engine.tender
                 && p.cars.len() == t.cars.len()
-                && p.cars.iter().zip(&t.cars).all(|(p, c)| p.0 == c.good && p.1 == *c.body.as_ref().map_or(&t.engine.car, |b| &b.style))
+                && p.cars.iter().zip(&t.cars).all(|(p, c)| {
+                    p.good == c.good && p.style == *c.body.as_ref().map_or(&t.engine.car, |b| &b.style) && p.steel == steel::Size::of(c)
+                })
         };
         if let Some(p) = self.pulled.get(&t.id).filter(same) {
-            return Some((p.tender.1.clone(), p.cars.iter().map(|c| c.2.clone()).collect()));
+            return Some((p.tender.1.clone(), p.cars.iter().map(|c| c.model.clone()).collect()));
         }
         let tender = t
             .engine
             .tender
             .as_ref()
             .and_then(|n| self.tenders.iter().find(|c| c.name == *n))
-            .map(|c| (c.kfm.clone(), c.dummies.clone(), c.run_length));
+            .map(|c| (c.kfm.clone(), c.dummies.clone(), c.run_length, None));
         let car = |c: &smr_game::economy::Car| {
             let kind = self.cars.get(c.good).or(self.cars.first())?;
             let (kfm, dummies) = smr_game::world::car_variant(&self.assets, &kind.kfm, &kind.dummies, &style(c));
-            Some((kfm, dummies, kind.run_length))
+            Some((kfm, dummies, kind.run_length, steel::Size::of(c)))
         };
         let cars: Vec<_> = t.cars.iter().map(car).collect();
-        for (kfm, dummies, turn) in tender.iter().chain(cars.iter().flatten()) {
-            if !self.vehicles.contains_key(&vehicle_key(kfm, dummies, logo)) {
-                self.reads(t).then(|| self.vehicle(kfm, dummies, *turn, logo))?;
+        for files in tender.iter().chain(cars.iter().flatten()) {
+            if !self.vehicles.contains_key(&vehicle_key(files, logo)) {
+                self.reads(t).then(|| self.vehicle(files, logo))?;
             }
         }
-        let mut get = |v: Option<(String, String, f32)>| v.and_then(|(kfm, dummies, turn)| self.vehicle(&kfm, &dummies, turn, logo));
+        let mut get = |v: Option<VehicleFiles>| v.and_then(|files| self.vehicle(&files, logo));
         let tender = get(tender);
         let cars: Vec<_> = cars.into_iter().map(get).collect();
-        let known = t.cars.iter().zip(&cars).map(|(c, r)| (c.good, style(c), r.clone())).collect();
+        let known = t
+            .cars
+            .iter()
+            .zip(&cars)
+            .map(|(c, r)| PulledCar { good: c.good, style: style(c), steel: steel::Size::of(c), model: r.clone() })
+            .collect();
         self.pulled.insert(t.id, Pulled { logo, tender: (t.engine.tender.clone(), tender.clone()), cars: known });
         Some((tender, cars))
     }
@@ -4417,7 +4433,7 @@ impl Models {
         let d = d.normalize();
         let mut hit = |t: &Train| {
             let from = v3(t.pose(&game.net, t.shown).0) - o;
-            if (from - d * from.dot(d)).length() > 2500.0 {
+            if (from - d * from.dot(d)).length() > t.length().max(2500.0) {
                 return false;
             }
             let Some((tender, cars)) = self.whole(t) else { return false };
@@ -5200,7 +5216,7 @@ impl Models {
 
 /// Whether any of a train may be in view.
 fn train_near(t: &Train, game: &Game, view: &smr_game::frustum::Frustum) -> bool {
-    t.locate_past(&game.net, t.shown).is_none_or(|(piece, s)| view.sees_sphere(rail_point(game, piece, s), 2500.0))
+    t.locate_past(&game.net, t.shown).is_none_or(|(piece, s)| view.sees_sphere(rail_point(game, piece, s), t.length().max(2500.0)))
 }
 
 /// Where the first industry of this kind in the country is.
@@ -5273,7 +5289,7 @@ fn answer(line: &str, game: &mut Game, cam: &mut Cam) {
             match game.buy_train_with(engine, from, to, &goods) {
                 Ok(t) => {
                     for g in goods {
-                        let car = game.trains[t].engine.new_car(g);
+                        let car = game.new_car(&game.trains[t].engine, g);
                         game.trains[t].cars.push(smr_game::economy::Car { amount: 1.0, ..car });
                     }
                     // until it has gone its own length, or as far as the line lets it
@@ -5491,9 +5507,10 @@ fn vehicle_place(t: &Train, game: &Game, front: f32, c: &smr_game::model::Coupli
     Some((b + (a - b) * (-pb / (pf - pb)), (h, lean)))
 }
 
-/// Tenders and wagons are built per model and logo.
-fn vehicle_key(kfm: &str, dummies: &str, logo: u8) -> String {
-    format!("{kfm}|{dummies}|{logo}")
+/// Tenders and wagons are built per model, length and logo.
+fn vehicle_key((kfm, dummies, _, steel): &VehicleFiles, logo: u8) -> String {
+    let key = format!("{kfm}|{dummies}|{logo}");
+    if let Some(size) = steel { size.key(&key) } else { key }
 }
 
 /// Engine models are built per engine, skin and logo.

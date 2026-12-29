@@ -466,13 +466,17 @@ impl Train {
     /// `busy` is the track in blocks with other trains: its first leg ends elsewhere if it can, the
     /// later ones at the nearest platform, taken or not.
     pub fn new(net: &Network, engine: Engine, stops: &[usize], goods: &[usize], busy: &[PieceId]) -> Option<Self> {
+        let cars = goods.iter().map(|&g| engine.new_car(g)).collect();
+        Self::with_cars(net, engine, stops, cars, busy)
+    }
+
+    pub(crate) fn with_cars(net: &Network, engine: Engine, stops: &[usize], cars: Vec<Car>, busy: &[PieceId]) -> Option<Self> {
         if stops.len() < 2 || stops.len() > MAX_STOPS {
             return None;
         }
         let (from, to) = (stops[0], stops[1]);
         let legs = net.whole_loop_past(stops, busy).or_else(|| net.whole_loop(stops))?;
         let route = legs[0].clone();
-        let cars = goods.iter().map(|&g| engine.new_car(g)).collect();
         let mut t = Self {
             id: new_id(),
             engine,
@@ -1137,7 +1141,7 @@ impl Train {
         self.cars.iter().filter(|c| c.good == good).count()
     }
 
-    /// Another engine; the cars stay as they were built. It takes the place of the old one by the
+    /// Another engine, after any passenger and mail refit. It takes the place of the old one by the
     /// origins of their models (the distance run stays as it was), so a longer nose reaches
     /// further.
     pub fn set_engine(&mut self, engine: crate::world::Engine) {
@@ -2180,10 +2184,7 @@ mod tests {
         }
     }
 
-    /// Standing with its head near the end of the track it gets an engine with a longer nose:
-    /// neither the head nor the place it halts at goes past that end.
-    #[test]
-    fn a_new_engine_with_a_long_nose_stays_on_the_track() {
+    fn straight_line() -> Network {
         use crate::network::{Curve, Serves, Station};
         let mut net = Network::default();
         let nodes = [0.0, 1000.0, 5000.0, 6000.0].map(|x| net.add_node([x, 0.0, 0.0], 0.0));
@@ -2192,6 +2193,142 @@ mod tests {
             net.add_piece(w[0], w[1], Curve::new(a, 0.0, b, 0.0).unwrap());
         }
         net.stations = vec![Station::new("", 0, Serves::City(0)), Station::new("", 2, Serves::City(1))];
+        net
+    }
+
+    fn steel_game() -> crate::game::Game {
+        use crate::world::{CarType, Good, World};
+        let engine = Engine {
+            name: "F3".into(),
+            kfm: "EMD_F3_A.kfm".into(),
+            year: 1935,
+            car: "_v2".into(),
+            car_lens: vec![211.25, 211.5, 211.0],
+            car_backs: vec![-107.0, -108.0, -105.0],
+            ..grasshopper()
+        };
+        let mut world = World { engines: vec![engine], turns_per_month: smr_sim::MONTH_TICKS, ..Default::default() };
+        for (name, class, model) in [("Mail", 0, "Mail_Car"), ("Passengers", 1, "Passenger_Car"), ("Coal", 4, "Coal_Car")] {
+            let good = world.goods.len();
+            world.goods.push(Good {
+                name: name.into(),
+                class,
+                min_price: 1.0,
+                max_price: 2.0,
+                color: [0; 3],
+                titles: Default::default(),
+                pictures: Default::default(),
+                place: good,
+                before: good,
+            });
+            world.car_types.push(CarType {
+                name: model.into(),
+                good,
+                kfm: format!("{model}.kfm"),
+                dummies: String::new(),
+                run_length: 1.0,
+            });
+        }
+        let mut game = crate::game::Game::new(world);
+        game.net = straight_line();
+        game.calendar.year = 1935;
+        game
+    }
+
+    #[test]
+    fn steel_cars_need_both_years_and_a_matching_engine_and_car() {
+        let mut game = steel_game();
+        let mut e = game.world.engines[0].clone();
+        for model in ["EMD_F3_A.kfm", "emd_gp38_2.KFM", "4_8_4_GS_2.kfm"] {
+            e.kfm = model.into();
+            for good in [0, 1] {
+                assert_eq!(game.new_car(&e, good).body.unwrap().style, "_steel");
+            }
+            assert_eq!(game.new_car(&e, 2), e.new_car(2));
+        }
+        game.rules.any_year = true;
+        game.rules.long_passenger_cars = true;
+        for year in [1880, 1934] {
+            game.calendar.year = year;
+            assert_eq!(game.new_car(&e, 0), e.new_car(0));
+        }
+        game.calendar.year = 1950;
+        for other in [
+            Engine { year: 1934, ..e.clone() },
+            Engine { kfm: "P5a.kfm".into(), ..e.clone() },
+            Engine { kfm: "TGV.kfm".into(), ..e.clone() },
+            Engine { car: "_v1".into(), ..e.clone() },
+            Engine { car: "_local".into(), ..e.clone() },
+        ] {
+            assert_eq!(game.new_car(&other, 1), other.new_car(1));
+        }
+        game.world.car_types[1].kfm = "Coach.kfm".into();
+        assert_eq!(game.new_car(&e, 1), e.new_car(1));
+        assert_eq!(game.new_car(&e, 2), e.new_car(2));
+    }
+
+    #[test]
+    fn platform_lengths_use_the_cars_kept_at_each_stop() {
+        let mut game = steel_game();
+        let e = &game.world.engines[0];
+        game.rules.long_passenger_cars = true;
+        let long = game.new_car(e, 1);
+        game.rules.long_passenger_cars = false;
+        let short = game.new_car(e, 1);
+        let mut t = Train::with_cars(&game.net, e.clone(), &[0, 1], vec![long, short], &[]).unwrap();
+        t.plan = [2, 1].map(|count| StopPlan { cars: vec![1; count], wait_full: false }).into();
+        let mut after = game.length_after(&t);
+        assert_eq!(after(0), t.length());
+        assert_eq!(after(1), t.engine_len() + 211.5);
+        assert_eq!(after(0), t.engine_len() + 423.0);
+    }
+
+    #[test]
+    fn steel_cars_keep_their_length_until_an_engine_change() {
+        let mut game = steel_game();
+        let e = &game.world.engines[0];
+        game.rules.any_year = true;
+        game.calendar.year = 1880;
+        let old = game.new_car(e, 0);
+        game.calendar.year = 1935;
+        let mut mail = game.new_car(e, 0);
+        mail.amount = 0.5;
+        game.rules.long_passenger_cars = true;
+        let passenger = game.new_car(e, 1);
+        let coal = Engine { car: "_v1".into(), ..e.clone() }.new_car(2);
+        let t = Train::with_cars(&game.net, e.clone(), &[0, 1], vec![mail, passenger, old, coal.clone()], &[]).unwrap();
+        assert_eq!((t.car_len(&t.cars[0]), t.car_back(&t.cars[0])), (211.25, -107.0));
+        assert_eq!((t.car_len(&t.cars[1]), t.car_back(&t.cars[1])), (300.0, -150.0));
+        assert_eq!(t.length(), t.engine_len() + 933.5);
+        assert_eq!(t.long, t.length());
+        game.trains.push(t);
+        game.calendar.year = 1960;
+        let path = std::path::PathBuf::from(format!("steel-{}.json", std::process::id()));
+        game.save_game(&path).unwrap();
+        let mut loaded = crate::game::Game::load_game(game.world.clone(), &path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(loaded.trains[0].cars, game.trains[0].cars);
+        assert_eq!(loaded.trains[0].cars[2].body.as_ref().unwrap().style, "_v2");
+        assert!(loaded.rules.long_passenger_cars);
+        loaded.players[0].cash = 100_000;
+        loaded.upgrade_train(0, 0).unwrap();
+        let t = &loaded.trains[0];
+        assert_eq!(t.length(), t.engine_len() + 1111.0);
+        assert_eq!(t.cars[2].body.as_ref().unwrap().style, "_steel");
+        assert_eq!(t.cars[0].amount, 0.5);
+        assert_eq!(t.cars[3], coal);
+        loaded.world.engines[0].car = "_TGV".into();
+        loaded.upgrade_train(0, 0).unwrap();
+        let t = &loaded.trains[0];
+        assert!(t.cars[..3].iter().all(|c| c.body.as_ref().unwrap().style == "_TGV"));
+        assert_eq!(t.cars[3], coal);
+    }
+
+    /// Standing with its head near the end of the track it gets an engine with a longer nose:
+    /// neither the head nor the place it halts at goes past that end.
+    #[test]
+    fn a_new_engine_with_a_long_nose_stays_on_the_track() {
+        let net = straight_line();
         let mut t = Train::new(&net, grasshopper(), &[0, 1], &[], &[]).unwrap();
         let end = t.total();
         t.serving = Some(TURN_TIME);

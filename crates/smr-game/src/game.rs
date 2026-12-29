@@ -1105,6 +1105,33 @@ impl Game {
             })
     }
 
+    /// Cars already on a train keep the style and hookups they had when added.
+    pub fn new_car(&self, engine: &Engine, good: usize) -> crate::economy::Car {
+        let mut car = engine.new_car(good);
+        let style = engine.passenger_style(self.calendar.year);
+        if style != engine.car
+            && self.standard_coach(good)
+            && let Some(body) = &mut car.body
+        {
+            body.style = style.to_string();
+            if style == crate::steel::STYLE && self.rules.long_passenger_cars {
+                (body.len, body.back) = (crate::steel::LONG, -crate::steel::LONG * 0.5);
+            }
+        }
+        car
+    }
+
+    /// A map may give even the ordinary passenger and mail goods its own models.
+    pub(crate) fn standard_coach(&self, good: usize) -> bool {
+        let Some(g) = self.world.goods.get(good) else { return false };
+        let model = match g.name.as_str() {
+            "Passengers" => "Passenger_Car.kfm",
+            "Mail" => "Mail_Car.kfm",
+            _ => return false,
+        };
+        self.world.car_types.iter().find(|c| c.good == good).is_some_and(|c| c.kfm.eq_ignore_ascii_case(model))
+    }
+
     /// One action at the stop train `i` stands at:
     /// unload a car, drop a car the stop's list has no place for (with its cargo), add a missing
     /// one, put one in the station's queue for loading. Once there was nothing to unload or drop, that
@@ -1143,7 +1170,7 @@ impl Game {
                 } else if some && self.pull_up(i) {
                     return true;
                 } else if let Some(g) = add {
-                    let car = self.trains[i].engine.new_car(g);
+                    let car = self.new_car(&self.trains[i].engine, g);
                     self.trains[i].cars.push(car);
                     self.trains[i].unlisted = false;
                     true
@@ -1806,7 +1833,9 @@ impl Game {
             return Ok(0);
         }
         let cost = asked.unwrap_or_else(|| self.transfer_cost(i, stops));
-        let mut t = Train::new(&self.net, self.trains[i].engine.clone(), stops, &plan[0].cars, &self.taken_track(Some(i)))
+        let engine = &self.trains[i].engine;
+        let cars = plan[0].cars.iter().map(|&g| self.new_car(engine, g)).collect();
+        let mut t = Train::with_cars(&self.net, engine.clone(), stops, cars, &self.taken_track(Some(i)))
             .ok_or_else(|| anyhow::anyhow!("The stops are not connected"))?;
         self.spend("Transfer Train".to_string(), cost)?;
         t.plan = plan.to_vec();
@@ -1844,6 +1873,12 @@ impl Game {
             self.players[self.actor].book(self.calendar.year, "Trains", -cost);
             if cost != 0 {
                 self.waiting = false;
+            }
+        }
+        for k in 0..self.trains[i].cars.len() {
+            let good = self.trains[i].cars[k].good;
+            if matches!(self.world.goods[good].name.as_str(), "Passengers" | "Mail") {
+                self.trains[i].cars[k].body = self.new_car(&engine, good).body;
             }
         }
         let t = &mut self.trains[i];
@@ -2203,11 +2238,11 @@ impl Game {
         ensure!((2..=crate::train::MAX_STOPS).contains(&stops.len()), "A route needs 2 to 10 stops");
         ensure!(plan.len() == stops.len(), "One consist per stop");
         ensure!(plan.iter().all(|p| p.cars.len() <= 8), "At most 8 cars");
-        let cars = plan[0].cars.clone();
         let engine = self.world.engines.get(e).cloned().ok_or_else(|| anyhow::anyhow!("No such engine"))?;
         self.check_engine(self.actor, e)?;
         ensure!(stops.iter().all(|&s| self.net.stations[s].owner == self.actor), "Trains can only stop at your stations");
-        let mut train = Train::new(&self.net, engine, stops, &cars, &self.taken_track(None))
+        let cars = plan[0].cars.iter().map(|&g| self.new_car(&engine, g)).collect();
+        let mut train = Train::with_cars(&self.net, engine, stops, cars, &self.taken_track(None))
             .ok_or_else(|| anyhow::anyhow!("The stops are not connected"))?;
         train.owner = self.actor;
         train.slot = self.free_slot(self.actor);

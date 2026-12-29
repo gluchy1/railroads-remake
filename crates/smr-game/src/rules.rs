@@ -44,6 +44,7 @@ pub struct Rules {
     pub curves: f32,
     pub loading: f32,
     pub ageing: f32,
+    pub long_passenger_cars: bool,
     /// Trains go by the original's rules.
     pub old_ways: u8,
     /// Rivals play by the original's rules.
@@ -92,6 +93,7 @@ impl Default for Rules {
             curves: 1.0,
             loading: 1.0,
             ageing: 1.0,
+            long_passenger_cars: false,
             old_ways: 0,
             old_rivals: 0,
             choice: BEST,
@@ -239,6 +241,11 @@ pub const PAGES: [(&str, &[Row]); 4] = [
             row("Hills", "How much hills slow trains down.", Kind::One(&EFFECT, |r| &mut r.hills)),
             row("Curves", "How much curves slow trains down.", Kind::One(&EFFECT, |r| &mut r.curves)),
             row("Loading Time", "How long it takes to load and unload cars.", Kind::One(&EFFECT, |r| &mut r.loading)),
+            row(
+                "Long passenger cars",
+                "Use longer steel passenger and mail cars on new trains, when adding cars or changing engines.",
+                Kind::Check(|r| &mut r.long_passenger_cars),
+            ),
             row(
                 "Engine Wear",
                 "How fast engines wear out. Old engines are slower and cost more to maintain.",
