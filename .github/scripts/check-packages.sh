@@ -12,7 +12,7 @@ for archive in "$@"; do
   size=$(wc -c < "$archive" | tr -d '[:space:]')
   [ "$size" -lt 50000000 ] || { echo "$archive is too large for the program alone: $size bytes"; exit 1; }
   case "$archive" in
-    *-linux.tar.gz)
+    *-linux.tar.gz|*-linux-arm64.tar.gz)
       # Read the members without unpacking them onto the runner.
       python3 - "$archive" "$name" > "$all" <<'PY'
 import shutil

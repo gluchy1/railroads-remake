@@ -1,6 +1,6 @@
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| **Classic** @VERSION@ | [Download](@URL@/releases/download/@TAG@/Railroads-RE-windows.zip) | [Download](@URL@/releases/download/@TAG@/Railroads-RE-macos.zip) | [Download](@URL@/releases/download/@TAG@/Railroads-RE-linux.tar.gz) |
+| **Classic** @VERSION@ | [Download](@URL@/releases/download/@TAG@/Railroads-RE-windows.zip) | [Download](@URL@/releases/download/@TAG@/Railroads-RE-macos.zip) | [x86](@URL@/releases/download/@TAG@/Railroads-RE-linux.tar.gz), [ARM](@URL@/releases/download/@TAG@/Railroads-RE-linux-arm64.tar.gz) |
 
 You need the original game. Please follow the [**installation guide**](@URL@/blob/main/docs/getting-the-game-data.md).
 

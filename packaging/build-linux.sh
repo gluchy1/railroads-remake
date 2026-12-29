@@ -1,20 +1,25 @@
 #!/bin/sh
-# Builds and packs Railroads-RE-linux.tar.gz, on next Railroads-RE-Extended-linux.tar.gz.
-# Run it on x86_64 Linux with the ALSA development library installed.
+# Builds the native Linux package. The arm64 archive has a -linux-arm64 suffix.
+# Run it on x86_64 or aarch64 Linux with the ALSA development library installed.
 set -eu
 cd "$(dirname "$0")/.."
 . packaging/edition.sh
 . packaging/flags.sh
+case "$(uname -sm)" in
+  'Linux x86_64') arch=x86_64; suffix= ;;
+  'Linux aarch64') arch=aarch64; suffix=-arm64 ;;
+  *) echo "Build on x86_64 or aarch64 Linux." >&2; exit 1 ;;
+esac
 target=${CARGO_TARGET_DIR:-target}
 mkdir -p "$target"
 target=$(cd "$target" && pwd -P)
 add "--remap-path-prefix=$target=target"
 export CARGO_ENCODED_RUSTFLAGS="$flags"
-triple=x86_64-unknown-linux-gnu
+triple=$arch-unknown-linux-gnu
 rustup target add "$triple"
 cargo build --locked --release -p smr-game --bin smr-game --target "$triple"
 
-pkg="$target/pkg-linux"; archive="$name-linux.tar.gz"
+pkg="$target/pkg-linux$suffix"; archive="$name-linux$suffix.tar.gz"
 rm -rf "$pkg" "$archive"; mkdir "$pkg"
 install -m 755 "$target/$triple/release/smr-game" "$pkg/$name"
 cp LICENSE THIRD-PARTY-NOTICES.txt packaging/README.txt "$pkg/"
