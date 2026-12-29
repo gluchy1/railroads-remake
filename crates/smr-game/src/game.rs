@@ -1159,7 +1159,9 @@ impl Game {
         let starting = self.trains[i].arrivals == 0 || self.trains[i].begun;
         let ends = self.trains[i].loop_ends();
         let empties = !taken && !starting && !self.trains[i].emptied;
-        if empties && self.trains[i].first_move != 0.0 && self.has_to_empty(i) && self.pull_up(i) {
+        let moves = self.trains[i].first_move != 0.0 || self.trains[i].pulls_up(&self.net);
+        if empties && moves && self.has_to_empty(i) && self.pull_up(i) {
+            (self.trains[i].leg_sum, self.trains[i].leg_steps) = (0.0, 0);
             return true;
         }
         let unloads = empties && (self.deliver(i) > 0 || self.drop_surplus_car(i));
@@ -1283,8 +1285,8 @@ impl Game {
     }
 
     /// At an annex, move on so that the next car stands under the loader, or back at once when its
-    /// list of cars has changed meanwhile; elsewhere a new train goes to its place, and one whose place
-    /// a new route has moved. True when it has to.
+    /// list of cars has changed meanwhile, before a car is emptied or dropped as well; elsewhere a new
+    /// train goes to its place, and one whose place a new route has moved. True when it has to.
     fn pull_up(&mut self, i: usize) -> bool {
         let lead = self.lead(i);
         let t = &mut self.trains[i];
@@ -5049,6 +5051,34 @@ pub(crate) mod tests {
         let place = g.trains[0].dist;
         g.trains[0].plan[1].cars = vec![good];
         steps_until(&mut g, |t| t.arrivals == 1 && t.cars.len() == 1 && t.dist < place - 20.0);
+    }
+
+    /// A list of cars that comes only after the train has: it pulls up to its new place before the
+    /// next car is dropped there, as slowly as it comes to any stop.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_at_an_annex_pulls_up_before_it_drops_a_car() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        let (sa, sb, good) = g.demo_freight(None).unwrap();
+        g.buy_train(sb, sa, &[good; 3]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == sa && t.under_way());
+        g.trains[0].turns = Some(false);
+        g.trains[0].cars = (0..3).map(|_| g.trains[0].engine.new_car(good)).collect();
+        g.trains[0].plan[1].cars.clear();
+        steps_until(&mut g, |t| t.arrivals == 1 && t.cars.len() == 2);
+        let place = g.trains[0].dist;
+        g.trains[0].plan[1].cars = vec![good];
+        let mut last = 0.0;
+        while g.trains[0].cars.len() == 2 {
+            let was = g.trains[0].dist;
+            g.step();
+            let t = &g.trains[0];
+            if t.dist > was {
+                last = t.target;
+            }
+        }
+        assert!(g.trains[0].dist > place + 40.0, "{} {place}", g.trains[0].dist);
+        assert!(last > 0.0 && last < 8.0, "{last}");
     }
 
     /// Where a train halts at an annex goes by the list of cars as it is in every step,
