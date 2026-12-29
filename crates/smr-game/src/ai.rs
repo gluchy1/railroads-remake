@@ -2235,6 +2235,17 @@ impl Game {
         }
     }
 
+    /// No depot fits at `top` for station `o`: nearer than 487.5 to it or 97.5 to its track, how much
+    /// higher or lower they lie counted in.
+    fn ai_spot_taken(&self, o: usize, top: [f32; 3]) -> bool {
+        let far = |b: [f32; 3]| (b[0] - top[0]).hypot(b[1] - top[1]).hypot(b[2] - top[2]);
+        let nearest = |t: usize| {
+            let c = &self.net.pieces[t].curve;
+            c.point_at(crate::network::closest_arc(c, [top[0], top[1]]).0)
+        };
+        far(self.net.station_centre(o)) < 5.0 * CLEAR || self.net.station_tracks(o).iter().any(|&t| far(nearest(t)) < CLEAR)
+    }
+
     /// A depot at place `q` for a line from point `p` heading `h`: 600 and
     /// 100 per level beside its middle, on the side the line comes from, else the other one,
     /// else in front; at two thirds of 1000 units of straight track that point away from a
@@ -2266,11 +2277,7 @@ impl Game {
             let (w, _) = way(v, top);
             let at = [top[0] - w[0] * 1000.0 / 3.0, top[1] - w[1] * 1000.0 / 3.0];
             let near = [top[0] - w[0] * 1000.0, top[1] - w[1] * 1000.0];
-            let taken = others.iter().any(|&o| {
-                let b = self.net.station_centre(o);
-                (b[0] - top[0]).hypot(b[1] - top[1]) < 5.0 * CLEAR
-                    || self.net.station_tracks(o).iter().any(|&t| crate::network::closest_arc(&self.net.pieces[t].curve, top).1 < CLEAR)
-            });
+            let taken = others.iter().any(|&o| self.ai_spot_taken(o, [top[0], top[1], d[2]]));
             let Ok([z, over]) = self.ai_platform_heights([near, top]) else { continue };
             let turn = crate::network::heading_of(top[0] - near[0], top[1] - near[1]);
             let [from, to] = [(near, -CLEAR), (top, CLEAR)].map(|(e, by)| [e[0] + w[0] * by, e[1] + w[1] * by]);
@@ -3076,6 +3083,25 @@ mod tests {
         assert_eq!(pick(&mut g), Some(b));
         g.players[1].cash = 4 * 400_000;
         assert_eq!(pick(&mut g), Some(a));
+    }
+
+    /// A station high above a place or far below it leaves the ground there free.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_station_at_another_height_takes_no_room_from_a_depot() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.players[0].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        let c = g.net.station_centre(0);
+        let high = g.net.pieces[g.net.stations[0].piece].curve.point(0.5)[2];
+        let far = |by: f32| (0..8).map(|k| k as f32 * std::f32::consts::FRAC_PI_4).map(move |a| [c[0] + by * a.cos(), c[1] + by * a.sin()]);
+        assert!(far(400.0).all(|p| g.ai_spot_taken(0, [p[0], p[1], c[2]])));
+        assert!(!far(400.0).any(|p| g.ai_spot_taken(0, [p[0], p[1], high.max(c[2]) + 600.0])));
+        // beside its platform's end the track counts, by its own height too
+        let k = &g.net.pieces[g.net.stations[0].piece];
+        let end = if g.net.nodes[k.a].pieces.len() == 1 { k.curve.point(0.0) } else { k.curve.point(1.0) };
+        assert!((end[0] - c[0]).hypot(end[1] - c[1]) > 487.5);
+        assert!(g.ai_spot_taken(0, end) && !g.ai_spot_taken(0, [end[0], end[1], end[2] + 100.0]));
     }
 
     /// Ours: where no line leaves a station any more, one leaves from a depot beside it.
