@@ -78,7 +78,6 @@ To create your own mod, see the [**modding guide**](docs/modding.md).
 - No multiplayer
 - No guided tutorial
 - English only
-- GOG version not tested
 - No holiday map and no films with the Mac version
 
 ## Copyright
