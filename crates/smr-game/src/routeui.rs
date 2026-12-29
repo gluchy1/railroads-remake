@@ -74,6 +74,12 @@ fn row_rect(k: usize) -> Rect {
     Rect::new(x0, 113.0 + k as f32 * h, x1 - x0, h)
 }
 
+/// The width of a car in a stop's row, twice its height: eight of them and the engine fill the row, but
+/// not so large that its lower edge cuts them off, as on a wide screen of the original.
+fn car_width(row: Rect) -> f32 {
+    ((row.w - 10.0) / 9.0).min(2.0 * (row.h - 28.0)).max(16.0).floor()
+}
+
 /// The y of what stands under the stops.
 fn below() -> f32 {
     row_rect(MAX_STOPS).y + 20.0
@@ -808,8 +814,7 @@ fn draw_side(game: &Game, d: &BuyDialog, tex: &mut ui::UiTex, hover: Option<Rout
             continue;
         };
         ui::bright(&format!("{}. {}", k + 1, game.station_label(s)), b.x + 11.0, b.y + 19.0);
-        // eight cars fill the row, which cuts them off below
-        let unit = ((b.w - 10.0) / 9.0).floor();
+        let unit = car_width(b);
         clip(Some(Rect::new(b.x, b.y, b.w, b.h - 2.0)));
         engine_icon(tex, b.x + 10.0, b.y + 24.0, unit);
         for (i, &g) in d.plan[k].cars.iter().enumerate() {
@@ -1078,6 +1083,15 @@ fn draw_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cars_of_a_stop_are_whole() {
+        // the rows of windows 1024x768, 1280x900, 1600x900 and 2560x1369
+        for (w, h) in [(249.0, 48.0), (373.0, 50.0), (693.0, 50.0), (1184.0, 50.0)] {
+            let car = car_width(Rect::new(0.0, 0.0, w, h));
+            assert!(24.0 + car * 0.5 <= h - 2.0 && 10.0 + 9.0 * car <= w, "{w}x{h}: {car}");
+        }
+    }
 
     #[test]
     fn six_goods_of_a_stop_are_seen_at_once() {
