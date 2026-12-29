@@ -1740,7 +1740,7 @@ impl Game {
             }
         }
         // ours: one no train could run as a whole is not considered (a train is bought instead)
-        (stops.len() < crate::train::MAX_STOPS && self.net.whole_loop(&stops).is_some()).then_some(stops)
+        (stops.len() < crate::train::MAX_STOPS && self.net.finds_loop(&stops)).then_some(stops)
     }
 
     /// Job 2: while it has a Depot, the Depot or Station with the most trains

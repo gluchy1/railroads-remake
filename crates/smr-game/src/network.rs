@@ -20,6 +20,8 @@ pub type Way = Vec<(PieceId, bool)>;
 /// the platforms from which so many stops cannot be run.
 #[derive(Default)]
 struct Known {
+    /// Ways the original would not find count too.
+    any: bool,
     ways: std::collections::HashMap<(PieceId, PieceId), Option<(f32, Way)>>,
     hopeless: std::collections::HashSet<(usize, PieceId)>,
 }
@@ -1818,7 +1820,7 @@ impl Network {
         if goals.contains(&here) {
             return Some(self.along(s0, s1, here));
         }
-        self.search(&[(here, true), (here, false)], &goals)
+        self.nearest(&[(here, true), (here, false)], &goals)
     }
 
     /// Routes of a loop leg by leg from platform `at` of station `s0`: at each stop
@@ -1826,7 +1828,26 @@ impl Network {
     /// Where the track it comes from is on the next station's list, only that one. Tracks in
     /// `busy` do not count at the first of them.
     pub fn plan_stops(&self, s0: usize, at: PieceId, stops: &[usize], busy: &[PieceId]) -> Option<Vec<Way>> {
+        self.plan_known(s0, at, stops, busy)
+            .or_else(|| self.plan_rest((s0, at), stops, busy, &mut Known { any: true, ..Default::default() }))
+    }
+
+    /// The same by the ways the original finds, see `finds`.
+    pub fn plan_known(&self, s0: usize, at: PieceId, stops: &[usize], busy: &[PieceId]) -> Option<Vec<Way>> {
         self.plan_rest((s0, at), stops, busy, &mut Default::default())
+    }
+
+    pub fn plan_by(&self, s0: usize, at: PieceId, stops: &[usize], busy: &[PieceId], any: bool) -> Option<Vec<Way>> {
+        if any { self.plan_stops(s0, at, stops, busy) } else { self.plan_known(s0, at, stops, busy) }
+    }
+
+    /// The original finds this way to a platform. It goes by a table that knows one way from the
+    /// platform to every track, the shortest, whichever end that comes in by, so a way that
+    /// passes a track in the other direction than that one is none to it.
+    pub fn finds(&self, way: &[(PieceId, bool)]) -> bool {
+        let [(from, _), between @ .., (to, on)] = way else { return true };
+        let (_, dist, _) = self.explore(&[(*to, !on)], |p, _| p == *from);
+        between.iter().all(|&(p, on)| dist[p][!on as usize] <= dist[p][on as usize])
     }
 
     /// The whole loop of a route: from each platform of the first stop in turn, the
@@ -1838,6 +1859,15 @@ impl Network {
 
     /// The same without the tracks in `busy` at the second stop.
     pub fn whole_loop_past(&self, stops: &[usize], busy: &[PieceId]) -> Option<Vec<Way>> {
+        self.shortest_loop(stops, busy, false).or_else(|| self.shortest_loop(stops, busy, true))
+    }
+
+    /// The original finds a whole loop of these stops.
+    pub fn finds_loop(&self, stops: &[usize]) -> bool {
+        self.shortest_loop(stops, &[], false).is_some()
+    }
+
+    fn shortest_loop(&self, stops: &[usize], busy: &[PieceId], any: bool) -> Option<Vec<Way>> {
         let [first, second, ..] = *stops else { return None };
         let mut rest = stops[1..].to_vec();
         if rest.last() != Some(&first) {
@@ -1846,7 +1876,7 @@ impl Network {
         rest.push(second);
         let mut best: Option<(f32, Vec<Way>)> = None;
         for at in self.station_tracks(first) {
-            let Some(legs) = self.plan_stops(first, at, &rest, busy) else { continue };
+            let Some(legs) = self.plan_rest((first, at), &rest, busy, &mut Known { any, ..Default::default() }) else { continue };
             let long = self.pieces[at].curve.length + legs.iter().map(|l| self.way_length(l)).sum::<f32>();
             if best.as_ref().is_none_or(|b| long < b.0) {
                 best = Some((long, legs));
@@ -1876,7 +1906,7 @@ impl Network {
         for t in tracks.into_iter().filter(|t| !busy.contains(t)) {
             let way = known.ways.entry((at, t)).or_insert_with(|| {
                 let way = self.search(&[(at, true), (at, false)], &[t])?;
-                Some((self.way_length(&way), way))
+                (known.any || self.finds(&way)).then(|| (self.way_length(&way), way))
             });
             if let Some((len, _)) = way {
                 ways.push((*len, t));
@@ -1952,6 +1982,18 @@ impl Network {
         }
         path.reverse();
         Some(path)
+    }
+
+    /// The way from `starts` to the one of `goals` with the least track on it. (`search` counts most
+    /// pieces twice, so among several goals it may end at another.)
+    pub fn nearest(&self, starts: &[(PieceId, bool)], goals: &[PieceId]) -> Option<Vec<(PieceId, bool)>> {
+        self.nearest_found(starts, goals, true)
+    }
+
+    /// The same, by ways the original does not find too (`any`) or only by those it does.
+    pub fn nearest_found(&self, starts: &[(PieceId, bool)], goals: &[PieceId], any: bool) -> Option<Vec<(PieceId, bool)>> {
+        let ways = goals.iter().filter_map(|&g| self.search(starts, &[g])).filter(|w| any || self.finds(w));
+        ways.min_by(|a, b| self.way_length(a).total_cmp(&self.way_length(b)))
     }
 
     /// What every piece keeps free: 85 beside open track, 165 beside a bridge and

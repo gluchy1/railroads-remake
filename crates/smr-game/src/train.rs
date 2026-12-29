@@ -723,12 +723,7 @@ impl Train {
     /// The way it is on has been planned anew: past its platform it leads on as the track lies now.
     /// Track its head stands on already stays.
     fn lengthen(&mut self, net: &Network) {
-        let (at, stop) = (self.way_end(net), self.ahead());
-        let (mut head, mut end) = (0, self.piece_len(net, 0));
-        while end < self.dist && head + 1 < self.route.len() {
-            head += 1;
-            end += self.piece_len(net, head);
-        }
+        let stop = self.ahead();
         // (the last leg of the loop has none after it yet)
         let then = if stop == 0 {
             None
@@ -737,7 +732,18 @@ impl Train {
         } else {
             self.next_route(net)
         };
-        let past = self.past(net, &self.route[..=at], stop, then.as_ref());
+        self.lengthen_by(net, then.as_ref());
+    }
+
+    /// The same with `then` as the leg after it.
+    fn lengthen_by(&mut self, net: &Network, then: Option<&(usize, Vec<(PieceId, bool)>)>) {
+        let (at, stop) = (self.way_end(net), self.ahead());
+        let (mut head, mut end) = (0, self.piece_len(net, 0));
+        while end < self.dist && head + 1 < self.route.len() {
+            head += 1;
+            end += self.piece_len(net, head);
+        }
+        let past = self.past(net, &self.route[..=at], stop, then);
         self.route.truncate(head.max(at) + 1);
         for (k, on) in (at + 1..).zip(past) {
             if self.route.get(k) != Some(&on) {
@@ -904,6 +910,18 @@ impl Train {
         at: PieceId,
         busy: &[PieceId],
     ) -> Option<std::collections::VecDeque<(usize, Vec<(PieceId, bool)>)>> {
+        self.plan_loop_by(net, leg, at, busy, true)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn plan_loop_by(
+        &self,
+        net: &Network,
+        leg: usize,
+        at: PieceId,
+        busy: &[PieceId],
+        any: bool,
+    ) -> Option<std::collections::VecDeque<(usize, Vec<(PieceId, bool)>)>> {
         let here = self.stops[leg];
         let legs: Vec<usize> = (leg + 1..=self.stops.len()).map(|k| k % self.stops.len()).collect();
         let mut stops: Vec<usize> = legs.iter().map(|&k| self.stops[k]).collect();
@@ -917,7 +935,7 @@ impl Train {
         }
         let n = stops.len();
         stops.push(self.stops[1]);
-        Some(legs.into_iter().zip(net.plan_stops(here, at, &stops, busy)?.into_iter().take(n)).collect())
+        Some(legs.into_iter().zip(net.plan_by(here, at, &stops, busy, any)?.into_iter().take(n)).collect())
     }
 
     /// The next leg leaves the way the train came in, so it turns round before cars are added
@@ -1007,7 +1025,7 @@ impl Train {
         if self.turned || head <= at || self.route[at..=head].iter().zip(way).all(|(a, b)| a == b) {
             return None;
         }
-        let on = net.search(&[self.route[head]], &net.station_tracks(self.stops[next]))?;
+        let on = net.nearest(&[self.route[head]], &net.station_tracks(self.stops[next]))?;
         Some([&self.route[at..head], &on].concat())
     }
 
@@ -1505,7 +1523,8 @@ impl Train {
     pub fn try_reroute(&mut self, net: &Network, i: usize, free: impl Fn(PieceId) -> bool) -> Option<bool> {
         let k = (i + 1..=self.way_end(net)).find(|&k| !free(self.route[k].0))?;
         let ahead = self.ahead();
-        let goals = self.good_platforms(net, net.station_tracks(self.stops[ahead]).into_iter().filter(|&p| free(p)).collect());
+        let sure = self.goes_on_from(net, self.route[self.way_end(net)].0, false);
+        let goals = self.good_platforms(net, net.station_tracks(self.stops[ahead]).into_iter().filter(|&p| free(p)).collect(), sure);
         let mut tried = None;
         for j in (i + 1..=k).rev() {
             let Some(other) = net.other_branch(self.route[j - 1], self.route[j].0) else { continue };
@@ -1513,7 +1532,7 @@ impl Train {
             if !free(other.0) || self.route[i + 1..j].contains(&other) {
                 continue;
             }
-            let path = if goals.contains(&other.0) { Some(vec![other]) } else { net.search(&[other], &goals) };
+            let path = if goals.contains(&other.0) { Some(vec![other]) } else { net.nearest_found(&[other], &goals, !sure) };
             if let Some(path) = path {
                 let stands = self.turned.then_some(self.limit);
                 self.route.truncate(j);
@@ -1543,12 +1562,12 @@ impl Train {
         let (at, next) = (self.at_stop(net), self.beyond_engine(net));
         if self.serving.is_none() && !self.turned && next < at {
             let from = self.route[next];
-            let goals: Vec<_> = net.station_tracks(self.stations[1]).into_iter().filter(|&p| self.runs_on_from(net, p)).collect();
+            let goals = self.run_on_platforms(net, &net.station_tracks(self.stations[1]));
             let empty: Vec<_> = goals.iter().copied().filter(|&p| free(p)).collect();
             let way = if goals.contains(&from.0) {
                 Some(vec![from])
             } else {
-                net.search(&[from], &empty).or_else(|| net.search(&[from], &goals))
+                net.nearest(&[from], &empty).or_else(|| net.nearest(&[from], &goals))
             };
             let Some(way) = way else { return false };
             self.route.truncate(next);
@@ -1595,21 +1614,37 @@ impl Train {
 
     /// Those of `tracks` the rest of the loop can be run from, or all when it cannot
     /// as it is (plans on to the end of the loop).
-    fn good_platforms(&self, net: &Network, tracks: Vec<PieceId>) -> Vec<PieceId> {
-        let good: Vec<_> = tracks.iter().copied().filter(|&p| self.runs_on_from(net, p)).collect();
+    /// With `sure` only by ways the original finds.
+    fn good_platforms(&self, net: &Network, tracks: Vec<PieceId>, sure: bool) -> Vec<PieceId> {
+        let good = |any: bool| tracks.iter().copied().filter(|&p| self.goes_on_from(net, p, any)).collect();
+        if sure {
+            return good(false);
+        }
+        let good: Vec<_> = good(true);
         if good.is_empty() && !self.loop_goes_on(net) { tracks } else { good }
     }
 
     /// The platforms of `stop`, the one ahead, that let it run on, or all of them when none does.
     fn platforms_to_run_on(&self, net: &Network, stop: usize) -> Vec<PieceId> {
         let tracks = net.station_tracks(stop);
-        let good: Vec<_> = tracks.iter().copied().filter(|&p| self.runs_on_from(net, p)).collect();
+        let good = self.run_on_platforms(net, &tracks);
         if good.is_empty() { tracks } else { good }
+    }
+
+    /// Those of `tracks` the loop can be run on from, by ways the original finds if there are any.
+    fn run_on_platforms(&self, net: &Network, tracks: &[PieceId]) -> Vec<PieceId> {
+        let by = |any: bool| tracks.iter().copied().filter(|&p| self.goes_on_from(net, p, any)).collect::<Vec<_>>();
+        Some(by(false)).filter(|good| !good.is_empty()).unwrap_or_else(|| by(true))
     }
 
     /// The rest of the loop can be run from platform `at` of the stop its way leads to; where that
     /// is the first stop again, the loop after it.
     fn runs_on_from(&self, net: &Network, at: PieceId) -> bool {
+        self.goes_on_from(net, at, true)
+    }
+
+    /// The same, by ways the original does not find too (`any`) or only by those it does.
+    fn goes_on_from(&self, net: &Network, at: PieceId, any: bool) -> bool {
         let leg = self.ahead();
         if leg + 1 == self.stops.len() && self.stops[0] == self.stops[leg] {
             let mut rest = self.stops[1..].to_vec();
@@ -1617,9 +1652,9 @@ impl Train {
                 rest.push(self.stops[0]);
             }
             rest.push(self.stops[1]);
-            return net.plan_stops(self.stops[0], at, &rest, &[]).is_some();
+            return net.plan_by(self.stops[0], at, &rest, &[], any).is_some();
         }
-        self.plan_loop(net, leg, at).is_some()
+        self.plan_loop_by(net, leg, at, &[], any).is_some()
     }
 
     /// Index in the route of the piece at route distance `d`.
@@ -1781,7 +1816,13 @@ impl Train {
             (t.leg_sum, t.leg_steps) = (0.0, 0);
             t.state = TrainState::Running;
         }
-        t.lengthen(net);
+        // (this one leg is laid by itself: none of the track of the one after it is joined to it. On its
+        // platform already it gets the track behind that instead, so as much room: ours lies ahead)
+        if here == goal {
+            t.lengthen(net)
+        } else {
+            t.lengthen_by(net, None)
+        }
         if stays && self.at_annex(net) && t.route[t.at_stop(net)] == self.route[self.at_stop(net)] {
             t.measure(net);
             t.limit += t.dist - self.dist;
@@ -1888,7 +1929,7 @@ impl Train {
             let from = path.pop().unwrap_or(cur);
             if all.contains(&from.0) {
                 path.push(from);
-            } else if let Some(p) = net.search(&[from], &empty).or_else(|| net.search(&[from], &all)) {
+            } else if let Some(p) = net.nearest(&[from], &empty).or_else(|| net.nearest(&[from], &all)) {
                 path.extend(p);
             } else if gone {
                 return false;
@@ -1951,6 +1992,79 @@ mod tests {
             let back = hsv_to_rgb(rgb_to_hsv(c));
             assert!((0..3).all(|k| back[k].abs_diff(c[k]) <= 2), "{c:?} -> {back:?}");
         }
+    }
+
+    /// A balloon loop with two platforms where it closes: the one on the loop, and a dead end off
+    /// it that is nearer for a train coming the long way round. The way back from the dead end
+    /// runs along track that is nearer from home by its other end, so the original does not find
+    /// it, and a detour leads to the platform on the loop.
+    #[test]
+    fn a_detour_ends_where_the_original_finds_a_way_back() {
+        use crate::network::{Curve, Network, Serves, Station};
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let mut net = Network::default();
+        let ends: [([f32; 3], f32); 9] = [
+            ([-1000.0, 0.0, 0.0], 0.0),
+            ([0.0, 0.0, 0.0], 0.0),
+            ([600.0, -200.0, 0.0], 0.0),
+            ([1600.0, -200.0, 0.0], 0.0),
+            ([2600.0, 300.0, 0.0], FRAC_PI_2),
+            ([700.0, 300.0, 0.0], 0.0),
+            ([2000.0, 2000.0, 0.0], 0.0),
+            ([2600.0, 1400.0, 0.0], -FRAC_PI_2),
+            ([3800.0, -100.0, 0.0], 0.0),
+        ];
+        let nodes = ends.map(|(p, h)| net.add_node(p, h));
+        let mut lay = |a: usize, b: usize, turned: [f32; 2]| {
+            let ((p, h), (q, k)) = (ends[a], ends[b]);
+            net.add_piece(nodes[a], nodes[b], Curve::new(p, h + turned[0], q, k + turned[1]).unwrap())
+        };
+        let home = lay(0, 1, [0.0; 2]);
+        let short = lay(1, 2, [0.0; 2]);
+        let on_loop = lay(2, 3, [0.0; 2]);
+        lay(3, 4, [0.0; 2]);
+        let long = lay(1, 5, [0.0; 2]);
+        lay(5, 6, [0.0; 2]);
+        lay(6, 7, [0.0; 2]);
+        lay(7, 4, [0.0, PI]);
+        let dead_end = lay(4, 8, [PI, 0.0]);
+        for (piece, extra) in [(home, vec![]), (on_loop, vec![dead_end])] {
+            net.stations.push(Station { extra, ..Station::new("", piece, Serves::City(0)) });
+        }
+        let to = |goal: usize| net.search(&[(long, true)], &[goal]).unwrap();
+        assert!(net.nearest(&[(long, true)], &[on_loop, dead_end]) == Some(to(dead_end)));
+        let back = net.search(&[(dead_end, true), (dead_end, false)], &[home]).unwrap();
+        assert!(back.iter().any(|r| r.0 == long) && !net.finds(&back) && net.finds(&to(on_loop)) && net.finds(&to(dead_end)));
+        assert!(net.plan_known(1, dead_end, &[0, 1], &[]).is_none() && net.plan_stops(1, dead_end, &[0, 1], &[]).is_some());
+        let mut t = Train::new(&net, grasshopper(), &[0, 1], &[], &[]).unwrap();
+        assert!(t.route().iter().any(|r| r.0 == short));
+        assert_eq!(t.try_reroute(&net, 0, |p| p != short), Some(true));
+        assert!(t.route().iter().any(|r| r.0 == long));
+        assert_eq!(t.route()[t.way_end(&net)].0, on_loop);
+    }
+
+    /// Track of the leg after it is joined to a leg that goes on the same way, past the switch
+    /// behind the platform. A leg laid anew because the route changed on the way gets none.
+    #[test]
+    fn a_leg_laid_on_the_way_ends_at_its_platform() {
+        use crate::network::{Curve, Network, Serves, Station};
+        let mut net = Network::default();
+        let ends = [[0.0, 0.0], [1000.0, 0.0], [3000.0, 0.0], [4000.0, 0.0], [5500.0, 200.0], [6500.0, 200.0], [5500.0, -200.0]];
+        let nodes = ends.map(|p| net.add_node([p[0], p[1], 0.0], 0.0));
+        let mut lay = |a: usize, b: usize| {
+            let at = |k: usize| [ends[k][0], ends[k][1], 0.0];
+            net.add_piece(nodes[a], nodes[b], Curve::new(at(a), 0.0, at(b), 0.0).unwrap())
+        };
+        let (first, line, second, on, third) = (lay(0, 1), lay(1, 2), lay(2, 3), lay(3, 4), lay(4, 5));
+        lay(3, 6);
+        for piece in [first, second, third] {
+            net.stations.push(Station::new("", piece, Serves::City(0)));
+        }
+        let t = Train::new(&net, grasshopper(), &[0, 1, 2], &[], &[]).unwrap();
+        let way = |t: &Train| t.route().iter().map(|r| r.0).collect::<Vec<_>>();
+        assert_eq!(way(&t), [first, line, second, on, third]);
+        let (t, _) = t.headed_for(&net, 1, second, |_| true).unwrap();
+        assert_eq!(way(&t), [first, line, second]);
     }
 
     fn grasshopper() -> Engine {
