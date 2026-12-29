@@ -1220,7 +1220,7 @@ impl Network {
     }
 
     /// Track at the target end (not crossings).
-    fn target_attached(&self, to: Target) -> Vec<Attached> {
+    pub(crate) fn target_attached(&self, to: Target) -> Vec<Attached> {
         match to {
             Target::Node(n) => self.attached_node(n),
             Target::Piece(q, s) => self.attached(q, s),
@@ -1228,8 +1228,27 @@ impl Network {
         }
     }
 
+    /// Where on the track `to` is.
+    pub(crate) fn place_of(&self, to: Target) -> [f32; 3] {
+        match to {
+            Target::Node(n) => self.nodes[n].pos,
+            Target::Piece(q, s) => self.pieces[q].curve.point_at(s),
+            Target::Turned(p, z, _) | Target::At(p, z) => [p[0], p[1], z],
+            Target::Point(p) => [p[0], p[1], 0.0],
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn quote_from(&self, world: &World, start: [f32; 3], h0: f32, to: Target, year: u32, skip: &[Attached], owner: usize) -> Result<Quote> {
+    pub(crate) fn quote_from(
+        &self,
+        world: &World,
+        start: [f32; 3],
+        h0: f32,
+        to: Target,
+        year: u32,
+        skip: &[Attached],
+        owner: usize,
+    ) -> Result<Quote> {
         let (h0, back) = (wrap(h0), [start[0], start[1]]);
         let facing = owner != 0;
         // ends on existing track: arrive along its axis, through a side with room
