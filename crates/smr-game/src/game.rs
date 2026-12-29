@@ -4816,8 +4816,8 @@ mod tests {
         }
     }
 
-    /// The stop point of an annex may lie at the very end of its track: a train halts there, not
-    /// short of it, and turns on the spot.
+    /// The stop point of an annex may lie at the very end of its track: a train halts short of it
+    /// and turns there without leaving the track.
     #[test]
     #[ignore = "needs the original game"]
     fn an_annex_at_the_end_of_its_track_is_reached() {

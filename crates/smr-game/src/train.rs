@@ -590,7 +590,7 @@ impl Train {
 
     /// Where the head stands of a train `long`, centred on the stop point.
     fn centred(&self, stop: f32, long: f32) -> f32 {
-        (stop + long * 0.5 + self.skew()).min(self.track_end()).max(stop)
+        (stop + long * 0.5 + self.skew()).min(self.track_end())
     }
 
     #[cfg(test)]
@@ -797,7 +797,7 @@ impl Train {
             stop + self.into_annex(net, self.lead)
         };
         // at most 50 short of the track's end
-        self.limit = head.min(self.track_end()).max(stop);
+        self.limit = head.min(self.track_end());
     }
 
     /// The stop is an industry's annex with a car list: cars are pulled under the loader one
@@ -834,7 +834,7 @@ impl Train {
             return None;
         }
         let stop = self.stop_pos(net, self.at_stop(net), self.stations[1]);
-        Some((stop + self.into_annex(net, lead)).min(self.track_end()).max(stop))
+        Some((stop + self.into_annex(net, lead)).min(self.track_end()))
     }
 
     /// How far past the stop point of an annex the head goes: the first car to load stands 100 past
@@ -1079,7 +1079,8 @@ impl Train {
         // that track stays in the route, or the train would end up before its start
         let head = self.route_index(self.dist).max(i);
         let end = start + (i..=head).map(|k| self.piece_len(net, k)).sum::<f32>();
-        self.dist = end - self.dist + len;
+        // (halted short of an annex by the end of its track it would stand before the start)
+        self.dist = (end - self.dist + len).max(self.engine.front);
         let mut route = route;
         route.splice(0..0, self.route[i + 1..=head].iter().rev().map(|&(p, fwd)| (p, !fwd)));
         self.route = route;
@@ -2160,6 +2161,30 @@ mod tests {
         // a shorter one moves both back
         t.set_engine(Engine { front: 24.0, ..grasshopper() });
         assert_eq!((t.dist, t.limit), (end - 30.0, end - 30.0));
+    }
+
+    /// A station by the very end of its track (one cut beside it): the train halts short of the station,
+    /// as at any other end of track.
+    #[test]
+    fn a_train_halts_short_of_a_station_at_the_end_of_the_track() {
+        use crate::network::{Curve, Serves, Stand, Station};
+        let mut net = Network::default();
+        let nodes = [0.0, 1000.0, 5000.0, 6000.0].map(|x| net.add_node([x, 0.0, 0.0], 0.0));
+        for w in nodes.windows(2) {
+            let (a, b) = (net.nodes[w[0]].pos, net.nodes[w[1]].pos);
+            net.add_piece(w[0], w[1], Curve::new(a, 0.0, b, 0.0).unwrap());
+        }
+        net.stations = vec![Station::new("", 0, Serves::City(0)), Station::new("", 2, Serves::City(1))];
+        net.stations[1].stands = vec![Stand { piece: 2, t: 1.0, at: [6000.0, 0.0, 0.0] }];
+        let mut t = Train::new(&net, grasshopper(), &[0, 1], &[], &[]).unwrap();
+        for _ in 0..3000 {
+            t.step(&net);
+            if t.dist > 3000.0 && t.state != TrainState::Running {
+                break;
+            }
+        }
+        assert!(t.state != TrainState::Running);
+        assert!((t.total() - 50.0 - t.dist).abs() < 1.0, "{} of {}", t.dist, t.total());
     }
 
     #[test]
