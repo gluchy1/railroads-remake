@@ -24,18 +24,22 @@ pub struct Layout {
     /// in the original. Older saves stand on a map drawn one try short for each that found none.
     #[serde(default)]
     pub last_try: bool,
+    /// Rural industries stand only on the part of the terrain that is played on. In older saves some
+    /// may stand beyond its edge, where the camera does not go.
+    #[serde(default)]
+    pub on_map: bool,
 }
 
 impl Layout {
     /// What a save that does not say was played on.
     pub fn old() -> Self {
-        Self { exact: false, apart: false, last_try: false, ..Self::default() }
+        Self { exact: false, apart: false, last_try: false, on_map: false, ..Self::default() }
     }
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { seed: 1830, land: false, cities: false, exact: true, apart: true, last_try: true }
+        Self { seed: 1830, land: false, cities: false, exact: true, apart: true, last_try: true, on_map: true }
     }
 }
 
