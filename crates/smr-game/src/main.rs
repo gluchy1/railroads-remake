@@ -156,7 +156,7 @@ struct Cam {
     pitch: f32,
     /// Where it glides to: point, distance, heading.
     goal: (Vec2, f32, f32),
-    /// Set by hand for scripted screenshots: no limits, no gliding.
+    /// Free pitch and distance, for flight and scripted views.
     free: bool,
     /// Lowest height allowed for the eye.
     floor: f32,
@@ -187,9 +187,17 @@ impl Cam {
         format!("{} {} {} {} {} {}", self.target.x, self.target.y, self.target.z, self.dist, self.yaw, self.pitch)
     }
 
-    /// The free camera of a paused game (of version 1.1): 200 a second along the view
-    /// and across it, ten times faster with Shift or Ctrl; the left button turns it 0.15 degrees a pixel.
-    fn fly(&mut self, push: Vec2, turn: Vec2, fast: bool, dt: f32) {
+    /// Start Free Camera at the eye of the map or train camera.
+    fn for_flight(mut self) -> Self {
+        let eye = self.eye();
+        let eye = eye.truncate().extend(eye.z.max(self.floor));
+        (self.dist, self.floor, self.free) = (500.0, f32::MIN, true);
+        self.target += eye - self.eye();
+        self
+    }
+
+    /// Move along the view and across it, ten times faster with Shift or Ctrl.
+    fn fly(&mut self, push: Vec2, turn: Vec2, fast: bool, dt: f32, half: f32) {
         let eye = self.eye();
         self.yaw -= turn.x * 0.15f32.to_radians();
         self.pitch = (self.pitch + turn.y * 0.15f32.to_radians()).clamp(-1.57, 1.57);
@@ -197,6 +205,9 @@ impl Cam {
         let ahead = (self.target - eye).normalize();
         let right = self.forward2().extend(0.0).cross(Vec3::Z);
         self.target += (right * push.x + ahead * push.y) * if fast { 2_000.0 } else { 200.0 } * dt;
+        // Limit the eye, not the point it looks at, so it can still turn at the edge.
+        let at = self.eye().truncate();
+        self.target += (at.clamp(Vec2::splat(-half), Vec2::splat(half)) - at).extend(0.0);
     }
 
     /// Glide towards the goal.
@@ -1385,7 +1396,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         None
     };
     let mut drag: Option<Vec2> = None;
-    // the view the free camera goes back to, while it is on
+    // Free Camera has its own view; the map camera can still follow a train.
     let mut flying: Option<Cam> = None;
     let mut tool = Tool::Look;
     // where the left and the right button went down on the map, until they come up
@@ -1625,32 +1636,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // what is open as the frame begins: the click or key that closes it does nothing else, and
         // the map and the shortcuts have none before
         let menu = game_menu || keys_help || options_open.is_some();
-        let free_keys = !menu && era_open.is_none() && game.pending_takeover.is_none() && !game.goals.over;
+        let end_open = game.goals.over;
+        let free_keys = !menu && era_open.is_none() && game.pending_takeover.is_none() && !end_open;
         let no_buy = buy.is_none();
         let riding = lock_train && sel_train.is_some_and(|i| i < game.trains.len());
-        // Ctrl + F in a paused game: the free camera, with the interface away, and back
-        // (of version 1.1)
-        if free_keys && no_buy && !covered && paused && is_ctrl_key_pressed(KeyCode::F) {
-            flying = match flying.take() {
-                Some(before) => {
-                    cam = before;
-                    None
-                }
-                None => {
-                    let before = cam;
-                    if riding {
-                        cam = ride;
-                    }
-                    let eye = Vec3::from(cam.camera().position);
-                    (cam.dist, cam.floor) = (500.0, f32::MIN);
-                    cam.target += eye - cam.eye();
-                    tool = Tool::Look;
-                    drag = None;
-                    Some(before)
-                }
-            };
-        }
-        let map_seen = no_buy && reports.open.is_none() && flying.is_none();
+        let map_seen = no_buy && reports.open.is_none();
         let on_map = free_keys && map_seen;
         // "Jump to city." stands over the running game and has its own clicks and Esc
         let choosing = city_list.is_some();
@@ -1695,15 +1685,23 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if let Some(answer) = answer {
             city_list = None;
             if let citylist::Answer::Jump(i) = answer {
+                (flying, drag) = (None, None);
                 let p = game.world.cities[i].pos;
                 cam.goal.0 = vec2(p[0], p[1]);
                 cam.target = cam.goal.0.extend(cam.target.z);
                 cam.free = false;
             }
         }
+        // Ctrl + F changes only the view. A press begun in one view cannot finish in the other.
+        if on_map && is_ctrl_key_pressed(KeyCode::F) {
+            flying = flying.is_none().then(|| if riding { ride } else { cam }.for_flight());
+            (tool, drag, held_from, on_minimap) = (Tool::Look, None, [None; 2], false);
+        }
+        let on_ground = on_map && flying.is_none();
+        let orbit = map_seen && flying.is_none();
         // (the painting window has it wherever the mouse is)
         let out = farthest(opts.zoom_out, game.world.map_half());
-        if on_map && !painting && focus::wheel_free() {
+        if on_ground && !painting && focus::wheel_free() {
             let (cam, near) = if riding { (&mut ride, RIDE_DIST[0]) } else { (&mut cam, DIST[0]) };
             cam.goal.1 = (cam.goal.1 - BY_WHEEL * (1.0 + 5.0 * beyond(cam.goal.1)) * pace::wheel()).max(near);
         }
@@ -1714,7 +1712,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         ride.goal.1 = ride.goal.1.min(RIDE_DIST[1] * out / DIST[1]);
         // dragging with the wheel held turns the view half a degree a pixel (the right button too: ours)
         let on_alert = alert_rows.iter().any(|r| r.0.contains(mouse));
-        if map_seen
+        if orbit
             && (!(on_log || on_alert) || drag.is_some())
             && (is_mouse_button_down(MouseButton::Right) || is_mouse_button_down(MouseButton::Middle))
         {
@@ -1722,7 +1720,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 if riding { &mut ride } else { &mut cam }.turn((mouse.x - prev.x) * 0.5f32.to_radians());
             }
             drag = Some(mouse);
-        } else if flying.is_none() || !free_keys || !is_mouse_button_down(MouseButton::Left) {
+        } else if flying.is_none() {
             drag = None;
         }
         // on a Mac, Command does what Ctrl does (`keys.rs`)
@@ -1730,14 +1728,14 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
         let ctrl = cmd || is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         // Shift + X and Shift + Z come nearer and go away (of version 1.1: 50 a frame)
-        if on_map && !riding {
+        if on_ground && !riding {
             let [near, far] = keys::ZOOM.map(is_key_down);
             let away = far as i32 - near as i32;
             cam.goal.1 = (cam.goal.1 + away as f32 * 3_000.0 * (1.0 + 5.0 * beyond(cam.goal.1)) * dt).clamp(DIST[0], out);
         }
         // the view turns with Ctrl + arrows; on a Mac those switch desktops, so Option there
         let turning = if keys::MAC { is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt) || ctrl } else { ctrl };
-        if turning && map_seen {
+        if turning && orbit {
             let turn = is_key_down(KeyCode::Right) as i32 - is_key_down(KeyCode::Left) as i32;
             if riding { &mut ride } else { &mut cam }.turn(turn as f32 * 100f32.to_radians() * dt);
         }
@@ -1756,10 +1754,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 mv += r * right + f * ahead;
             }
         }
-        let mut push = if map_seen { mv * pan } else { Vec2::ZERO } + pan_by.unwrap_or_default();
+        let mut push = if orbit { mv * pan } else { Vec2::ZERO } + pan_by.unwrap_or_default();
         // the pointer at the window's edge or past it scrolls too, once it has moved
         pointer_moved |= mouse_delta_position() != Vec2::ZERO;
-        if pointer_moved && mouse_pin.is_none() && shot.is_none() && map_seen {
+        if pointer_moved && mouse_pin.is_none() && shot.is_none() && orbit {
             let [right, down] = screen::edges();
             push += (r * right - f * down) * edge;
         }
@@ -1770,21 +1768,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 cam.target = p.extend(cam.target.z);
             }
         }
-        // `--follow`: keep the first train in view
         if sel_train.is_some_and(|i| i >= game.trains.len()) {
             (sel_train, lock_train) = (None, false);
         }
-        if flying.is_none() {
-            cam.glide(&game.world, dt);
-        } else if free_keys {
-            let mut turn = Vec2::ZERO;
-            if is_mouse_button_down(MouseButton::Left) {
-                turn = drag.map_or(Vec2::ZERO, |from| mouse - from);
-                drag = Some(mouse);
-            }
-            let push = SCROLL_KEYS.iter().take(4).filter(|k| is_key_down(k.0)).fold(Vec2::ZERO, |v, k| v + vec2(k.1, k.2));
-            cam.fly(push, turn, shift || ctrl, dt);
-        }
+        cam.glide(&game.world, dt);
 
         // the action bar stands for the number keys and M, G, N; with the menu open only its own button works
         let action = if is_mouse_button_pressed(MouseButton::Left) && (on_map || game_menu && options_open.is_none()) {
@@ -1864,25 +1851,28 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
         }
         if key(KeyCode::Key1) || (key(KeyCode::B) && sel_train.is_none()) || act(1) {
-            tool = Tool::Station;
+            (tool, flying, drag) = (Tool::Station, None, None);
             message.clear();
         }
         if key(KeyCode::Key2) || key(KeyCode::T) || act(ui::act::TRACK) {
-            tool = Tool::Track(None);
+            (tool, flying, drag) = (Tool::Track(None), None, None);
             message.clear();
         }
         if key(KeyCode::D) || act(ui::act::PARALLEL) {
-            tool = Tool::Parallel(None);
+            (tool, flying, drag) = (Tool::Parallel(None), None, None);
             message.clear();
         }
         if on_map && (is_key_pressed(KeyCode::F9) || cmd_shift(KeyCode::S)) {
             save_to = Some(quick_save_path());
         }
-        game.view = Some(flying.as_ref().unwrap_or(&cam).view());
+        game.view = Some(cam.view());
         if let Some(path) = save_to {
             match game.save_game(&path) {
                 Ok(()) => game.note(SAVED),
-                Err(e) => not_saved(&path, &e).await,
+                Err(e) => {
+                    drag = None;
+                    not_saved(&path, &e).await;
+                }
             }
         }
         // asks first, and only when there is a quick save
@@ -1890,6 +1880,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             (on_map || game.goals.over && !menu) && (is_key_pressed(KeyCode::F12) || cmd_shift(KeyCode::L)) && quick_save_path().exists();
         let mut load = None;
         if let Some(path) = load_from {
+            drag = None;
             // a save of another map brings its own land
             // (and the same map the land as it was before any track)
             let (folder, layout) = Game::saved_map(install, &path).unwrap_or((game.world.files.folder.clone(), game.world.layout));
@@ -1925,7 +1916,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     small_map = None;
                     clutter_stale = Some(0.0);
                     (sel_train, lock_train) = (None, false);
-                    cam = flying.take().unwrap_or(cam);
+                    (flying, held_from, on_minimap) = (None, [None; 2], false);
                     if let Some(v) = &game.view {
                         cam.see(v);
                     } else if let Some(s) = game.net.stations.iter().position(|s| s.owner == 0) {
@@ -1965,7 +1956,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             };
         }
         if key(KeyCode::Key4) || act(2) {
-            tool = Tool::Signal;
+            (tool, flying, drag) = (Tool::Signal, None, None);
             message.clear();
         }
         if key(KeyCode::Key3) || key(KeyCode::R) || act(3) {
@@ -1995,6 +1986,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if let Some(Some(gamelist::Picked(i, again))) = taken {
                 // a second click brings the view over the train
                 if again {
+                    (flying, drag) = (None, None);
                     let p = game.trains[i].pose(&game.net, game.trains[i].shown).0;
                     cam.goal.0 = vec2(p[0], p[1]);
                 }
@@ -2119,6 +2111,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             let own: Vec<usize> = game.trains_in_order().into_iter().filter(|&i| game.trains[i].owner == 0).collect();
             let next = own.iter().position(|&i| sel_train == Some(i)).map_or(0, |k| (k + 1) % own.len());
             if let Some(&i) = own.get(next) {
+                (flying, drag) = (None, None);
                 // another train than the locked one frees the camera
                 lock_train &= sel_train == Some(i);
                 (sel_train, selected) = (Some(i), None);
@@ -2130,6 +2123,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if key(KeyCode::Comma) {
             let own: Vec<usize> = (0..game.net.stations.len()).filter(|&s| game.net.stations[s].owner == 0).collect();
             if let Some(s) = own.iter().copied().find(|&s| selected.is_some_and(|x| s > x)).or(own.first().copied()) {
+                (flying, drag) = (None, None);
                 (sel_train, lock_train, selected) = (None, false, Some(s));
                 let p = game.station_xyz(s);
                 cam.goal.0 = vec2(p[0], p[1]);
@@ -2140,6 +2134,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if let Some(i) = sel_train.filter(|&i| i < game.trains.len() && game.trains[i].owner == 0) {
             if key(KeyCode::A) {
                 lock_train = !lock_train;
+                if lock_train {
+                    (flying, drag) = (None, None);
+                }
             }
             if key(KeyCode::C) && customize.is_none() {
                 customize = Some(Customize { tool: tool != Tool::Look, ..Customize::new(i, game.trains[i].look()) });
@@ -2163,6 +2160,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             // train, only that view turns
             Some(ui::act::CENTER) => {
                 if let Some(s) = game.net.stations.iter().position(|s| s.owner == 0) {
+                    (flying, drag) = (None, None);
                     let p = game.net.station_centre(s);
                     cam.goal.0 = vec2(p[0], p[1]);
                     let cam = if riding { &mut ride } else { &mut cam };
@@ -2203,6 +2201,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             };
             lock_train &= !press;
             if !still {
+                (flying, drag) = (None, None);
                 cam.goal.0 = vec2(p[0], p[1]);
                 cam.target = cam.goal.0.extend(cam.target.z);
             }
@@ -2291,10 +2290,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     (sel_train, lock_train) = (None, false);
                 }
                 Some(Ask::View(i)) => {
+                    (flying, drag) = (None, None);
                     (sel_train, lock_train, selected) = (Some(i), true, None);
                     reports.show(None);
                 }
                 Some(Ask::Industry(p)) => {
+                    (flying, drag) = (None, None);
                     lock_train = false;
                     let at = game.seen_at(p);
                     cam.goal.0 = vec2(at[0], at[1]);
@@ -2459,7 +2460,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 buy = None;
             }
         }
-        if (on_map || free_keys && flying.is_some()) && (is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Pause)) {
+        if on_map && (is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Pause)) {
             paused = !paused;
         }
         // + and - set the game speed, but the height of the track end while laying track
@@ -2529,7 +2530,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if let Some((path, Ok(done))) = saving.as_ref().map(|s| (s.0.clone(), s.1.try_recv())) {
             match done {
                 Ok(()) => game.note(SAVED),
-                Err(e) => not_saved(&path, &e).await,
+                Err(e) => {
+                    drag = None;
+                    not_saved(&path, &e).await;
+                }
             }
             saving = None;
         }
@@ -2538,7 +2542,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             t.show(sim_clock);
         }
         // a camera locked to a train rides with it
-        let locked = if lock_train && flying.is_none() { sel_train.and_then(|i| game.trains.get(i)) } else { None };
+        let locked = if lock_train { sel_train.and_then(|i| game.trains.get(i)) } else { None };
         let riding = locked.is_some();
         if let Some(t) = locked {
             let p = models.as_ref().and_then(|m| m.train_point(t, &game)).unwrap_or_else(|| Vec3::from(t.pose(&game.net, t.shown).0));
@@ -2561,7 +2565,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
             } else if let Some(d) = buy.as_mut().filter(|d| d.popup) {
                 d.shut(&game);
-            } else if tool == Tool::Look && buy.is_none() && selected.is_none() && place.is_none() && picked.is_none() {
+            } else if buy.is_none()
+                && (flying.is_some() && menu_key || tool == Tool::Look && selected.is_none() && place.is_none() && picked.is_none())
+            {
                 game_menu = menu_key;
             } else {
                 picked = None;
@@ -2587,7 +2593,30 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if let Some(line) = script::ASKED.lock().unwrap().take() {
             self::answer(&line, &mut game, &mut cam);
         }
-        let view = if riding { ride } else { cam };
+        let can_fly = on_map
+            && !(game_menu || keys_help || window || game.goals.over)
+            && game.pending_takeover.is_none()
+            && buy.is_none()
+            && reports.open.is_none()
+            && (shot.is_some() || !pace::left());
+        if let Some(flight) = &mut flying {
+            if can_fly && !caught() {
+                let turn = if is_mouse_button_down(MouseButton::Left) {
+                    drag.as_mut().map_or(Vec2::ZERO, |from| mouse - std::mem::replace(from, mouse))
+                } else {
+                    drag = None;
+                    Vec2::ZERO
+                };
+                let down = |k| {
+                    i32::from(!typing() && !choosing && !log.list.focus && !focus::takes(k) && key_itself(k, macroquad::input::is_key_down))
+                };
+                let push = vec2((down(KeyCode::Right) - down(KeyCode::Left)) as f32, (down(KeyCode::Up) - down(KeyCode::Down)) as f32);
+                flight.fly(push, turn, shift || ctrl, dt, game.world.map_half());
+            } else {
+                drag = None;
+            }
+        }
+        let view = flying.unwrap_or(if riding { ride } else { cam });
         smr_game::far::look(view.dist);
         let camera = view.camera();
         let matrix = camera.matrix();
@@ -2632,11 +2661,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 era_open = None;
             }
         }
-        let clicked = is_mouse_button_pressed(MouseButton::Left) && !ui_click && on_map;
+        let clicked = is_mouse_button_pressed(MouseButton::Left) && !ui_click && on_ground;
         // Delete or Backspace: sell the selected train or remove the selected track; a station goes only with its last track. It clicks when something went,
         // or else, with anything selected, gives the error sound
         let laying = matches!(tool, Tool::Track(Some(_)) | Tool::TrackFree(_) | Tool::TrackCut(..));
-        let delete = on_map && (is_key_pressed(KeyCode::Delete) || (is_key_pressed(keys::REMOVE) && !laying));
+        let delete = on_ground && (is_key_pressed(KeyCode::Delete) || (is_key_pressed(keys::REMOVE) && !laying));
         let mut sold = None;
         if delete && let Some(i) = sel_train.filter(|&i| i < game.trains.len()) {
             sold = Some(false);
@@ -2728,6 +2757,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
                 (Act::Lock, Some(_)) => {
                     lock_train = !lock_train;
+                    if lock_train {
+                        (flying, drag) = (None, None);
+                    }
                     Ok(String::new())
                 }
                 (Act::Scrap, Some(i)) => {
@@ -2786,7 +2818,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
         }
         // end of game: Continue Playing or Quit
-        if game.goals.over && !menu && is_mouse_button_pressed(MouseButton::Left) {
+        if end_open && !menu && is_mouse_button_pressed(MouseButton::Left) {
             let (cont, quit) = end_buttons();
             let m = vec2(mouse.x, mouse.y);
             if cont.contains(m) && !game.players[0].out {
@@ -2871,6 +2903,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
             }
             if let Some(p) = go {
+                (flying, drag) = (None, None);
                 cam.goal.0 = vec2(p[0], p[1]);
             }
         }
@@ -2892,6 +2925,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             Some(TopButton::AuctionGoto) => {
                 if let Some(a) = &game.auction {
                     let at = game.seen_at(game.world.cities.len() + a.industry);
+                    (flying, drag) = (None, None);
                     lock_train = false;
                     cam.goal.0 = vec2(at[0], at[1]);
                 }
@@ -2914,7 +2948,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             || list.rect(&game).contains(mouse)
             || top_buttons.iter().any(|b| b.0.contains(mouse))
             || subject.is_some_and(|what| slide::hit(&game, what, slide_page, mouse).is_some());
-        if is_mouse_button_pressed(MouseButton::Right) && !on_window {
+        // A left drag turns Free Camera only if it began on the ground, outside the UI.
+        // The pointer is never grabbed, so windows can take the next press.
+        if can_fly && flying.is_some() && !on_window && !ui_click && is_mouse_button_pressed(MouseButton::Left) {
+            drag = Some(mouse);
+        }
+        if on_ground && is_mouse_button_pressed(MouseButton::Right) && !on_window {
             held_from[1] = Some(mouse);
         }
         let up = |from: &mut Option<Vec2>, b| from.take_if(|_| !is_mouse_button_down(b)).filter(|_| !on_window);
@@ -2923,11 +2962,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let right_click = up(&mut held_from[1], MouseButton::Right).is_some_and(|p| p.distance(mouse) < 5.0);
         // look tool: click a train, a station, a place or rails to inspect it; a train comes
         // before the place it stands at
-        let near_train = models.as_mut().filter(|_| on_map && !hud.covers(mouse)).and_then(|m| m.train_under(&game, ro, rd));
+        let near_train = models.as_mut().filter(|_| on_ground && !hud.covers(mouse)).and_then(|m| m.train_under(&game, ro, rd));
         // each as its producer
         let places = models
             .as_ref()
-            .filter(|_| map_seen && !on_paint && near_train.is_none() && !hud.covers(mouse) && !list.rect(&game).contains(mouse));
+            .filter(|_| orbit && !on_paint && near_train.is_none() && !hud.covers(mouse) && !list.rect(&game).contains(mouse));
         let works = places.and_then(|m| m.works.under_ray(&game.world, ro, rd)).map(|(i, far)| (game.world.cities.len() + i, far));
         let city = places.and_then(|m| m.city_under(ro, rd));
         pointed = works.or(city).map(|p| p.0).map(|p| pointed.filter(|q| q.0 == p).unwrap_or((p, get_time())));
@@ -2992,7 +3031,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         laid = laying;
         // next / previous open end of your track: first the nearest to the cursor,
         // the camera goes there when it is out of sight
-        if matches!(tool, Tool::Track(_) | Tool::TrackFree(_) | Tool::TrackCut(..)) && lay.hold.is_none() && on_map {
+        if matches!(tool, Tool::Track(_) | Tool::TrackFree(_) | Tool::TrackCut(..)) && lay.hold.is_none() && on_ground {
             let step = if shift { 0 } else { is_key_pressed(KeyCode::X) as i32 - is_key_pressed(KeyCode::Z) as i32 };
             let ends = game.net.open_ends(0);
             if step != 0 && !ends.is_empty() {
@@ -3611,11 +3650,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let chosen = place.or(selected.and_then(|s| game.station_producers(s).first().copied()));
         let camera_at = Vec3::from(camera.position);
         let eye = labels::Eye { matrix: &matrix, at: camera_at, ahead: (camera.target - camera_at).normalize() };
-        // (the free camera has no interface: the original of version 1.1)
-        let bare = flying.is_some();
-        if !bare {
-            labels::names(&game, &mut uitex, &eye, focus, chosen);
-        }
+        labels::names(&game, &mut uitex, &eye, focus, chosen);
         // the places it trades with, after a moment of pointing
         let trade = chosen
             .or(pointed.filter(|p| get_time() - p.1 >= labels::PATIENCE || shot.is_some()).map(|p| p.0))
@@ -3632,7 +3667,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             labels::pointers(&game, &mut uitex, &eye, &trade, &panels, middle);
         }
-        for (p, text, gain, since) in floats.iter().filter(|_| !bare) {
+        for (p, text, gain, since) in &floats {
             if let Some(s) = project(&matrix, *p) {
                 toolui::rising(text, s, *gain, get_time() - since);
             }
@@ -3695,9 +3730,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         alert_rows.clear();
         let mut alert_y = 47.0;
         let own = (!line.is_empty()).then_some((line.as_str(), None));
-        for (line, k) in
-            own.into_iter().chain(game.column.iter().map(|a| (game.news[a.message].as_str(), Some(a.message)))).filter(|_| !bare)
-        {
+        for (line, k) in own.into_iter().chain(game.column.iter().map(|a| (game.news[a.message].as_str(), Some(a.message)))) {
             let icon = k.map(|_| alert_icon(line));
             let row = toolui::alert(&game, &mut uitex, icon, line, alert_y, mouse);
             if let Some(k) = k {
@@ -3707,7 +3740,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         top_buttons.clear();
         //
-        if !bare && !game.level().train_table {
+        if !game.level().train_table {
             tradeui::draw_plates(&game, &mut uitex, &shares_open, mouse, &mut top_buttons);
         }
         let painting = buy.is_none() && customize.as_ref().is_some_and(|c| c.report == reports.open.is_some());
@@ -3774,7 +3807,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             } else {
                 (money(game.players[0].cash), long_date(&game.calendar))
             };
-            if !covered && !bare {
+            if !covered {
                 slide::back(&mut uitex, slide_now.is_some());
                 list.draw(&game, &mut uitex, &opts, sel_train, mouse);
                 hud.draw(mouse, &on, &cash_txt, &date_txt, speed, signal.as_ref());
@@ -3784,11 +3817,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             let screen = debug::Screen { camera: view.line(), tool: tool_name, speed: time_scale, paused };
             debug.draw(&game, &matrix, mouse, &screen);
-            if time_scale > 2.0 && !covered && !bare {
+            if time_scale > 2.0 && !covered {
                 // the original has no icon above fast
                 ui::text_shadow(&format!("{time_scale:.0}x"), screen_width() - 118.0, 54.0, 18.0, YELLOW);
             }
-            if !covered && !bare {
+            if !covered {
                 let marked = list.marked(&game, mouse).map(|g| (g, uitex.get("NeedGoodsHere.tga")));
                 ui::draw_minimap(
                     small_map.as_ref().map(|m| &m.2.picture.texture),
@@ -3800,7 +3833,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 );
             }
         }
-        if log.open && buy.is_none() && !covered && !bare {
+        if log.open && buy.is_none() && !covered {
             log.draw(&game, &mut uitex, if on_name || on_cities { vec2(-1.0, -1.0) } else { mouse });
         }
         if let Some(d) = &buy {
@@ -3811,16 +3844,14 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if let Some(ask) = &route_ask {
                 draw_route_ask(ask, mouse);
             }
-        } else if covered || bare {
-            // nothing beside the report screen or in the free camera's view
-        } else if let Some(what) = slide_now {
+        } else if let Some(what) = slide_now.filter(|_| !covered) {
             slide::draw(&game, what, slide_page, lock_train, &mut uitex, &opts, mouse);
         }
         if on_name || on_cities {
             tips::none();
         }
         for cities in [!cities_first, cities_first] {
-            if buy.is_some() || covered || bare {
+            if buy.is_some() || covered {
                 break;
             }
             let hand = |on: bool| if on { mouse } else { vec2(-1.0, -1.0) };
@@ -3885,7 +3916,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let closing = !others && !monkey::on() && quit::take();
         if others || closing {
             train_sounds.hold();
-            // a button let go in a window lays no track
+            // A button held through a window does not turn the view or lay track.
+            drag = None;
             lay = Lay::default();
         }
         // a page sounds as it opens, even with its alert off; that of a new engine
@@ -4007,6 +4039,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             let words = if let Some(words) = scripted_report {
                 Some((words.clone(), vec![mouse]))
             } else if asked {
+                drag = None;
                 debug::ask_comment().await
             } else {
                 Some(("(written by itself: the health check found a problem)".to_string(), Vec::new()))
@@ -6365,6 +6398,35 @@ mod tests {
         assert!((ride.dist - RIDE_DIST[0]).abs() < 0.1);
         assert_eq!((main.target, main.goal), (train, (train.truncate(), DIST[0], 1.0)));
         assert!(ride.floor > OVER_GROUND);
+    }
+
+    #[test]
+    fn free_camera_starts_at_the_visible_eye_and_turns_in_place() {
+        let cam =
+            Cam { target: Vec3::ZERO, dist: 8000.0, yaw: 1.0, pitch: 0.5, goal: (Vec2::ZERO, 8000.0, 1.0), free: false, floor: 4500.0 };
+        let mut flight = cam.for_flight();
+        let eye = cam.eye().truncate().extend(cam.floor);
+        assert!(flight.eye().distance(eye) < 0.01);
+        flight.fly(Vec2::ZERO, vec2(300.0, 200.0), false, 1.0, 20_000.0);
+        assert!(flight.eye().distance(eye) < 0.01);
+        assert_eq!((cam.target, cam.dist), (Vec3::ZERO, 8000.0));
+    }
+
+    #[test]
+    fn free_camera_stays_inside_the_map_and_can_fly_back() {
+        let mut flight = Cam {
+            target: vec3(500.0, 0.0, 1000.0),
+            dist: 500.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            goal: (Vec2::ZERO, 500.0, 0.0),
+            free: true,
+            floor: f32::MIN,
+        };
+        flight.fly(Vec2::Y, Vec2::ZERO, true, 1.0, 1000.0);
+        assert_eq!(flight.eye(), vec3(1000.0, 0.0, 1000.0));
+        flight.fly(-Vec2::Y, Vec2::ZERO, false, 1.0, 1000.0);
+        assert_eq!(flight.eye(), vec3(800.0, 0.0, 1000.0));
     }
 
     #[test]
