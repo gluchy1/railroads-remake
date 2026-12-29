@@ -429,6 +429,16 @@ impl Game {
         usize::from(self.players[p].ai)
     }
 
+    /// In a running game, keep the cash and shares each railroad has.
+    pub fn change_rules(&mut self, difficulty: usize, rules: Rules) {
+        if !self.level().train_table && self.world.difficulties.get(difficulty).is_some_and(|d| !d.train_table) {
+            self.difficulty = difficulty;
+        }
+        if rules != self.rules {
+            self.set_rules(rules);
+        }
+    }
+
     /// Go by `rules` from now on.
     pub fn set_rules(&mut self, rules: Rules) {
         let old = std::mem::replace(&mut self.rules, rules.tidy());
@@ -567,11 +577,31 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::{World, install_dir};
+    use crate::world::{Difficulty, World, install_dir};
 
     fn game() -> Option<Game> {
         let install = install_dir();
         install.exists().then(|| Game::new(World::load_us_east(&install).unwrap()))
+    }
+
+    #[test]
+    fn changing_level_in_play_keeps_cash_shares_and_train_table_mode() {
+        let difficulties = vec![
+            Difficulty { train_table: true, ..Difficulty::investor() },
+            Difficulty::investor(),
+            Difficulty { track_cost: 2.0, ..Difficulty::investor() },
+        ];
+        let mut g = Game::new(World { difficulties, ..Default::default() });
+        g.players[0].cash = 123;
+        g.companies[0].held[0] = 2;
+        g.change_rules(2, Rules::default());
+        assert_eq!((g.difficulty, g.level_of(0).track_cost), (2, 2.0));
+        g.change_rules(0, Rules { track: [1.5, 1.0], ..Default::default() });
+        assert_eq!((g.difficulty, g.level_of(0).track_cost), (2, 3.0));
+        assert_eq!((g.players[0].cash, g.companies[0].held[0]), (123, 2));
+        g.difficulty = 0;
+        g.change_rules(1, Rules::default());
+        assert_eq!((g.difficulty, g.rules), (0, Rules::default()));
     }
 
     #[test]

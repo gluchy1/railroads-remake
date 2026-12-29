@@ -1065,4 +1065,13 @@ mod tests {
         // chosen since
         assert_eq!(read(r#"{"key_scroll":0.5,"defaults":1}"#).key_scroll, 0.5);
     }
+
+    #[test]
+    fn old_options_keep_the_level_with_or_without_rules() {
+        let plain = Options::read(br#"{"last_difficulty":0}"#).unwrap();
+        assert_eq!((plain.last_difficulty, plain.last_rules), (0, Default::default()));
+        let old = Options::read(br#"{"last_difficulty":7,"last_rules":{"any_year":true},"last_routing":0}"#).unwrap();
+        let again = Options::read(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!((again.last_difficulty, again.last_rules.any_year, again.last_routing), (7, true, 0));
+    }
 }

@@ -3987,12 +3987,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         if ask_rules {
             let start = game.rules.clone();
-            let all = smr_game::world::engines(install).unwrap_or_default();
-            if let Some(rules) = rulesui::choose(&mut uitex, install, &all, opts.metric, &start, Some(&mut game)).await
-                && rules != start
-            {
-                game.set_rules(rules);
-                message = format!("Rules: {}", rulesui::name_of(&game.rules));
+            let levels = game.world.difficulties.clone();
+            let choice = rulesui::choose(&mut uitex, install, opts.metric, &levels, (game.difficulty, &start), Some(&mut game)).await;
+            if let Some((level, rules)) = choice {
+                game.change_rules(level, rules);
+                if game.rules != start {
+                    message = format!("Rules: {}", rulesui::name_of(&game.rules));
+                }
             }
         }
         if ask_save {
