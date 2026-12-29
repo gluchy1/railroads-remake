@@ -1623,7 +1623,7 @@ impl Game {
             let fine = works.saturating_sub(1) as f32 * 100_000.0 + seen.len().saturating_sub(3) as f32 * 50_000.0;
             let both = self.ai_round_worth(&w, &stops, fine);
             if both > 0.0 && 3.0 * both > 3.0 * (old + new) - price as f32 {
-                return self.set_route(i, &stops, &no_cars(&stops)).map(|_| ());
+                return self.ai_lengthen(i, &stops);
             }
         }
         let stops = [from, to];
@@ -2092,6 +2092,15 @@ impl Game {
             };
             let _ = self.lay_joint(from, to);
         }
+    }
+
+    /// Train `i` takes up the longer round `stops`. Where no track leads it there all stays as it is:
+    /// a rival does not pay for a transfer.
+    fn ai_lengthen(&mut self, i: usize, stops: &[usize]) -> Result<()> {
+        if self.rerouted(i, stops).is_none() {
+            return Ok(());
+        }
+        self.set_route(i, stops, &no_cars(stops)).map(|_| ())
     }
 
     /// No depot fits at `top` for station `o`: nearer than 487.5 to it or 97.5 to its track, how much
@@ -2871,23 +2880,49 @@ mod tests {
         assert_eq!(pick(&mut g), Some(a));
     }
 
+    /// A person pays to have a train moved to stops no track leads to, a rival leaves it where it is.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_rival_does_not_pay_for_a_transfer() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.players[0].cash = 50_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train(0, 1, &[]).unwrap();
+        g.demo("Baltimore", "Harrisburg").unwrap();
+        assert!(g.net.route(0, 2).is_none() && g.net.route(2, 3).is_some());
+        // (one that has not left yet may go elsewhere for nothing)
+        while g.trains[0].at_first_stop() {
+            g.step();
+        }
+        let cash = g.players[0].cash;
+        g.ai_lengthen(0, &[2, 3]).unwrap();
+        assert_eq!((g.players[0].cash, &g.trains[0].stops[..]), (cash, &[0, 1][..]));
+        // where the track leads it goes, for nothing
+        g.ai_lengthen(0, &[0, 1, 0, 1]).unwrap();
+        assert_eq!((g.players[0].cash, g.trains[0].stops.len()), (cash, 4));
+        g.set_route(0, &[2, 3], &super::no_cars(&[2, 3])).unwrap();
+        assert!(g.players[0].cash < cash && g.trains[0].stops == [2, 3]);
+    }
+
     /// A station high above a place or far below it leaves the ground there free.
     #[test]
     #[ignore = "needs the original game"]
     fn a_station_at_another_height_takes_no_room_from_a_depot() {
         let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
-        g.players[0].cash = 5_000_000;
-        g.demo("Wilmington", "Dover").unwrap();
-        let c = g.net.station_centre(0);
-        let high = g.net.pieces[g.net.stations[0].piece].curve.point(0.5)[2];
+        g.add_ai(1);
+        g.start_cities(None);
+        let s = g.stations_of(1)[0];
+        let c = g.net.station_centre(s);
+        let high = g.net.pieces[g.net.stations[s].piece].curve.point(0.5)[2];
         let far = |by: f32| (0..8).map(|k| k as f32 * std::f32::consts::FRAC_PI_4).map(move |a| [c[0] + by * a.cos(), c[1] + by * a.sin()]);
-        assert!(far(400.0).all(|p| g.ai_spot_taken(0, [p[0], p[1], c[2]])));
-        assert!(!far(400.0).any(|p| g.ai_spot_taken(0, [p[0], p[1], high.max(c[2]) + 600.0])));
+        assert!(far(400.0).all(|p| g.ai_spot_taken(s, [p[0], p[1], c[2]])));
+        assert!(!far(400.0).any(|p| g.ai_spot_taken(s, [p[0], p[1], high.max(c[2]) + 600.0])));
         // beside its platform's end the track counts, by its own height too
-        let k = &g.net.pieces[g.net.stations[0].piece];
-        let end = if g.net.nodes[k.a].pieces.len() == 1 { k.curve.point(0.0) } else { k.curve.point(1.0) };
-        assert!((end[0] - c[0]).hypot(end[1] - c[1]) > 487.5);
-        assert!(g.ai_spot_taken(0, end) && !g.ai_spot_taken(0, [end[0], end[1], end[2] + 100.0]));
+        let k = &g.net.pieces[g.net.stations[s].piece];
+        let off = |p: &[f32; 3]| (p[0] - c[0]).hypot(p[1] - c[1]);
+        let end = [0.0, 1.0].map(|t| k.curve.point(t)).into_iter().max_by(|a, b| off(a).total_cmp(&off(b))).unwrap();
+        assert!(off(&end) > 487.5);
+        assert!(g.ai_spot_taken(s, end) && !g.ai_spot_taken(s, [end[0], end[1], end[2] + 100.0]));
     }
 
     /// Ours: where no line leaves a station any more, one leaves from a depot beside it.
