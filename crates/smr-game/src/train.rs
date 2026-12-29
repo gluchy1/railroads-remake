@@ -821,18 +821,20 @@ impl Train {
 
     /// It has come to its stop when it still stands where it is to halt (looked at a step
     /// later): an annex whose list of cars has changed since sends it on, or back.
-    pub fn check_arrival(&mut self, net: &Network, lead: f32) {
+    /// True when it has just come in.
+    pub fn check_arrival(&mut self, net: &Network, lead: f32) -> bool {
         // (one that begins its loop anew, or is new, has not moved)
         if !self.arrived || self.moved == 0.0 {
-            return;
+            return false;
         }
         let serving = self.serving.take();
         if self.annex_pos(net, lead).is_none_or(|at| (at - self.dist).abs() <= 0.01) {
             self.serving = serving;
-            return;
+            return true;
         }
         (self.arrived, self.state) = (false, TrainState::Running);
         self.arrivals -= u32::from(!self.begun);
+        false
     }
 
     /// Its place at an annex is asked for anew in every step: the list of cars may
@@ -992,7 +994,7 @@ impl Train {
         (self.serving, self.turned, self.next, self.begun, self.turns) = (None, true, Some(next), true, Some(false));
         self.speed = 0.0;
         self.stays = turns && !self.at_annex(net);
-        self.long = 0.0;
+        self.first_move = 0.0;
         // (past its first cargo it stands until the step, which puts it back with no speed at all)
         self.measure(net);
         true
@@ -1240,6 +1242,7 @@ impl Train {
             self.state = TrainState::Running;
             // one longer than its whole way already stands at the next stop: it arrives there
             if self.dist >= self.limit && self.serving.is_some() {
+                self.long = 0.0;
                 self.turn_around(net);
             }
             (self.leg_sum, self.leg_steps) = (0.0, 0);
@@ -1332,6 +1335,14 @@ impl Train {
     /// Ready to leave a stop: the next step departs.
     pub fn departing(&self) -> bool {
         self.serving.is_some() && self.state == TrainState::Stopped(1) && self.dist >= self.limit
+    }
+
+    /// Nothing is left to do at this stop, and it leaves as its next step begins. Where it halts at
+    /// the next goes by its length now, so another engine before that step does not change it.
+    pub fn done_here(&mut self, net: &Network) {
+        self.part_loaded.clear();
+        (self.request, self.leaves) = (None, true);
+        self.long = if self.at_annex(net) { 0.0 } else { self.length() };
     }
 
     /// On its way from one stop to the next: not standing at one, pulling up there or waiting there
@@ -1468,7 +1479,7 @@ impl Train {
         self.stations = [here, self.stops[next]];
         self.leg = next;
         (self.serving, self.turned, self.next, self.begun, self.emptied, self.stays) = (None, false, None, false, false, false);
-        (self.lead, self.long, self.first_move) = (0.0, 0.0, 0.0);
+        (self.lead, self.first_move) = (0.0, 0.0);
         self.ask_turn(net);
         if past.is_none() {
             self.lengthen(net);
@@ -1568,11 +1579,18 @@ impl Train {
             self.lengthen(net);
         }
         self.measure(net);
-        if self.serving.is_some() && !self.turned && !self.at_annex(net) {
-            // (one that the end of the track held back may have more of it now)
-            self.first_move = self.centred(self.stop_pos(net, at, self.stations[1]), self.long) - self.dist;
-        }
+        // (one that the end of the track held back may have more of it now)
+        self.find_place_anew(net);
         true
+    }
+
+    /// A new route or another engine may have moved the place where a train at a stop stands. It goes
+    /// there before the next car is unloaded, added or loaded, and before it turns.
+    pub fn find_place_anew(&mut self, net: &Network) {
+        if self.serving.is_some() && !self.turned && !self.at_annex(net) {
+            let stop = self.stop_pos(net, self.at_stop(net), self.stations[1]);
+            self.first_move = self.centred(stop, self.long) - self.dist;
+        }
     }
 
     /// Those of `tracks` the rest of the loop can be run from, or all when it cannot
@@ -1748,21 +1766,34 @@ impl Train {
         let mut t = self.clone();
         (t.route, t.dist, t.leg) = (route, dist, leg);
         t.stations = [self.stations[1], self.stops[leg]];
-        (t.serving, t.turned, t.next, t.begun, t.emptied, t.stays, t.lead, t.arrived) =
-            (None, false, None, false, false, false, 0.0, false);
-        t.leaves = false;
+        (t.turned, t.next) = (false, None);
         // (the last leg of the loop has none after it yet)
         let plan = if leg == 0 { None } else { t.plan_loop(net, leg, goal) };
         t.set_plan(net, plan);
         t.replanned = false;
-        t.loading = None;
-        t.request = None;
-        t.part_loaded.clear();
-        (t.leg_sum, t.leg_steps) = (0.0, 0);
-        t.state = TrainState::Running;
+        // at a stop of the new route it goes on with its work there, with the list of cars that has
+        // now, and waits as long as it was to
+        let stays = self.serving.is_some() && self.stops[leg] == self.stations[1];
+        if !stays {
+            (t.serving, t.begun, t.emptied, t.stays, t.lead, t.arrived) = (None, false, false, false, 0.0, false);
+            (t.leaves, t.loading, t.request) = (false, None, None);
+            t.part_loaded.clear();
+            (t.leg_sum, t.leg_steps) = (0.0, 0);
+            t.state = TrainState::Running;
+        }
         t.lengthen(net);
+        if stays && self.at_annex(net) && t.route[t.at_stop(net)] == self.route[self.at_stop(net)] {
+            t.measure(net);
+            t.limit += t.dist - self.dist;
+            return Some((t, far));
+        }
+        // (its place there may lie further on: the other way round, or with more track behind)
+        let work = (std::mem::take(&mut t.serving), std::mem::take(&mut t.stays));
         t.measure(net);
-        if t.dist > t.limit {
+        (t.serving, t.stays) = work;
+        if stays && (t.dist - t.limit).abs() <= 0.01 {
+            t.dist = t.limit;
+        } else if t.dist > t.limit {
             t.put_back(net);
         }
         Some((t, far))
