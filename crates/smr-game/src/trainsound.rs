@@ -223,7 +223,7 @@ impl TrainSounds {
     /// A sound that an animation started at `at`.
     pub fn call(&mut self, sfx: &Sfx, script: &str, at: Vec3, ears: &Ears) {
         if at.distance(ears.at) < MARKED_REACH {
-            self.loose.extend(Playing::start(sfx, script, at, 0.0));
+            self.loose.extend(Playing::once(sfx, script, at));
         }
     }
 
@@ -244,7 +244,7 @@ impl TrainSounds {
                 let (Some(t), Some(heard)) = (game.trains.get(h.train), self.trains.get_mut(h.train)) else { continue };
                 if !std::mem::replace(&mut heard.called, true) {
                     let at = Vec3::from(t.pose(&game.net, (t.shown - t.engine.front).max(0.0)).0);
-                    self.loose.extend(Playing::start(sfx, &game.world.shout, at, 0.0));
+                    self.loose.extend(Playing::once(sfx, &game.world.shout, at));
                 }
             }
             for (t, h) in game.trains.iter().zip(&mut self.trains) {
@@ -301,7 +301,7 @@ impl TrainSounds {
                         Some(_) => &clack[1],
                     };
                     let p = Vec3::from(t.pose(&game.net, hit.max(0.0)).0);
-                    self.loose.extend(Playing::start(sfx, script, p, 0.0));
+                    self.loose.extend(Playing::once(sfx, script, p));
                 }
 
                 // squeals: the wagons take up the engine's where it had it
@@ -309,7 +309,7 @@ impl TrainSounds {
                     None => h.squeal = 0.0,
                     Some(kind) if h.squeal == 0.0 || at >= h.squeal => {
                         let from = if h.squeal == 0.0 { at } else { h.squeal };
-                        self.loose.extend(Playing::start(sfx, &own.squeal[kind], place, 0.0));
+                        self.loose.extend(Playing::once(sfx, &own.squeal[kind], place));
                         h.squeals.fill(Some((from, kind)));
                         h.squeal = from + self.squeals[kind];
                     }
@@ -320,7 +320,7 @@ impl TrainSounds {
                         && from <= d
                     {
                         let p = Vec3::from(t.pose(&game.net, d.max(0.0)).0);
-                        self.loose.extend(Playing::start(sfx, &own.squeal[kind], p, 0.0));
+                        self.loose.extend(Playing::once(sfx, &own.squeal[kind], p));
                         *due = None;
                     }
                 }
