@@ -105,6 +105,7 @@ fn new_id() -> usize {
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Self")]
 pub struct Train {
     /// Tells it from the others for those who see and hear it.
     #[serde(skip, default = "new_id")]
@@ -262,6 +263,9 @@ pub struct Train {
     /// Cars waiting in the station's queue for their cargo.
     #[serde(default)]
     pub queued: Vec<Queued>,
+    /// Older saves (0.1.4): car waiting in the station's queue, with its place in line.
+    #[serde(default, skip_serializing)]
+    request: Option<(usize, u64)>,
     /// A car is being loaded: world ticks left. No other train loads here meanwhile.
     #[serde(default)]
     pub loading: Option<u32>,
@@ -294,6 +298,25 @@ pub struct Train {
     /// Monthly history for the report screen and the panel.
     #[serde(default)]
     pub stats: TrainStats,
+}
+
+impl serde::Serialize for Train {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, s)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Train {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut t = Self::deserialize(d)?;
+        if let Some((car, place)) = t.request.take()
+            && t.queued.is_empty()
+        {
+            let full = t.plan.get(t.leg).is_some_and(|p| p.wait_full);
+            t.queued.push(Queued { car, place, full });
+        }
+        Ok(t)
+    }
 }
 
 /// Customize Train (MSG_CUSTOMIZE_TRAIN_COLOR / TEXTURE_NEXT / DECAL_NEXT): the colour the
@@ -436,7 +459,7 @@ impl TrainStats {
 }
 
 /// A car in a station's queue for cargo.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Queued {
     pub car: usize,
     /// Its place in line: who came first is loaded first.
@@ -539,6 +562,7 @@ impl Train {
             new: false,
             unlisted: false,
             queued: Vec::new(),
+            request: None,
             loading: None,
             part_loaded: Vec::new(),
             pitch: 0.0,
@@ -2388,5 +2412,71 @@ mod tests {
         assert_eq!(curve_limit(0.0), 200.0);
         assert_eq!(curve_limit(7.0f32.to_radians()), 10.0);
         assert_eq!(curve_limit(1.6f32.to_radians()), 80.0);
+    }
+
+    fn two_stop_train(wait_full: bool) -> Train {
+        use crate::network::{Curve, Serves, Station};
+        let mut net = Network::default();
+        let nodes = [0.0, 1000.0, 5000.0, 6000.0].map(|x| net.add_node([x, 0.0, 0.0], 0.0));
+        for w in nodes.windows(2) {
+            let (a, b) = (net.nodes[w[0]].pos, net.nodes[w[1]].pos);
+            net.add_piece(w[0], w[1], Curve::new(a, 0.0, b, 0.0).unwrap());
+        }
+        net.stations = vec![Station::new("", 0, Serves::City(0)), Station::new("", 2, Serves::City(1))];
+        let mut t = Train::new(&net, grasshopper(), &[0, 1], &[0, 1], &[]).unwrap();
+        t.plan = vec![StopPlan { cars: vec![0], wait_full: false }, StopPlan { cars: vec![0, 1], wait_full }];
+        t.serving = Some(TURN_TIME);
+        t
+    }
+
+    #[test]
+    fn old_save_keeps_two_trains_queue_order_at_a_station() {
+        let mut first = serde_json::to_value(two_stop_train(true)).unwrap();
+        let mut second = serde_json::to_value(two_stop_train(false)).unwrap();
+        for (v, req) in [(&mut first, serde_json::json!([1, 12])), (&mut second, serde_json::json!([0, 7]))] {
+            let obj = v.as_object_mut().unwrap();
+            obj.remove("queued");
+            obj.insert("request".into(), req);
+        }
+        let text = serde_json::to_string(&[first, second]).unwrap();
+        let trains: Vec<Train> = serde_json::from_str(&text).unwrap();
+        assert_eq!(trains[0].queued, [Queued { car: 1, place: 12, full: true }]);
+        assert_eq!(trains[1].queued, [Queued { car: 0, place: 7, full: false }]);
+        // order at the station follows the old place numbers
+        let mut line: Vec<_> = trains
+            .iter()
+            .enumerate()
+            .flat_map(|(i, t)| t.queued.iter().map(move |q| (t.owner, t.stations[1], q.place, i, q.car)))
+            .collect();
+        line.sort_unstable();
+        assert_eq!(line, [(0, 1, 7, 1, 0), (0, 1, 12, 0, 1)]);
+        // new saves write `queued`, not `request`
+        let saved = serde_json::to_string(&trains).unwrap();
+        assert!(saved.contains("\"queued\"") && !saved.contains("\"request\""));
+    }
+
+    #[test]
+    fn save_without_queue_fields_loads() {
+        let mut v = serde_json::to_value(two_stop_train(true)).unwrap();
+        v.as_object_mut().unwrap().remove("queued");
+        v.as_object_mut().unwrap().remove("request");
+        let text = serde_json::to_string(&v).unwrap();
+        let t: Train = serde_json::from_str(&text).unwrap();
+        assert!(t.queued.is_empty());
+        // null request from 0.1.4 also loads empty
+        v.as_object_mut().unwrap().insert("request".into(), serde_json::Value::Null);
+        let t: Train = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert!(t.queued.is_empty());
+    }
+
+    #[test]
+    fn new_save_queue_loads_unchanged() {
+        let mut t = two_stop_train(false);
+        let queued = vec![Queued { car: 1, place: 4, full: true }, Queued { car: 0, place: 9, full: false }];
+        t.queued = queued.clone();
+        let text = serde_json::to_string(&t).unwrap();
+        assert!(!text.contains("\"request\""));
+        let loaded: Train = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.queued, queued);
     }
 }
