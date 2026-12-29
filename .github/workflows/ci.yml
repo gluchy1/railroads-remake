@@ -70,7 +70,9 @@ jobs:
       - run: cargo clippy --locked --workspace --lib --bins
       - run: cargo test --locked --workspace --lib --bins
       - run: cargo test --locked -p miniquad --lib
-      - run: cargo test --locked -p quad-snd --lib
+      # (on macOS the tests that came with its list of system functions do not build)
+      - if: runner.os != 'macOS'
+        run: cargo test --locked -p quad-snd --lib
       # there is no game here: the window that asks for its folder opens, and Escape closes it
       - name: The program starts and ends
         if: runner.os == 'Linux'

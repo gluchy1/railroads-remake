@@ -4,7 +4,7 @@ set -eu
 
 "$1" &
 program=$!
-window=$(timeout 60 xdotool search --sync --onlyvisible --pid "$program" | head -n 1) || true
+window=$(timeout 60 xdotool search --sync --onlyvisible --name railroads-re | head -n 1) || true
 [ -n "$window" ] || { echo "no window"; kill "$program"; exit 1; }
 sleep 3
 xdotool windowfocus "$window"
