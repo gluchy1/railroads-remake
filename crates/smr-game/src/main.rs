@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod finder;
+mod headless;
 mod menu;
 mod options;
 mod sound;
@@ -88,23 +89,34 @@ fn asked_size() -> Option<(u32, u32)> {
 }
 
 fn conf() -> macroquad::conf::Conf {
+    #[cfg(windows)]
+    screen::use_console();
+    let cli = headless::start();
     monkey::start();
     let opts = options::Options::load();
-    let (window_width, window_height) = asked_size().unwrap_or_else(|| screen::fitting(opts.window, screen::size()));
+    let (window_width, window_height) = if cli.headless {
+        asked_size().unwrap_or(opts.window)
+    } else {
+        asked_size().unwrap_or_else(|| screen::fitting(opts.window, screen::size()))
+    };
     macroquad::conf::Conf {
         miniquad_conf: Conf {
             window_title: "railroads-re experimental".into(),
             window_width: window_width as i32,
             window_height: window_height as i32,
-            high_dpi: true,
+            high_dpi: !cli.headless,
+            hidden: cli.headless,
             sample_count: opts.samples.max(1),
-            window_resizable: true,
-            icon: Some(macroquad::miniquad::conf::Icon {
+            window_resizable: !cli.headless,
+            icon: (!cli.headless).then_some(macroquad::miniquad::conf::Icon {
                 small: *include_bytes!("../icon/16.rgba"),
                 medium: *include_bytes!("../icon/32.rgba"),
                 big: *include_bytes!("../icon/64.rgba"),
             }),
-            platform: macroquad::miniquad::conf::Platform { swap_interval: pace::SWAP_INTERVAL, ..Default::default() },
+            platform: macroquad::miniquad::conf::Platform {
+                swap_interval: if cli.headless { Some(0) } else { pace::SWAP_INTERVAL },
+                ..Default::default()
+            },
             ..Default::default()
         },
         // the most one shape may have. Every part of the screen drawn on its own gets buffers of
@@ -793,12 +805,13 @@ async fn main() {
     };
     if let Some(state) = state {
         // nobody is there to answer when the command line asks for a picture or a list
-        if ["--scenarios", "--dump-tex", "--screenshot", "--main-menu-shot", "--menu-shot", "--loading-shot"]
-            .iter()
-            .any(|f| cli.iter().any(|a| a == f))
+        if headless::on()
+            || ["--scenarios", "--dump-tex", "--screenshot", "--main-menu-shot", "--menu-shot", "--loading-shot"]
+                .iter()
+                .any(|f| cli.iter().any(|a| a == f))
         {
             eprintln!("{state}");
-            std::process::exit(2);
+            headless::exit(2);
         }
         if !finder::ask(state, found).await {
             return;
@@ -823,6 +836,8 @@ async fn main() {
         let row = img.width * 4;
         let bytes: Vec<u8> = img.pixels.chunks(row).rev().flatten().copied().collect();
         Image { bytes, width: img.width as u16, height: img.height as u16 }.export_png(&cli[i + 2]);
+        headless::finish();
+        headless::cleanup();
         return;
     }
     if cli.iter().any(|a| a == "--scenarios") {
@@ -832,16 +847,20 @@ async fn main() {
         for m in smr_game::maps::all() {
             println!("{:<60}  {}", m.id, m.title);
         }
+        headless::finish();
+        headless::cleanup();
         return;
     }
-    if let Some(size) = asked_size().filter(|&s| s != screen::window_size()) {
+    if !headless::on()
+        && let Some(size) = asked_size().filter(|&s| s != screen::window_size())
+    {
         screen::stretch(size);
         next_frame().await;
     }
     ui::init_kit(&install);
     pointer::load(&install);
     // the archives are asked which maps they hold before their list is wanted
-    if !cli.iter().any(|a| a == "--scenario") {
+    if !headless::on() && !cli.iter().any(|a| a == "--scenario") {
         std::thread::spawn(smr_game::maps::all);
     }
     let mut first = true;
@@ -849,6 +868,7 @@ async fn main() {
     loop {
         load = match play(&install, &cli, first, load).await {
             After::Quit if !monkey::on() => break,
+            After::Quit | After::Menu if headless::on() => break,
             After::Quit | After::Menu => None,
             After::Load(save) => Some(save),
         };
@@ -856,6 +876,14 @@ async fn main() {
         cli.truncate(1);
         first = false;
         quad_snd::voice::silence();
+    }
+    if headless::on() {
+        if headless::finished() {
+            headless::cleanup();
+        } else {
+            eprintln!("headless run stopped before reaching its end");
+            headless::exit(1);
+        }
     }
 }
 
@@ -878,7 +906,7 @@ async fn use_mods(install: &std::path::Path, tex: &mut ui::UiTex) {
 /// A map that cannot be read: a window says why, and the main menu comes back.
 async fn cannot_open(e: anyhow::Error, scripted: bool, loading: &loading::Loading, tex: &mut ui::UiTex) -> After {
     eprintln!("map: {e:#}");
-    if scripted {
+    if scripted || headless::on() {
         return After::Quit;
     }
     loading.draw(tex, "Loading");
@@ -890,9 +918,10 @@ async fn cannot_open(e: anyhow::Error, scripted: bool, loading: &loading::Loadin
 /// ask for a game itself. `first`: the program has just been started.
 async fn play(install: &std::path::Path, args: &[String], first: bool, load: Option<std::path::PathBuf>) -> After {
     // the new game screen unless the command line already says what to run
-    let scripted = ["--scenario", "--screenshot", "--load", "--replay", "--demo", "--run", "--loading-shot"]
-        .iter()
-        .any(|f| args.iter().any(|a| a == f));
+    let scripted = headless::cli().starts_game(args)
+        || ["--scenario", "--screenshot", "--load", "--replay", "--demo", "--run", "--loading-shot"]
+            .iter()
+            .any(|f| args.iter().any(|a| a == f));
     quit::game(false);
     plan_hand(args);
     script::PLAYING.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -906,7 +935,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let menu_shot = args.iter().any(|a| a == "--menu-shot");
     let mut menu_load = load;
     // before it the films the game opens with; its music plays on while the map loads
-    let song = if scripted || shot_menu || menu_shot || menu_load.is_some() {
+    let song = if headless::on() || scripted || shot_menu || menu_shot || menu_load.is_some() {
         None
     } else {
         let opts = options::Options::load();
@@ -978,6 +1007,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         .or_else(|| replay.as_ref().map(|r| r.join("save.json")))
         .or(menu_load);
     let saved = load_arg.as_ref().and_then(|p| Game::saved_map(install, p).map_err(|e| eprintln!("load: {e:#}")).ok());
+    if load_arg.is_some() && saved.is_none() && headless::on() {
+        return After::Quit;
+    }
     let folder = match (&setup, &saved) {
         (_, Some(s)) => s.0.clone(),
         (Some(s), _) => s.folder.clone(),
@@ -990,8 +1022,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         uitex = ui::UiTex::new(install);
     }
     ui::goods_of(install);
-    let seed = monkey::draw()
-        .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize));
+    let seed = if headless::on() {
+        0
+    } else {
+        monkey::draw()
+            .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize))
+    };
     // `--loading-shot <png>`: save the loading screen (`--loading-screen N`: the N-th) and quit (check)
     let loading_shot = args.iter().position(|a| a == "--loading-shot").and_then(|i| args.get(i + 1)).cloned();
     let loading = loading::Loading::new(
@@ -1005,6 +1041,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             && let Some(p) = &loading_shot
         {
             screen_picture().export_png(p);
+            headless::finish();
             return After::Quit;
         }
         next_frame().await;
@@ -1064,7 +1101,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let _ = all.into_iter().filter(|&(c, t)| game.build_industry(c, t).is_ok()).take(n).count();
     }
     // scripted pictures keep the same draw every time
-    if !args.iter().any(|a| a == "--screenshot") {
+    if !headless::on() && !args.iter().any(|a| a == "--screenshot") {
         game.rng ^= seed as u32;
     }
     // `--city NAME`: start there instead of a drawn city
@@ -1096,6 +1133,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             Err(e) => {
                 eprintln!("load failed: {e:#}");
+                if headless::on() {
+                    return After::Quit;
+                }
                 if menu_loaded {
                     ask("File Error", &file_error(&p, &format!("{e:#}.")), &["OK"], false).await;
                     return After::Menu;
@@ -1514,7 +1554,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // sounds (not for scripted screenshots)
     let mut ambience = sound::Ambience::new(install);
     let mut train_sounds = trainsound::TrainSounds::new(install);
-    let mut sfx = args.iter().all(|a| a != "--screenshot").then(|| {
+    let mut sfx = (!headless::on() && args.iter().all(|a| a != "--screenshot")).then(|| {
         let plain = sound::SCRIPTS.iter().map(|s| s.to_string());
         sound::Sfx::load(install, plain.chain(ambience.scripts()).chain(train_sounds.scripts()).collect())
     });
@@ -2524,7 +2564,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         built = now;
         // Auto Save every minute, not while the game stands; written as it goes on
-        if opts.auto_save && shot.is_none() && !held && saving.is_none() && get_time() - last_autosave > options::AUTOSAVE_SECONDS {
+        if opts.auto_save
+            && shot.is_none()
+            && !headless::on()
+            && !held
+            && saving.is_none()
+            && get_time() - last_autosave > options::AUTOSAVE_SECONDS
+        {
             last_autosave = get_time();
             let path = autosave_path();
             saving = Some((path.clone(), game.save_aside(path)));
@@ -4067,14 +4113,22 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         for (_, path) in more_shots.iter().filter(|s| s.0 == frame) {
             screen_picture().export_png(&path.to_string_lossy());
         }
+        if let Some(path) = headless::cli().shot_path(frame) {
+            screen_picture().export_png(&path.to_string_lossy());
+        }
         if let Some(path) = &shot
             && frame == shot_frame
         {
             screen_picture().export_png(path);
-            println!("{}", debug.frame_summary());
-            if let Some(t) = perf::table() {
-                println!("{t}");
+        }
+        if headless::cli().stop_frame(args, shot.is_some()) == Some(frame) {
+            if shot.is_some() || headless::cli().shots.is_some() {
+                println!("{}", debug.frame_summary());
+                if let Some(t) = perf::table() {
+                    println!("{t}");
+                }
             }
+            headless::finish();
             return After::Quit;
         }
         perf::mark("overlay");
@@ -5417,7 +5471,7 @@ impl Behind {
             && let Some(p) = args.iter().position(|a| a == "--window-shot").and_then(|i| args.get(i + 1))
         {
             screen_picture().export_png(p);
-            std::process::exit(0);
+            headless::exit(0);
         }
         next_frame().await;
     }

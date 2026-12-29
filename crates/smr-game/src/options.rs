@@ -511,7 +511,7 @@ pub const OPEN_FOLDER: &str = "Open Mods Folder";
 /// Opens the folder for the player's own mods and maps in the system's window for files; false when
 /// that fails.
 pub fn open_folder() -> bool {
-    if crate::monkey::on() {
+    if crate::monkey::on() || crate::headless::on() {
         return true;
     }
     let opened = smr_game::files::own_folder(&smr_game::health::documents()).and_then(|dir| {

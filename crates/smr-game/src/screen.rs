@@ -115,6 +115,9 @@ pub fn window_size() -> (u32, u32) {
 }
 
 pub fn set_window_size((w, h): (u32, u32)) {
+    if crate::headless::on() {
+        return;
+    }
     // a Mac counts the title in
     window::set_window_size(w, h + if cfg!(target_os = "macos") { 28 } else { 0 });
 }
@@ -122,6 +125,9 @@ pub fn set_window_size((w, h): (u32, u32)) {
 /// The window with an inside that big, even beyond the edges of the screen, where Windows would stop it:
 /// for pictures to set beside the original's (`--size`).
 pub fn stretch((w, h): (u32, u32)) {
+    if crate::headless::on() {
+        return;
+    }
     #[cfg(windows)]
     {
         #[link(name = "opengl32")]
@@ -209,6 +215,9 @@ pub fn in_front() -> bool {
 
 /// Out of the task bar or the Dock, with the window in front; `false`: it was not there.
 pub fn restore() -> bool {
+    if crate::headless::on() {
+        return false;
+    }
     #[cfg(windows)]
     {
         #[link(name = "opengl32")]
@@ -251,6 +260,9 @@ pub fn restore() -> bool {
 /// Where the pointer is in the window, right and down, and how large the window's inside is. It may
 /// be outside; nothing while the window is not in front.
 pub fn pointer() -> Option<([f32; 2], [f32; 2])> {
+    if crate::headless::on() {
+        return None;
+    }
     if crate::monkey::on() {
         return crate::monkey::pointer();
     }
@@ -317,6 +329,9 @@ fn place() -> Option<(isize, [i32; 2], [i32; 2])> {
 
 /// In full screen the pointer does not go on to another screen.
 pub fn hold_pointer() {
+    if crate::headless::on() {
+        return;
+    }
     #[cfg(windows)]
     if FULL.get()
         && let Some((window, at, size)) = place()
@@ -336,6 +351,9 @@ thread_local!(static FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(
 
 /// Full screen, or a window that big, when it is not so already.
 pub fn fill(full: bool, window: (u32, u32)) {
+    if crate::headless::on() {
+        return;
+    }
     if FULL.replace(full) != full {
         window::set_fullscreen(full);
         // on Windows it would keep the size of the screen
