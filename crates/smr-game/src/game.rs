@@ -1073,9 +1073,10 @@ impl Game {
                     self.trains[i].unlisted = false;
                     true
                 } else if let Some(Some(car)) = load {
-                    if self.trains[i].request.is_none_or(|r| r.0 != car) {
-                        let last = self.trains.iter().filter_map(|t| t.request).map(|r| r.1).max().unwrap_or(0);
-                        self.trains[i].request = Some((car, last + 1));
+                    if self.trains[i].queued.iter().all(|q| q.car != car) {
+                        let last = self.trains.iter().flat_map(|t| &t.queued).map(|q| q.place).max().unwrap_or(0);
+                        let full = self.waiting(i);
+                        self.trains[i].queued.push(crate::train::Queued { car, place: last + 1, full });
                     }
                     true
                 } else {
@@ -1108,7 +1109,12 @@ impl Game {
 
     /// It goes, loaded or not.
     fn drop_surplus_car(&mut self, i: usize) -> bool {
-        self.surplus_car(i).map(|k| self.trains[i].cars.remove(k)).is_some()
+        let Some(k) = self.surplus_car(i) else { return false };
+        let t = &mut self.trains[i];
+        t.cars.remove(k);
+        t.queued.retain(|q| q.car != k);
+        t.queued.iter_mut().filter(|q| q.car > k).for_each(|q| q.car -= 1);
+        true
     }
 
     /// First good of the stop's list that has more cars there than on the train and is made here:
@@ -1191,23 +1197,19 @@ impl Game {
             t.loading = t.loading.and_then(|n| n.checked_sub(1));
         }
         // player by player, as the stations are on their lists
-        let mut line: Vec<(usize, usize, u64, usize, usize)> = self
-            .trains
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.request.map(|(car, place)| (t.owner, t.stations[1], place, i, car)))
-            .collect();
+        let queued =
+            |(i, t): (usize, &Train)| t.queued.iter().map(|q| (t.owner, t.stations[1], q.place, i, q.car, q.full)).collect::<Vec<_>>();
+        let mut line: Vec<_> = self.trains.iter().enumerate().flat_map(queued).collect();
         line.sort_unstable();
-        for (_, s, _, i, car) in line {
+        for (_, s, _, i, car, wait) in line {
             if self.trains.iter().any(|t| t.loading.is_some() && t.stations[1] == s) {
                 continue;
             }
             let Some(c) = self.trains[i].cars.get(car) else {
-                self.trains[i].request = None;
+                self.trains[i].queued.retain(|q| q.car != car);
                 continue;
             };
             let (good, need) = (c.good, 1.0 - c.amount);
-            let wait = self.waiting(i);
             if wait && self.ready(s, good) < need {
                 continue;
             }
@@ -1220,7 +1222,8 @@ impl Game {
                 t.part_loaded.push(good);
             }
             // the loader works as long on a car for which nothing is left
-            (t.request, t.loading, t.speed) = (None, Some(if annex { LOADER_TICKS } else { 0 }), 0.0);
+            t.queued.retain(|q| q.car != car);
+            (t.loading, t.speed) = (Some(if annex { LOADER_TICKS } else { 0 }), 0.0);
             self.handle(i, car, s, good, true);
             self.update_load(i);
         }
@@ -1779,6 +1782,7 @@ impl Game {
         t.counter = 0;
         t.maintenance_in = 40;
         t.measure(&self.net);
+        t.come_in_anew(&self.net);
         t.find_place_anew(&self.net);
         self.update_load(i);
         Ok(cost)
@@ -4274,6 +4278,159 @@ mod tests {
         assert!(both, "trains never shared Dover");
     }
 
+    /// At Dover, with a train between it and Wilmington whose list for it is `goods`, waiting there for
+    /// a full load of each.
+    fn waits_at_dover(install: &std::path::Path, goods: &[&str]) -> (Game, Vec<usize>) {
+        let mut g = Game::new(World::load_us_east(install).unwrap());
+        g.players[0].cash = 10_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        let cars: Vec<usize> = goods.iter().map(|n| g.world.goods.iter().position(|x| x.name == *n).unwrap()).collect();
+        let e = *g.engines_for_sale().last().unwrap();
+        g.buy_train_plan(
+            e,
+            &[0, 1],
+            &[StopPlan { cars: cars.clone(), wait_full: false }, StopPlan { cars: cars.clone(), wait_full: true }],
+        )
+        .unwrap();
+        (g, cars)
+    }
+
+    /// `much` of each of the `goods` waits at station 1.
+    fn stock_at_dover(g: &mut Game, goods: &[usize], much: &[f32]) {
+        for (&good, &much) in goods.iter().zip(much) {
+            let mut left = much;
+            for p in g.station_producers(1) {
+                for r in g.producers[p].recipes.iter_mut().filter(|r| r.output == Some(good)) {
+                    r.stock_out = std::mem::take(&mut left);
+                }
+            }
+        }
+    }
+
+    /// Whether a car waits for a full load is settled as it joins the queue: one there
+    /// goes on waiting when the train's orders change.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_car_in_line_for_a_full_load_waits_on_after_new_orders() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let (mut g, goods) = waits_at_dover(&install, &["Passengers"]);
+        assert!((0..8000).any(|_| {
+            stock_at_dover(&mut g, &goods, &[0.5]);
+            g.step();
+            !g.trains[0].queued.is_empty() && g.trains[0].stations[1] == 1
+        }));
+        let (i, full) = (g.trains[0].queued[0].car, g.trains[0].queued[0].full);
+        assert_eq!((full, g.trains[0].cars[i].amount), (true, 0.0));
+        g.set_route(0, &[0, 1], &vec![StopPlan { cars: goods.clone(), wait_full: false }; 2]).unwrap();
+        for _ in 0..40 {
+            stock_at_dover(&mut g, &goods, &[0.5]);
+            g.step();
+            assert_eq!((g.trains[0].stations[1], g.trains[0].cars[i].amount), (1, 0.0), "it was filled with what there is");
+        }
+        stock_at_dover(&mut g, &goods, &[2.0]);
+        assert!((0..20).any(|_| {
+            g.step();
+            g.trains[0].cars[i].amount == 1.0
+        }));
+        // a car that comes in line later goes by the new orders
+        assert!((0..8000).any(|_| {
+            stock_at_dover(&mut g, &goods, &[0.5]);
+            g.step();
+            g.trains[0].stations[1] == 1 && g.trains[0].cars.iter().any(|c| c.amount > 0.0 && c.amount < 1.0)
+        }));
+    }
+
+    /// Several cars of one train wait in the queue at once: the first of which there is
+    /// a full load is loaded, whichever came first.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_car_does_not_wait_for_the_one_before_it() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let (mut g, goods) = waits_at_dover(&install, &["Mail", "Passengers"]);
+        // nobody at Dover writes letters until the people are in line
+        let post = |g: &mut Game, from: Option<usize>, to: Option<usize>| {
+            for p in g.station_producers(1) {
+                g.producers[p].recipes.iter_mut().filter(|r| r.output == from && r.input.is_none()).for_each(|r| r.output = to);
+            }
+        };
+        post(&mut g, Some(goods[0]), None);
+        assert!((0..8000).any(|_| {
+            stock_at_dover(&mut g, &goods, &[0.0, 0.5]);
+            g.step();
+            !g.trains[0].queued.is_empty() && g.trains[0].stations[1] == 1
+        }));
+        let line = |g: &Game| g.trains[0].queued.iter().map(|q| g.trains[0].cars[q.car].good).collect::<Vec<_>>();
+        let amounts = |g: &Game| goods.iter().map(|&x| g.trains[0].cars.iter().find(|c| c.good == x).unwrap().amount).collect::<Vec<_>>();
+        assert_eq!((line(&g), amounts(&g)), (vec![goods[1]], vec![0.0, 0.0]));
+        post(&mut g, None, Some(goods[0]));
+        assert!((0..20).any(|_| {
+            stock_at_dover(&mut g, &goods, &[0.5, 0.5]);
+            g.step();
+            line(&g) == [goods[1], goods[0]]
+        }));
+        assert!((0..20).any(|_| {
+            stock_at_dover(&mut g, &goods, &[2.0, 0.5]);
+            g.step();
+            amounts(&g)[0] == 1.0
+        }));
+        assert_eq!((amounts(&g)[1], line(&g), g.trains[0].stations[1]), (0.0, vec![goods[1]], 1));
+        assert!((0..20).any(|_| {
+            stock_at_dover(&mut g, &goods, &[2.0, 2.0]);
+            g.step();
+            amounts(&g) == [1.0, 1.0]
+        }));
+    }
+
+    /// Another engine right as a train comes in moves the place where it halts: it has not arrived
+    /// until it gets there, and does no work before.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn an_engine_changed_as_a_train_comes_in_sends_it_on_to_its_place() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        g.players[0].cash = 5_000_000;
+        let cars = g.default_consist(0, 1);
+        g.buy_train(0, 1, &cars).unwrap();
+        // a new one stands at its first stop and has arrived nowhere yet
+        let same = g.world.engines.iter().position(|e| e.name == g.trains[0].engine.name).unwrap();
+        for e in g.engines_for_sale().into_iter().chain([same]) {
+            g.upgrade_train(0, e).unwrap();
+            assert_eq!(g.trains[0].arrivals, 0);
+        }
+        while !(g.trains[0].leg == 1 && g.trains[0].arrived) {
+            g.step();
+        }
+        let (at, was) = (g.trains[0].dist, g.trains[0].arrivals);
+        for e in g.engines_for_sale() {
+            if g.trains[0].arrived {
+                g.upgrade_train(0, e).unwrap();
+            }
+        }
+        let t = &g.trains[0];
+        assert!(!t.arrived && t.serving.is_none() && t.state == TrainState::Running && t.arrivals == was - 1);
+        let to = t.limit;
+        assert!((to - at).abs() > 1.0);
+        while !g.trains[0].arrived {
+            assert!(g.trains[0].serving.is_none());
+            g.step();
+        }
+        assert_eq!((g.trains[0].dist, g.trains[0].arrivals), (to, was));
+        assert!((0..40).any(|_| {
+            g.step();
+            g.trains[0].turned
+        }));
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn a_train_takes_the_other_platform_when_its_own_is_removed() {
@@ -5143,7 +5300,7 @@ mod tests {
                 if first.is_some_and(|f| !here(&g, f)) || at.len() > 3 {
                     break;
                 }
-                if wait_full && first.is_some() && at.is_empty() && g.trains.iter().any(|t| t.request.is_some()) {
+                if wait_full && first.is_some() && at.is_empty() && g.trains.iter().any(|t| !t.queued.is_empty()) {
                     assert!(after.iter().all(|&a| a == 0.0), "0.9 is not enough for a whole car");
                     for _ in 0..50 {
                         stock(&mut g, 0.9);
@@ -6717,10 +6874,10 @@ mod tests {
         for p in g.station_producers(1) {
             g.producers[p].recipes.iter_mut().for_each(|r| r.stock_out = 0.0);
         }
-        g.trains[ti].request = Some((0, 1));
+        g.trains[ti].queued = vec![crate::train::Queued { car: 0, place: 1, full: false }];
         g.loading_tick();
         let t = &g.trains[ti];
-        assert_eq!((t.request, t.loading, t.cars[0].amount), (None, Some(0), 0.0));
+        assert_eq!((t.queued.len(), t.loading, t.cars[0].amount), (0, Some(0), 0.0));
     }
 
     #[test]
