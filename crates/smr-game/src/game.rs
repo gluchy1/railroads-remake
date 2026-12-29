@@ -687,6 +687,13 @@ impl Game {
         g.players = f.players;
         g.players.iter_mut().for_each(|p| p.add_up());
         g.trains = f.trains;
+        // (one moved to another route for money had the number of the first until now)
+        for i in 1..g.trains.len() {
+            let t = &g.trains[i];
+            if g.trains[..i].iter().any(|o| (o.owner, o.slot) == (t.owner, t.slot)) {
+                g.trains[i].slot = g.free_slot(t.owner);
+            }
+        }
         // an engine is what the game's files say of it now; when its mod has been left out, the
         // newest the map had then takes its place
         for t in &mut g.trains {
@@ -1723,7 +1730,8 @@ impl Game {
             }
         }
         t.ran.clear();
-        let legs = self.net.whole_loop(stops)?;
+        // (as a new train's: past the platforms others stand at when there is such a loop)
+        let legs = self.net.whole_loop_past(stops, &taken).or_else(|| self.net.whole_loop(stops))?;
         (t.strict, t.diverted) = (self.routing != 0, true);
         let platform = |k: usize| legs[k - 1].last().map(|r| r.0);
         let sent = |t: &Train, k: usize| t.headed_for(&self.net, k, platform(k)?, |p| !taken.contains(&p));
@@ -1792,7 +1800,7 @@ impl Game {
         ensure!(stops.iter().all(|&s| self.net.stations[s].owner == self.actor), "Trains can only stop at your stations");
         if let Some(mut t) = self.rerouted(i, stops).filter(|_| asked.unwrap_or(0) == 0) {
             *t.waiting.as_mut().map_or(&mut t.plan, |w| &mut w.1) = plan.to_vec();
-            t.unlisted = false;
+            (t.unlisted, t.chooses) = (false, false);
             self.trains[i] = t;
             self.list_anew(self.actor);
             // where it halts at the stop ahead goes by its cars there and the track of the leg after;
@@ -1813,7 +1821,7 @@ impl Game {
         let strict = self.routing != 0;
         let old = &mut self.trains[i];
         t.moved_from(&self.net, old);
-        t.id = old.id;
+        (t.id, t.slot) = (old.id, old.slot);
         (t.owner, t.counter, t.priority, t.earned, t.maintenance_in) =
             (old.owner, old.counter, old.priority, old.earned, old.maintenance_in);
         (t.look, t.reviewed, t.best, t.review, t.full) = (old.look, old.reviewed, old.best, old.review, old.full);
@@ -2426,7 +2434,7 @@ impl Game {
         if arrived && crate::ways::smart() {
             self.trains[i].strict = self.routing != 0;
         }
-        if arrived && self.trains[i].owner != 0 {
+        if arrived && (self.trains[i].owner != 0 || self.trains[i].chooses) {
             let t = &self.trains[i];
             let leg = t.leg;
             let actor = std::mem::replace(&mut self.actor, t.owner);
@@ -3836,11 +3844,12 @@ pub(crate) mod tests {
         net.stations.push(crate::network::Station { extra: vec![4], ..crate::network::Station::new("", 3, Serves::City(0)) });
         other.route_for_test(vec![(0, true), (1, true), (2, true), (3, true)], &net);
         other.dist = 500.0 + other.engine.front;
-        for (taken, to) in [(vec![], 3), (vec![3], 4), (vec![3, 4], 3)] {
+        for (taken, to) in [(vec![], 3), (vec![3], 4)] {
             let mut t = other.clone();
             assert!(t.go_on(&net, |p| !taken.contains(&p)));
             assert_eq!(t.route(), [0, 1, 2, to].map(|p| (p, true)), "{taken:?} taken");
         }
+        assert!(!other.go_on(&net, |p| p < 3), "with both taken it is a changed route");
     }
 
     /// How far past the stop point of station `s`, on its way, train 0 stands.
@@ -4403,6 +4412,38 @@ pub(crate) mod tests {
             assert_eq!(g.net.stations[1].extra.len(), (double || ours) as usize, "double {double}, F10 {ours}");
         }
         crate::network::set_shaping(false);
+    }
+
+    /// A changed route goes past a platform of the second stop that another train stands at, as a new
+    /// train's first way does.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_changed_route_leads_to_a_free_platform() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        g.players[0].cash = 10_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        add_siding(&mut g, 1).unwrap();
+        let e = *g.engines_for_sale().last().unwrap();
+        let pass = g.world.goods.iter().position(|x| x.name == "Passengers").unwrap();
+        // the first one stands at Dover's own platform for a full load
+        let hold = [StopPlan::default(), StopPlan { cars: vec![pass; 3], wait_full: true }];
+        g.buy_train_plan(e, &[0, 1], &hold).unwrap();
+        while !(g.trains[0].stations[1] == 1 && g.trains[0].arrived) {
+            g.step();
+        }
+        let held = g.trains[0].platform(&g.net);
+        // the other one is on the way from Dover when its two stops change places
+        g.buy_train(1, 0, &[pass]).unwrap();
+        while g.trains[1].leg != 0 || g.trains[1].at_first_stop() {
+            g.step();
+        }
+        let free = g.net.station_tracks(1).into_iter().find(|&p| p != held).unwrap();
+        let t = g.rerouted(1, &[0, 1]).unwrap();
+        assert_eq!((t.leg, t.platform(&g.net)), (1, free));
     }
 
     #[test]
@@ -7075,16 +7116,25 @@ pub(crate) mod tests {
         let p_w = g.city("Washington").unwrap();
         g.line(p_b, p_w, 500.0, 500.0).unwrap();
         let pax = g.world.goods.iter().position(|x| x.class == 1).unwrap();
+        g.buy_train(0, 1, &[pax]).unwrap();
         let ti = g.buy_train(0, 1, &[pax]).unwrap();
-        steps_until(&mut g, |t| t.under_way());
+        assert_eq!((ti, g.trains[ti].slot), (1, 1));
+        while !g.trains[ti].under_way() {
+            g.step();
+        }
         g.trains[ti].title = Some("Wilmington Flyer".into());
         g.trains[ti].best = 55.0;
         g.trains[ti].maintenance_in = 7;
         let plan = vec![crate::train::StopPlan { cars: vec![pax], wait_full: false }; 2];
+        let was = (g.trains[ti].speed, g.trains[ti].counter);
         let cost = g.set_route(ti, &[2, 3], &plan).unwrap();
         assert!(cost > 0);
+        assert!(was.0 > 0.0 && g.trains[ti].speed == was.0);
+        g.trains[ti].age_tick();
+        assert_eq!(g.trains[ti].counter, was.1 + 1);
         assert_eq!(g.trains[ti].title.as_deref(), Some("Wilmington Flyer"));
         assert_eq!(g.trains[ti].best, 55.0);
+        assert_eq!(g.trains[ti].slot, 1);
         let e = g.engines_for_sale()[0];
         g.trains[ti].reviewed = 61;
         g.upgrade_train(ti, e).unwrap();
@@ -7343,6 +7393,47 @@ pub(crate) mod tests {
         assert_eq!(cars(0, &[0, 1, 0]), [coal, coal]);
         assert!(cars(1, &[0, 1, 0]).is_empty());
     }
+    /// A rival's train goes on choosing its cars with its next owner, until that gives it orders.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_taken_over_chooses_its_cars_until_it_gets_orders() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        g.add_ai(1);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        let e = g.newest_engine(true).unwrap();
+        let empty = vec![StopPlan::default(); 2];
+        let i = g.buy_train_plan(e, &[0, 1], &empty).unwrap();
+        g.actor = 0;
+        g.take_over(0, 1);
+        assert_eq!(g.trains[i].owner, 0);
+        let fill = |g: &mut Game| {
+            for p in [0, 1].map(|s| g.station_producers(s)).concat() {
+                g.producers[p].recipes.iter_mut().filter(|r| r.output.is_some()).for_each(|r| r.stock_out = 2.0);
+            }
+        };
+        fill(&mut g);
+        for _ in 0..3000 {
+            g.step();
+            if g.trains[i].arrivals >= 1 && !g.trains[i].plan[1].cars.is_empty() {
+                break;
+            }
+        }
+        assert!(!g.trains[i].plan[1].cars.is_empty(), "it chose none at the next stop");
+        g.set_route(i, &[0, 1], &empty).unwrap();
+        let was = g.trains[i].arrivals;
+        while g.trains[i].arrivals < was + 3 {
+            fill(&mut g);
+            g.step();
+        }
+        assert!(g.trains[i].plan.iter().all(|p| p.cars.is_empty()), "it still chose after new orders");
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn ai_train_refreshes_auto_consist_at_stop() {
