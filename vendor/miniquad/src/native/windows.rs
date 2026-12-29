@@ -948,13 +948,20 @@ unsafe fn create_window(
     let class_name = "MINIQUADAPP\0".encode_utf16().collect::<Vec<u16>>();
     let mut window_name = window_title.encode_utf16().collect::<Vec<u16>>();
     window_name.push(0);
+    // a window in the middle of what the taskbar leaves free: where Windows would put it, its bottom may be off the screen
+    let (mut x, mut y) = (CW_USEDEFAULT, CW_USEDEFAULT);
+    let mut free: RECT = std::mem::zeroed();
+    if !fullscreen && SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut free as *mut _ as _, 0) != 0 {
+        x = free.left + ((free.right - free.left - win_width) / 2).max(0);
+        y = free.top + ((free.bottom - free.top - win_height) / 2).max(0);
+    }
     let hwnd = CreateWindowExW(
         win_ex_style,                // dwExStyle
         class_name.as_ptr(),         // lpClassName
         window_name.as_ptr(),        // lpWindowName
         win_style,                   // dwStyle
-        CW_USEDEFAULT,               // X
-        CW_USEDEFAULT,               // Y
+        x,                           // X
+        y,                           // Y
         win_width,                   // nWidth
         win_height,                  // nHeight
         NULL as _,                   // hWndParent

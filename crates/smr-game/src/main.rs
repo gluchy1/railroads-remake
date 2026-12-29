@@ -88,12 +88,12 @@ fn asked_size() -> Option<(u32, u32)> {
 fn conf() -> macroquad::conf::Conf {
     monkey::start();
     let opts = options::Options::load();
-    let (window_width, window_height) = asked_size().map_or((opts.window.0 as i32, opts.window.1 as i32), |(w, h)| (w as i32, h as i32));
+    let (window_width, window_height) = asked_size().unwrap_or_else(|| screen::fitting(opts.window, screen::size()));
     macroquad::conf::Conf {
         miniquad_conf: Conf {
             window_title: "railroads-re experimental".into(),
-            window_width,
-            window_height,
+            window_width: window_width as i32,
+            window_height: window_height as i32,
             high_dpi: true,
             sample_count: opts.samples.max(1),
             window_resizable: true,
