@@ -256,9 +256,9 @@ pub struct Train {
     /// car, or its railroad's lists are made anew after its first step ([`crate::game::Game::list_anew`]).
     #[serde(default)]
     pub unlisted: bool,
-    /// Car waiting in the station's queue for its cargo, with its place in line.
+    /// Cars waiting in the station's queue for their cargo.
     #[serde(default)]
-    pub request: Option<(usize, u64)>,
+    pub queued: Vec<Queued>,
     /// A car is being loaded: world ticks left. No other train loads here meanwhile.
     #[serde(default)]
     pub loading: Option<u32>,
@@ -432,6 +432,16 @@ impl TrainStats {
     }
 }
 
+/// A car in a station's queue for cargo.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Queued {
+    pub car: usize,
+    /// Its place in line: who came first is loaded first.
+    pub place: u64,
+    /// It waits for a full load. Settled as it joins the queue: new orders do not change it.
+    pub full: bool,
+}
+
 /// One stop of a train's route: goods of its cars (≤ 8) and
 /// whether the train waits there until its cars are full.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -520,7 +530,7 @@ impl Train {
             first_move: 0.0,
             new: false,
             unlisted: false,
-            request: None,
+            queued: Vec::new(),
             loading: None,
             part_loaded: Vec::new(),
             pitch: 0.0,
@@ -1400,7 +1410,8 @@ impl Train {
     /// the next goes by its length now, so another engine before that step does not change it.
     pub fn done_here(&mut self, net: &Network) {
         self.part_loaded.clear();
-        (self.request, self.leaves) = (None, true);
+        self.queued.clear();
+        self.leaves = true;
         self.long = if self.at_annex(net) { 0.0 } else { self.length() };
     }
 
@@ -1654,6 +1665,24 @@ impl Train {
         }
     }
 
+    /// Its engine has changed after the step that brought it in and before any work at the stop. Only
+    /// then it is found to have arrived, so when its halting place is another one by now, it goes there
+    /// first and comes in with its next step.
+    pub fn come_in_anew(&mut self, net: &Network) {
+        // (one that begins its loop anew, or is new, has not moved)
+        if !self.arrived || self.moved == 0.0 || self.serving.is_none() || self.stays {
+            return;
+        }
+        let was = (self.limit, self.serving.take());
+        self.measure(net);
+        if self.limit == self.dist {
+            (self.limit, self.serving) = was;
+            return;
+        }
+        (self.arrived, self.state) = (false, TrainState::Running);
+        self.arrivals -= u32::from(!self.begun);
+    }
+
     /// Those of `tracks` the rest of the loop can be run from, or all when it cannot
     /// as it is (plans on to the end of the loop).
     /// With `sure` only by ways the original finds.
@@ -1788,7 +1817,8 @@ impl Train {
         (t.stations, t.stops, t.route, t.bounds, t.loop_plan) =
             ([new.stops[1], new.stops[0]], new.stops, new.route, new.bounds, new.loop_plan);
         t.loop_past = new.loop_past;
-        (t.turned, t.next, t.turns, t.request) = (true, Some(1), Some(false), None);
+        (t.turned, t.next, t.turns) = (true, Some(1), Some(false));
+        t.queued.clear();
         t.dist = (t.stop_pos(net, 0, t.stops[0]) + past).min(t.track_end());
         t.limit += t.dist - self.dist;
         t
@@ -1861,7 +1891,8 @@ impl Train {
         t.arrived |= stays && crate::ways::smart() && self.moved == 0.0;
         if !stays {
             (t.serving, t.begun, t.emptied, t.stays, t.lead, t.arrived) = (None, false, false, false, 0.0, false);
-            (t.leaves, t.loading, t.request) = (false, None, None);
+            (t.leaves, t.loading) = (false, None);
+            t.queued.clear();
             t.part_loaded.clear();
             (t.leg_sum, t.leg_steps) = (0.0, 0);
             t.state = TrainState::Running;
