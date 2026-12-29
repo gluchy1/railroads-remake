@@ -1535,36 +1535,21 @@ pub fn clip(r: Option<Rect>) {
 
 /// A car of `good` seen from the side (`BitmapCar`).
 pub fn car(game: &Game, tex: &mut UiTex, good: usize, x: f32, y: f32) {
-    let Some(g) = game.world.goods.get(good) else { return };
-    if let Some(t) = tex.get("CarIconSideViews.tga") {
-        draw_texture_ex(
-            &t,
-            x,
-            y,
-            WHITE,
-            DrawTextureParams {
-                source: Some(Rect::new(g.car_icon[0], g.car_icon[1], 32.0, 16.0)),
-                dest_size: Some(vec2(32.0, 16.0)),
-                ..Default::default()
-            },
-        );
-    }
+    car_in(game, tex, good, false, Rect::new(x, y, 32.0, 16.0));
 }
 
 /// The same in a place of its own; an empty car has its own picture (`BitmapCarEmpty`).
 pub fn car_in(game: &Game, tex: &mut UiTex, good: usize, empty: bool, to: Rect) {
     let Some(g) = game.world.goods.get(good) else { return };
-    if let Some(t) = tex.get(if empty { "CarIconSideViewsEmpty.tga" } else { "CarIconSideViews.tga" }) {
+    let icon = &g.car_icons[usize::from(empty)];
+    let [x, y, w, h] = icon.rect;
+    if let Some(t) = tex.get(&icon.sheet) {
         draw_texture_ex(
             &t,
             to.x,
             to.y,
             WHITE,
-            DrawTextureParams {
-                source: Some(Rect::new(g.car_icon[0], g.car_icon[1], 32.0, 16.0)),
-                dest_size: Some(vec2(to.w, to.h)),
-                ..Default::default()
-            },
+            DrawTextureParams { source: Some(Rect::new(x, y, w, h)), dest_size: Some(vec2(to.w, to.h)), ..Default::default() },
         );
     }
 }

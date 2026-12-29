@@ -285,12 +285,41 @@ pub struct Good {
     /// What the Competition report calls who ships the most of it (`szIndustryLeaderTitle`) and
     /// anybody else who ships it (`szIndustryPlayerTitle`).
     pub titles: [String; 2],
-    /// Its car's place in `CarIconSideViews.tga` (`BitmapCar`, 32×16).
-    pub car_icon: [f32; 2],
+    /// The loaded and empty car can use different sheets and source rectangles.
+    pub car_icons: [CarIcon; 2],
     /// Where it stands in RRT_Goods.xml.
     pub place: usize,
     /// Its number in older saves: the scenario's list gave the order then.
     pub before: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CarIcon {
+    pub sheet: String,
+    pub rect: [f32; 4],
+}
+
+impl CarIcon {
+    fn pair(good: &smr_data::XmlElement) -> [Self; 2] {
+        let mut rect = [0.0, 0.0, 32.0, 16.0];
+        [("BitmapCar", "CarIconSideViews.tga"), ("BitmapCarEmpty", "CarIconSideViewsEmpty.tga")].map(|(tag, default)| {
+            let bitmap = good.child(tag);
+            let value = |key: &str| bitmap.and_then(|b| b.value(key));
+            let sheet = value("szFile").and_then(|s| s.rsplit(['/', '\\']).next()).filter(|s| !s.is_empty()).unwrap_or(default);
+            // A missing empty rectangle inherits the loaded car's coordinates.
+            for (v, key) in rect.iter_mut().zip(["uiX", "uiY", "uiWidth", "uiHeight"]) {
+                *v = value(key).and_then(|s| s.trim().parse().ok()).unwrap_or(*v);
+            }
+            Self { sheet: sheet.to_owned(), rect }
+        })
+    }
+}
+
+impl Good {
+    /// The passenger car carries Elves on the holiday map.
+    pub fn is_passenger(&self) -> bool {
+        self.class == 1
+    }
 }
 
 /// A train car type (RRT_TrainCars.xml).
@@ -425,8 +454,7 @@ fn load_goods(install: &Path, scenario_goods: Option<&Path>) -> Result<Vec<Good>
                 [0; 3].map(|_: u8| c.next().unwrap_or(128))
             },
             titles: ["szIndustryLeaderTitle", "szIndustryPlayerTitle"].map(|t| node.value(t).unwrap_or("").trim().to_string()),
-            car_icon: ["uiX", "uiY"]
-                .map(|k| node.child("BitmapCar").and_then(|b| b.value(k)).and_then(|v| v.trim().parse().ok()).unwrap_or(0.0)),
+            car_icons: CarIcon::pair(node),
             place,
             before,
         });
@@ -995,7 +1023,13 @@ mod tests {
         let w = World::load_scenario(&install, "Santa").unwrap();
         assert!(w.cities.iter().any(|c| c.name == "Santa's Workshop"));
         assert!(w.goods.iter().any(|g| g.name == "Toy Soldiers"));
-        assert!(w.goods.iter().any(|g| g.name == "Elves" && g.class == 1));
+        assert!(w.goods.iter().any(|g| g.name == "Elves" && g.is_passenger()));
+        assert!(w.goods.iter().any(|g| g.name == "Mail" && !g.is_passenger()));
+        let icons = |name: &str| &w.goods.iter().find(|g| g.name == name).unwrap().car_icons;
+        for i in 0..2 {
+            assert_eq!(icons("Cookies")[i].rect, icons("Coal")[i].rect);
+            assert_ne!(icons("Cookies")[i].sheet, icons("Coal")[i].sheet);
+        }
         assert!(w.industry_types.iter().any(|i| i.kfm.eq_ignore_ascii_case("CookieFactory.kfm")));
         assert!(w.engines[..w.own_engines].iter().any(|e| e.title.contains("Holiday Special")));
         assert!(w.events.iter().any(|e| e.title == "ELF_WOOD_INCREASE" && !e.effects.is_empty()));
@@ -1069,6 +1103,8 @@ mod tests {
         }
         for folder in ["France", "UK", "Germany", "US_East"] {
             let w = World::load_scenario(&install, folder).unwrap();
+            assert!(w.goods.iter().any(|g| g.name == "Passengers" && g.is_passenger()));
+            assert!(w.goods.iter().any(|g| g.name == "Mail" && !g.is_passenger()));
             for (n, class) in [("Mail", 0), ("Passengers", 1), ("Food", 2), ("Wool", 2), ("Grain", 3), ("Nitrates", 3), ("Coal", 4)] {
                 assert!(w.goods.iter().find(|g| g.name == n).is_none_or(|g| g.class == class), "{folder}: {n}");
             }

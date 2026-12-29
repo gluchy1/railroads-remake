@@ -220,7 +220,7 @@ pub fn lay_yard(world: &mut World, i: usize, taken: &mut [bool]) {
     }
 }
 
-/// Scenario industry types, in RRT_Industries.xml order or that of the original's table (`exact`).
+/// Append scenario-only industries to the common types before applying the original table order (`exact`).
 /// A field the scenario gives replaces the general one, its `<Production>` as a whole.
 pub fn load_types(install: &Path, scenario: &Path, exact: bool) -> Result<Vec<IndustryType>> {
     let global = read_xml(&crate::files::file(install, "Assets/XML/RRT_Industries.xml"))?;

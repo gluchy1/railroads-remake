@@ -402,7 +402,7 @@ pub fn draw_minimap(
                 }
             }
             Some(g) => {
-                good_icon(&game.world.goods[g].name, c.x - 10.0, c.y - 10.0, 20.0);
+                good_icon(tex, &game.world.goods[g].name, c.x - 10.0, c.y - 10.0, 20.0);
             }
             None => {
                 if let Some(t) = tex.get("CargoIcons64.tga") {
@@ -428,7 +428,7 @@ pub fn draw_minimap(
             }
         }
         for q in makers.into_iter().map(place) {
-            good_icon(&game.world.goods[g].name, q.x - 10.0, q.y - 10.0, 20.0);
+            good_icon(tex, &game.world.goods[g].name, q.x - 10.0, q.y - 10.0, 20.0);
         }
     }
     let Some(foot) = foot else { return };
@@ -558,7 +558,6 @@ pub fn init_kit(install: &Path) {
     };
     let (title, border, button) = (art("wintitle.tga"), art("winborder.tga"), art("button.tga"));
     KIT.with(|k| *k.borrow_mut() = Kit { frame, files, fonts: HashMap::new(), title, border, button });
-    ICONS.with(|c| c.borrow_mut().0 = Some(Folder::new(install, "Resource/Railroad/GoodIcons")));
 }
 
 /// The shadow a pixel down and right of the theme's light letters (`TextShadow_Default`).
@@ -1432,6 +1431,13 @@ pub fn bar(tex: &mut UiTex, r: Rect, cell: u8) {
 pub fn icon_file(good: &str) -> Option<&'static str> {
     Some(match good {
         "Passengers" => "passenger",
+        "Elves" => "elf",
+        "Wooden Horses" => "rockinghorse",
+        "Toy Soldiers" => "toysoldier",
+        "Teddy Bears" => "teddybear",
+        "Dolls" => "doll",
+        "Cookies" => "cookies",
+        "Eggnog" => "eggnog",
         "Mail" => "mail",
         "Food" => "food",
         "Wine" => "wine",
@@ -1461,32 +1467,37 @@ pub fn icon_file(good: &str) -> Option<&'static str> {
     })
 }
 
-thread_local! {
-    static ICONS: std::cell::RefCell<(Option<Folder>, HashMap<String, Option<Texture2D>>)> = std::cell::RefCell::new((None, HashMap::new()));
+/// The Mac holiday icons are in the interface assets only.
+pub fn good_icon(tex: &mut UiTex, good: &str, x: f32, y: f32, size: f32) {
+    let Some(stem) = icon_file(good) else { return };
+    let name = format!("icon_{stem}_32.tga");
+    if let Some(t) = tex.tga(&format!("GoodIcons/{name}")).or_else(|| tex.get(&name)) {
+        draw_texture_ex(&t, x, y, WHITE, DrawTextureParams { dest_size: Some(vec2(size, size)), ..Default::default() });
+    }
 }
 
-/// Draw the icon of `good` in a `size` square at (x, y); false when there is none.
-pub fn good_icon(good: &str, x: f32, y: f32, size: f32) -> bool {
-    ICONS.with(|c| {
-        let mut c = c.borrow_mut();
-        let Some(dir) = c.0.clone() else { return false };
-        let t =
-            c.1.entry(good.to_string())
-                .or_insert_with(|| {
-                    let img = decode_tga(&std::fs::read(dir.join(format!("icon_{}_32.tga", icon_file(good)?))).ok()?)?;
-                    let t = Texture2D::from_rgba8(img.width as u16, img.height as u16, &img.pixels);
-                    t.set_filter(FilterMode::Linear);
-                    Some(t)
-                })
-                .clone();
-        match t {
-            Some(t) => {
-                draw_texture_ex(&t, x, y, WHITE, DrawTextureParams { dest_size: Some(vec2(size, size)), ..Default::default() });
-                true
-            }
-            None => false,
+#[test]
+#[ignore = "needs the Mac game"]
+fn holiday_goods_have_icons_and_car_sheets() {
+    let install = smr_game::world::install_dir();
+    if !smr_game::locate::mac_version(&install) {
+        return;
+    }
+    let world = smr_game::world::World::load_scenario(&install, "Santa").unwrap();
+    let assets = Assets::open(&install).unwrap();
+    assert_eq!(world.goods.len(), 14);
+    for good in &world.goods {
+        let stem = icon_file(&good.name).unwrap();
+        for size in [16, 32, 64] {
+            let name = format!("icon_{stem}_{size}.tga");
+            assert!(picture(&name, &assets.read(&name).unwrap()).is_some(), "{name}");
         }
-    })
+        for icon in &good.car_icons {
+            let img = picture(&icon.sheet, &assets.read(&icon.sheet).unwrap()).unwrap();
+            let [x, y, w, h] = icon.rect;
+            assert!(w > 0.0 && h > 0.0 && x + w <= img.width as f32 && y + h <= img.height as f32, "{icon:?}");
+        }
+    }
 }
 
 /// Lines of `s` as long as `fits` allows; `<BR/>` breaks one, and two spaces after a sentence stay two.

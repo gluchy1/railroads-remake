@@ -657,16 +657,7 @@ fn draw_stop(game: &Game, d: &BuyDialog, tex: &mut ui::UiTex, metric: bool, c: R
             continue;
         }
         ui::button_if(r, "", true, on);
-        let sheet = if left > 0.0 { "CarIconSideViews.tga" } else { "CarIconSideViewsEmpty.tga" };
-        if let (Some(t), [x, y]) = (tex.get(sheet), game.world.goods[g].car_icon) {
-            draw_texture_ex(
-                &t,
-                r.x + 13.0,
-                r.y + 5.0,
-                WHITE,
-                DrawTextureParams { source: Some(Rect::new(x, y, 32.0, 16.0)), dest_size: Some(vec2(32.0, 16.0)), ..Default::default() },
-            );
-        }
+        car_in(game, tex, g, left <= 0.0, Rect::new(r.x + 13.0, r.y + 5.0, 32.0, 16.0));
         let n = format!("{left:.2}");
         ui::dropped(&n, ui::middle(&n, S, Face::Normal, r.x, r.w), r.y + 41.0, S, Face::Normal, INK, WHITE);
     }
@@ -713,7 +704,7 @@ fn draw_place_info(game: &Game, tex: &mut ui::UiTex, mouse: Vec2) {
     // a good of its own, or the city's sign
     match g.supplies[..] {
         [(only, _)] if g.demands.is_empty() && g.converts.is_empty() => {
-            ui::good_icon(&game.world.goods[only].name, x, b.y + 30.0, 32.0);
+            ui::good_icon(tex, &game.world.goods[only].name, x, b.y + 30.0, 32.0);
         }
         _ => {
             if let Some(t) = tex.tga("GoodIcons/icon_city_32.tga") {

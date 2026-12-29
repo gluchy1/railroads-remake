@@ -108,7 +108,7 @@ pub fn block(install: &Path, scenario_cities: Option<&Path>) -> f32 {
 }
 
 impl CityModels {
-    /// Global RRT_Cities.xml, restricted to the models the scenario lists.
+    /// Load the selected city models, including landmarks defined only in the scenario.
     pub fn load(install: &Path, scenario_cities: &Path) -> Result<Self> {
         let global = read_xml(&crate::files::file(install, "Assets/XML/RRT_Cities.xml"))?;
         let scenario = read_xml(scenario_cities)?;

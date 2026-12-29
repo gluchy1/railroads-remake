@@ -271,7 +271,7 @@ mod tests {
             max_price: 12000.0,
             color: [0; 3],
             titles: Default::default(),
-            car_icon: [0.0; 2],
+            car_icons: Default::default(),
             place: 0,
             before: 0,
         }

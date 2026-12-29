@@ -167,7 +167,7 @@ fn date(s: &str) -> Option<(u32, u32)> {
     Some((m.parse().ok()?, y.parse().ok()?))
 }
 
-/// RRT_Events.xml, kept to the titles the scenario file lists (if any).
+/// Read common and scenario-only events, keeping the listed titles when present.
 pub fn load_events(install: &Path, scenario: Option<&Path>, goods: &[Good]) -> Vec<EventDef> {
     let Ok(all) = read_xml(&crate::files::file(install, "Assets/XML/RRT_Events.xml")) else { return Vec::new() };
     let scenario = scenario.and_then(|p| read_xml(p).ok());
