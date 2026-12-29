@@ -221,6 +221,17 @@ impl Playing {
         Some(Self::of(rule, clips[gen_range(0, clips.len())].clone(), at, fade_in))
     }
 
+    /// The same, heard through once. The lists have many a sound go round that comes only now and then,
+    /// with a pause after it (a horn in the street): it is started anew each time.
+    pub fn once(sfx: &Sfx, script: &str, at: Vec3) -> Option<Self> {
+        let (rule, clips) = sfx.scripts.get(script)?;
+        Some(Self::through(rule, clips[gen_range(0, clips.len())].clone(), at))
+    }
+
+    fn through(rule: &Rule, clip: Clip, at: Vec3) -> Self {
+        Self::of(&Rule { looped: false, ..rule.clone() }, clip, at, 0.0)
+    }
+
     fn of(rule: &Rule, clip: Clip, at: Vec3, fade_in: f32) -> Self {
         Self {
             // it comes up to its loudness within the first buffer, so no sound begins with a click
@@ -644,7 +655,7 @@ impl Ambience {
                 let (a, b) = self.pauses[script];
                 *next = now + gen_range(a, b.max(a + 0.01));
                 let at = self.ahead.get(script).map_or(at, |&(a, b)| ears.at + Vec3::Y * gen_range(a, b));
-                self.loose.extend(Playing::start(sfx, script, at, 0.0).map(|p| p.times(self.volume)));
+                self.loose.extend(Playing::once(sfx, script, at).map(|p| p.times(self.volume)));
             }
         }
         for p in &mut self.loops {
@@ -892,6 +903,19 @@ mod tests {
         assert_eq!(a.choose(&g, city), (format!("ASSS_CITY_EARLY_{size}_AMB"), Some(city)));
         assert!(a.choose(&g, [city[0], city[1], city[2] + 2500.0]).0.starts_with("ASSS_"), "too high above the city: the ground");
         assert_eq!(a.choose(&g, [city[0], city[1], city[2] + 2500.0]).1, None);
+    }
+
+    #[test]
+    fn what_comes_now_and_then_ends() {
+        // as the horns of a city are in Audio3DScripts.xml: they go round, with 5 to 10 seconds between
+        let rule = Rule { volume: [1.0; 2], near: [300.0; 2], far: [7000.0; 2], looped: true, ..Rule::default() };
+        let clip = Clip::new(vec![1000; 4410], 1, 44100).unwrap();
+        let ears = Ears::new(vec3(0.0, -100.0, 100.0), Vec3::ZERO, [1.0; 4], false);
+        let mut loose = vec![Playing::through(&rule, clip, ears.at)];
+        tick_loose(&mut loose, &ears, 0.05);
+        assert_eq!(loose.len(), 1);
+        tick_loose(&mut loose, &ears, 0.06);
+        assert!(loose.is_empty(), "a tenth of a second long, it still plays");
     }
 
     #[test]
