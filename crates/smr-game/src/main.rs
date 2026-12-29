@@ -7,6 +7,7 @@ mod options;
 mod sound;
 mod trainsound;
 mod ui;
+mod updates;
 
 use macroquad::prelude::*;
 use pace::{get_frame_time, get_time, next_frame};
