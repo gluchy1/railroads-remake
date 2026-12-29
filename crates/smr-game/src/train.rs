@@ -806,6 +806,12 @@ impl Train {
         self.at_annex(net) && self.plan.get(self.leg).is_some_and(|p| !p.cars.is_empty())
     }
 
+    /// At an annex where it does not turn first its place goes by its list of cars, also before a
+    /// car is emptied or dropped: a rival's train may get that list as it comes in.
+    pub fn pulls_up(&self, net: &Network) -> bool {
+        self.at_annex(net) && !self.turns_ahead(net)
+    }
+
     fn at_annex(&self, net: &Network) -> bool {
         matches!(net.stations[self.stations[1]].serves, crate::network::Serves::Industry(_))
     }
@@ -1304,7 +1310,8 @@ impl Train {
                 target = cand;
                 self.braking = self.serving.is_none();
             }
-            if self.serving.is_some() {
+            // twice as fast once it is emptied, or has nothing to be emptied of: new, or at the start of its loop
+            if self.serving.is_some() && (self.emptied || self.arrivals == 0 || self.begun) {
                 target += target;
             }
         }
