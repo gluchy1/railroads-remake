@@ -1686,7 +1686,7 @@ impl Game {
     /// platform by platform, and it goes on to the stop it is heading for when that is on the new
     /// route, or leaves at once for the nearest new stop (the first stop is never picked, as in
     /// the original). `None` when no track leads there.
-    fn rerouted(&self, i: usize, stops: &[usize]) -> Option<Train> {
+    pub(crate) fn rerouted(&self, i: usize, stops: &[usize]) -> Option<Train> {
         let old = &self.trains[i];
         let mut t = old.clone();
         t.waiting = None;
