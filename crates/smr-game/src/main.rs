@@ -3597,7 +3597,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }));
         }
         // so the edge of the map shows, and through the edges of the gravel
-        clear_background(Color::from_rgba(107, 115, 52, 255));
+        clear_background(smr_game::scene3d::HAZE);
         set_camera(&camera);
         perf::mark("maps");
         if let Some(m) = models.as_mut() {
@@ -3698,7 +3698,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let chosen = place.or(selected.and_then(|s| game.station_producers(s).first().copied()));
         let camera_at = Vec3::from(camera.position);
         let eye = labels::Eye { matrix: &matrix, at: camera_at, ahead: (camera.target - camera_at).normalize() };
-        labels::names(&game, &mut uitex, &eye, focus, chosen);
+        let mut panels = hud.panels().to_vec();
+        panels.push(list.rect(&game));
+        panels.extend(top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window).then_some(rect)));
+        labels::names(&game, &mut uitex, &eye, focus, chosen, &panels);
         // the places it trades with, after a moment of pointing
         let trade = chosen
             .or(pointed.filter(|p| get_time() - p.1 >= labels::PATIENCE || shot.is_some()).map(|p| p.0))
