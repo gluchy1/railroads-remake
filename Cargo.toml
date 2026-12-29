@@ -16,8 +16,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 
-# quad-snd 0.2.8 with sounds that change while they play (voice.rs)
-# miniquad 0.4.11 that deletes a texture once and does not hold its number after that
+# quad-snd 0.2.8 with sounds that change while they play (voice.rs) and silence where Linux has no sound card
+# miniquad 0.4.11 that deletes a texture once and does not hold its number after that, and that keeps
+# the graphics library of Linux loaded to the end of the program
 [patch.crates-io]
 quad-snd = { path = "vendor/quad-snd" }
 miniquad = { path = "vendor/miniquad" }
