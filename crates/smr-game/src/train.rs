@@ -162,6 +162,9 @@ pub struct Train {
     /// 1.1, rivals only): from Mogul on such a train may get a newer engine.
     #[serde(default)]
     pub full: bool,
+    /// Won with a rival's railroad, it goes on choosing its cars at every stop until it gets orders.
+    #[serde(default)]
+    pub chooses: bool,
     /// Panel priority 0..=4 (2 = Normal).
     pub priority: u8,
     /// Cars behind the engine, one good each.
@@ -491,6 +494,7 @@ impl Train {
             stuck: 0,
             reviewed: 0,
             review: false,
+            chooses: false,
             full: false,
             replanned: false,
             loop_plan: legs.into_iter().enumerate().map(|(k, way)| ((k + 1) % stops.len(), way)).collect(),
@@ -563,10 +567,12 @@ impl Train {
         self.find_first_move(net);
     }
 
-    /// The same for `old` moved to this route: with its cars, after what was left of its last stop.
+    /// The same for `old` moved to this route: with its cars, after what was left of its last stop, and
+    /// at the speed it had.
     pub fn moved_from(&mut self, net: &Network, old: &Train) {
         self.set_at_first_stop(net);
         self.cars = old.cars.clone();
+        (self.speed, self.new) = (old.speed, false);
         self.find_first_move(net);
         self.state = TrainState::Stopped(match (old.serving, old.state) {
             (Some(_), TrainState::Stopped(left)) => left,
@@ -1566,20 +1572,16 @@ impl Train {
 
     /// More stops have come after those it had: the way ahead is planned anew from
     /// the piece after the one under its engine, to the nearest platform that is `free` and from
-    /// which the new loop can be run, or when none is free to the nearest of all (the
-    /// original puts the train back at its first stop then). At a stop it stays on its platform, and what
-    /// comes after that is new. False when the loop cannot be run from here.
+    /// which the new loop can be run. At a stop it stays on its platform, and what
+    /// comes after that is new. False when none is free or the loop cannot be run from here: then it
+    /// is a changed route.
     pub fn go_on(&mut self, net: &Network, free: impl Fn(PieceId) -> bool) -> bool {
         let (at, next) = (self.at_stop(net), self.beyond_engine(net));
         if self.serving.is_none() && !self.turned && next < at {
             let from = self.route[next];
             let goals = self.run_on_platforms(net, &net.station_tracks(self.stations[1]));
             let empty: Vec<_> = goals.iter().copied().filter(|&p| free(p)).collect();
-            let way = if goals.contains(&from.0) {
-                Some(vec![from])
-            } else {
-                net.nearest(&[from], &empty).or_else(|| net.nearest(&[from], &goals))
-            };
+            let way = if goals.contains(&from.0) { Some(vec![from]) } else { net.nearest(&[from], &empty) };
             let Some(way) = way else { return false };
             self.route.truncate(next);
             self.route.extend(way);
@@ -1814,7 +1816,10 @@ impl Train {
         let end = nose + self.length();
         let to = at(end).max(i);
         let room = end <= self.total() && self.route[at(nose)..=to].iter().all(|r| free(r.0));
-        let (route, dist, far) = ways.into_iter().find_map(|(far, back)| {
+        // (without room either way it turns there too, as with it, rather than find no way)
+        let mut ways =
+            ways.into_iter().flat_map(|(far, back)| [(far, back, room), (far, back, true)].into_iter().take(1 + (back && !room) as usize));
+        let (route, dist, far) = ways.find_map(|(far, back, room)| {
             let (mut route, dist) = match (back, room) {
                 (false, _) => (self.route[first..=i].to_vec(), self.dist - start),
                 (true, true) => (turned(i, to), self.bounds[to] - nose),
