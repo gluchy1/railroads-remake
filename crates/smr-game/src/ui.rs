@@ -511,6 +511,9 @@ fn font(face: Face, size: f32) -> Option<Font> {
         let file = files[face as usize].as_ref().or(files[Face::Bold as usize].as_ref())?;
         let size = if face.of_charts() { 0 } else { size as u16 };
         if fonts.len() > 40 {
+            // what is written with them so far is drawn first: their letters' pictures go at once
+            // SAFETY: render thread
+            unsafe { get_internal_gl() }.flush();
             fonts.clear();
         }
         let make = || {

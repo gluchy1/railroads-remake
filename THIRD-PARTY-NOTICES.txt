@@ -1776,7 +1776,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------------------
-miniquad 0.4.11 (MIT OR Apache-2.0)
+miniquad 0.4.11 (vendor/miniquad, with changes; MIT OR Apache-2.0)
 ----------------------------------------------------------------------------------------------------
 
 MIT/X Consortium License
