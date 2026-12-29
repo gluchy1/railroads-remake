@@ -368,6 +368,15 @@ impl Still {
     }
 }
 
+/// Do the shadows of the clouds of `now` differ from those of `last`?
+fn drifted(last: Option<f32>, now: Option<f32>) -> bool {
+    match (last, now) {
+        // they drift by less than half a pixel in this time
+        (Some(last), Some(now)) => (now - last).abs() > 0.05,
+        (last, now) => last.is_some() != now.is_some(),
+    }
+}
+
 /// Shadows around the point the camera looks at.
 pub struct Shadows {
     /// Side of their pictures: 1024 at the best quality, else 512. The original
@@ -388,8 +397,9 @@ pub struct Shadows {
     centre: Vec3,
     /// Is there anything in `moving`?
     moved: bool,
-    /// The time the clouds were last drawn for.
-    clouds: f32,
+    sheet: Texture2D,
+    /// The time the clouds were last drawn for, None without them.
+    clouds: Option<f32>,
 }
 
 impl Shadows {
@@ -405,6 +415,7 @@ impl Shadows {
         blend.set_texture("Moving", moving.texture.clone());
         blend.set_texture("Mask", mask.clone());
         blend.set_texture("Clouds", clouds.picture.clone());
+        // (nothing covers the ground in this one, so it stands for a sky without clouds too)
         let none = Texture2D::from_rgba8(1, 1, &[255, 255, 255, 0]);
         Ok(Self {
             side,
@@ -419,7 +430,8 @@ impl Shadows {
             view_proj: NOWHERE,
             centre: Vec3::ZERO,
             moved: true,
-            clouds: 0.0,
+            sheet: clouds.picture.clone(),
+            clouds: Some(0.0),
         })
     }
 
@@ -473,13 +485,13 @@ impl Shadows {
     }
 
     /// Redraw for a camera `dist[0]` away from `centre`, on its way to `dist[1]`, with the clouds of
-    /// `time`. What stands still is drawn only where the view had not been or the `state` of the
-    /// world changed; `moving` is None when nothing moves.
+    /// `time`, None without clouds. What stands still is drawn only where the view had not been or
+    /// the `state` of the world changed; `moving` is None when nothing moves.
     pub fn update(
         &mut self,
         centre: Vec3,
         dist: [f32; 2],
-        time: f32,
+        time: Option<f32>,
         state: u64,
         mut still: impl FnMut(Mat4),
         moving: Option<impl FnOnce(Mat4)>,
@@ -487,8 +499,7 @@ impl Shadows {
         if self.side == 0 {
             return;
         }
-        // clouds drift by less than half a pixel in this time
-        let mut changed = (time - self.clouds).abs() > 0.05;
+        let mut changed = drifted(self.clouds, time);
         changed |= self.renew(centre, dist.map(|d| d * 0.95 * SUN[2]), state, &mut still);
         self.centre = centre;
         let (grid, side) = (self.still.grid, self.side as i32);
@@ -509,8 +520,11 @@ impl Shadows {
         if !changed {
             return;
         }
+        if self.clouds.is_some() != time.is_some() {
+            self.blend.set_texture("Clouds", if time.is_some() { &self.sheet } else { &self.none }.clone());
+        }
         self.clouds = time;
-        for (name, by) in ["cloud_u", "cloud_v"].into_iter().zip(Clouds::over(self.view_proj, time)) {
+        for (name, by) in ["cloud_u", "cloud_v"].into_iter().zip(Clouds::over(self.view_proj, time.unwrap_or(0.0))) {
             self.blend.set_uniform(name, by);
         }
         let wide = grid.square * ROUND;
@@ -531,6 +545,12 @@ impl Shadows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadows_follow_the_clouds_and_their_switch() {
+        assert!(!drifted(Some(1.0), Some(1.01)) && drifted(Some(1.0), Some(1.1)));
+        assert!(drifted(Some(1.0), None) && drifted(None, Some(1.0)) && !drifted(None, None));
+    }
 
     #[test]
     fn shadows_fall_away_from_the_sun() {

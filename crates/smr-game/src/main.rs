@@ -3447,7 +3447,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             shadows.update(
                 view.target,
                 [view.dist, if view.free { view.dist } else { view.goal.1 }],
-                clouds_at,
+                (!opts.no_clouds).then_some(clouds_at),
                 state.finish(),
                 |view| {
                     terrain.draw_depth(view);
