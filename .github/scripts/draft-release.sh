@@ -13,8 +13,11 @@ work=$(mktemp -d)
 latest=$(gh release view --json tagName --jq .tagName)
 drafts=$(gh release list --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName')
 linux="$name-linux.tar.gz"
-[ -f "dist/$linux" ] || { echo "Missing dist/$linux"; exit 1; }
-set -- dist/*.zip "dist/$linux"
+arm="$name-linux-arm64.tar.gz"
+for archive in "$linux" "$arm"; do
+  [ -f "dist/$archive" ] || { echo "Missing dist/$archive"; exit 1; }
+done
+set -- dist/*.zip "dist/$linux" "dist/$arm"
 
 if [ "$name" = Railroads-RE ]; then
   [ -z "$drafts" ] || { echo "There is a draft already: $drafts"; echo "Publish or delete it, then run this job again."; exit 1; }
@@ -34,14 +37,16 @@ mv "$work/sums" "$work/SHA256SUMS.txt"
 
 before=$(gh release view "$latest" --json body --jq .body | sed -nE 's#^Source code:.*\[Extended\]\([^)]*/tree/([^)]*)\).*#\1#p')
 row="| **Extended** $version, experimental | [Download]($url/releases/download/$drafts/$name-windows.zip) | [Download]($url/releases/download/$drafts/$name-macos.zip) |"
-row="$row [Download]($url/releases/download/$drafts/$linux) |"
+row="$row [x86]($url/releases/download/$drafts/$linux), [ARM]($url/releases/download/$drafts/$arm) |"
 gh release view "$drafts" --json body --jq .body | tr -d '\r' > "$work/old.md"
 # Older Classic drafts have three columns. Their short Classic row leaves the Linux cell empty.
 sed -E -e '/^\| *\| *Windows *\| *macOS *\| *$/{
     s/ *$/ Linux |/
     n
     s/ *$/---|/
-  }' -e '/^\| \*\*Extended\*\*/d' -e "/^\| \*\*Classic\*\*/a\\
+  }' -e '/^\| \*\*Extended\*\*/d' \
+  -e '/^\| \*\*Classic\*\*/s#\[Download\](\([^)]*/Railroads-RE-linux\.tar\.gz\))#[x86](\1)#' \
+  -e "/^\| \*\*Classic\*\*/a\\
 $row" -e '/^Source code:/{' -e 's#, \[Extended\]\([^)]*\)##g' \
   -e "s#\[Classic\]\([^)]*/tree/[^)]*\)#&, [Extended]($url/tree/$TAG)#" \
   -e "${before:+s#\[Classic\]\([^)]*/compare/[^)]*\)#&, [Extended]($url/compare/$before...$TAG)#}" -e '}' \

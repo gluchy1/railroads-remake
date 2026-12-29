@@ -82,7 +82,16 @@ jobs:
 
   linux:
     needs: version
-    runs-on: ubuntu-22.04 # Oldest standard x64 runner, to keep the GLIBC requirement down.
+    # Keep the GLIBC requirement down on both architectures.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            suffix: ""
+          - os: ubuntu-22.04-arm
+            suffix: -arm64
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,8 +105,8 @@ jobs:
           sh packaging/build-linux.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux
-          path: Railroads-RE*-linux.tar.gz
+          name: linux${{ matrix.suffix }}
+          path: Railroads-RE*-linux${{ matrix.suffix }}.tar.gz
           if-no-files-found: error
 
   packages:
@@ -118,9 +127,9 @@ jobs:
           merge-multiple: true
       - name: Only the program may be inside, and no path of the computer that built it
         run: |
-          sh .github/scripts/check-packages.sh dist/*.zip dist/*-linux.tar.gz
+          sh .github/scripts/check-packages.sh dist/*.zip dist/*-linux.tar.gz dist/*-linux-arm64.tar.gz
           cd dist
-          sha256sum *.zip *-linux.tar.gz > SHA256SUMS.txt
+          sha256sum *.zip *-linux.tar.gz *-linux-arm64.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event.repository.private && !inputs.macos) && '["windows-latest","ubuntu-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
+        os: ${{ fromJSON((github.event.repository.private && !inputs.macos) && '["windows-latest","ubuntu-latest"]' || '["windows-latest","ubuntu-latest","macos-latest","ubuntu-22.04-arm"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
