@@ -323,9 +323,17 @@ const SAVE_VERSION: u32 = 2;
 pub const AUCTION_TICKS: i32 = 120;
 pub const AUCTION_EXTEND: i32 = 60;
 
+/// The track of a quote, also of one refused.
+fn allowed(q: Result<Quote>) -> Result<Quote> {
+    q.or_else(|e| match e.downcast::<crate::network::Refused>()? {
+        mut r if r.price.len() == 1 => Ok(r.price.remove(0)),
+        r => Err(r.into()),
+    })
+}
+
 /// City type of a level (Village 0 .. Metropolis 3).
 /// Target `to` once piece `p` has been cut at `s` and its second part is piece `new`.
-fn after_cut(to: Target, p: usize, s: f32, new: usize) -> Target {
+pub(crate) fn after_cut(to: Target, p: usize, s: f32, new: usize) -> Target {
     match to {
         Target::Piece(q, x) if q == p && x > s => Target::Piece(new, x - s),
         _ => to,
@@ -1540,10 +1548,7 @@ impl Game {
     fn lay_quoted(&mut self, from: NodeId, to: Target, asked: &Quote, share: Option<(i64, i64)>) -> Result<NodeId> {
         let to = self.resolve_target(to)?;
         self.net.builder = self.actor;
-        let q = self.quote(from, to).or_else(|e| match e.downcast::<crate::network::Refused>()? {
-            mut r if r.price.len() == 1 => Ok::<_, anyhow::Error>(r.price.remove(0)),
-            r => Err(r.into()),
-        })?;
+        let q = allowed(self.quote(from, to))?;
         self.check_through(&q)?;
         let double = share.is_some();
         self.lay(from, to, q, share.unwrap_or_else(|| Quote::shares(std::slice::from_ref(asked), self.actor != 0)), double)
@@ -2026,6 +2031,31 @@ impl Game {
         })
     }
 
+    /// The node at `to`, where track of ours is cut for it.
+    pub(crate) fn join(&mut self, to: Target) -> Result<NodeId> {
+        match self.resolve_target(to)? {
+            Target::Node(n) => Ok(n),
+            _ => bail!("no track there"),
+        }
+    }
+
+    /// A piece of double track from a node or a place of its own, allowed and priced before.
+    pub(crate) fn lay_beside(&mut self, from: Result<NodeId, crate::parallel::Joint>, to: Target, share: (i64, i64)) -> Result<NodeId> {
+        self.net.builder = self.actor;
+        match from {
+            Ok(n) => {
+                let q = allowed(self.quote(n, to))?;
+                self.check_through(&q)?;
+                self.lay(n, to, q, share, true)
+            }
+            Err(j) => {
+                let q = allowed(self.quote_headed(j.p, j.h, to))?;
+                self.check_through(&q)?;
+                self.lay_free(to, q, Some(share), true)
+            }
+        }
+    }
+
     /// Pay a `share` for each piece of the track quoted and lay it.
     fn lay(&mut self, from: NodeId, to: Target, q: Quote, share: (i64, i64), double: bool) -> Result<NodeId> {
         self.spend("Track".into(), share.0 * q.plan.len() as i64)?;
@@ -2120,6 +2150,11 @@ impl Game {
     /// Quote for a free start point.
     pub fn quote_free(&self, start: [f32; 2], to: Target) -> Result<Quote> {
         self.with_price(self.net.quote_free(&self.world, start, to, self.calendar.year, self.actor))
+    }
+
+    /// The same, not crossing the track `past`.
+    pub(crate) fn quote_past(&self, start: [f32; 3], h0: f32, to: Target, past: &[crate::network::Attached]) -> Result<Quote> {
+        self.with_price(self.net.quote_from(&self.world, start, h0, to, self.calendar.year, past, self.actor))
     }
 
     /// Quote for a free start point at a given height and in a given direction.
@@ -7629,7 +7664,7 @@ pub(crate) mod tests {
         let p_end = g2.net.add_node([80.0, 0.0, 900.0], 0.0);
         g2.net.add_piece(p_short, p_end, crate::network::Curve::new([0.0, 0.0, 900.0], 0.0, [80.0, 0.0, 900.0], 0.0).unwrap());
         assert_eq!(g2.signal_at_cursor([10.0, 0.0]), Some((0, 0.0)));
-        // 4. parallel::pick blocks double-tracking onto a rival's track on that side
+        // 4. a rival's track beside ours is not asked about, one of ours is
         g2.net.builder = 1;
         let ra = g2.net.add_node([0.0, crate::parallel::SPACING, 900.0], std::f32::consts::PI);
         let rb = g2.net.add_node([80.0, crate::parallel::SPACING, 900.0], 0.0);
@@ -7638,7 +7673,9 @@ pub(crate) mod tests {
             rb,
             crate::network::Curve::new([0.0, crate::parallel::SPACING, 900.0], 0.0, [80.0, crate::parallel::SPACING, 900.0], 0.0).unwrap(),
         );
-        assert_eq!(crate::parallel::pick(&g2, [40.0, 20.0]), None, "rival track occupies that side");
+        assert!(crate::parallel::pick(&g2, [40.0, 20.0]).is_some(), "a rival's track beside it");
+        g2.net.pieces[1].owner = 0;
+        assert_eq!(crate::parallel::pick(&g2, [40.0, 20.0]), None, "our own track occupies that side");
         assert!(crate::parallel::pick(&g2, [40.0, -20.0]).is_some(), "free side still pickable");
         // 5. delete_track failure leaves station/network completely unmutated
         let mut g3 = Game::new(World::load_us_east(&install).unwrap());
