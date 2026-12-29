@@ -135,8 +135,10 @@ pub struct Game {
     signal_orders: Vec<(usize, f32)>,
     /// Pieces of a rival's line whose ground is shaped once all of it is planned.
     pub(crate) held: Option<Vec<usize>>,
-    /// The cities' buildings (not saved; None where nobody is looking).
+    /// The cities' buildings (None where nobody is looking).
     pub towns: Option<crate::towns::Towns>,
+    /// Kept until the city models are loaded.
+    saved_towns: Option<crate::towns::Saved>,
     /// The date, rivals, events and mayors wait for the first transaction.
     pub waiting: bool,
     /// Test mode (ours): the human's cash never runs out, rivals play as usual and the
@@ -213,6 +215,8 @@ struct SaveFile {
     view: Option<View>,
     year_seen: u32,
     industries: Vec<crate::industries::Industry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    towns: Option<crate::towns::Saved>,
     ticks: u64,
     rng: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,6 +418,7 @@ impl Game {
             signal_orders: Vec::new(),
             held: None,
             towns: None,
+            saved_towns: None,
             waiting: false,
             unlimited: false,
             metric: false,
@@ -434,7 +439,7 @@ impl Game {
     /// The cities grow, and make room for what has been built.
     pub fn tend_towns(&mut self) {
         if let Some(t) = &mut self.towns {
-            let r = t.tick(&mut self.world, &self.net);
+            let r = t.tick_with(&mut self.world, &self.net, self.saved_towns.take().as_ref());
             self.terrain_dirty = crate::earthworks::union(self.terrain_dirty, r);
             let n = self.world.cities.len();
             for (i, ind) in self.world.industries.iter().enumerate().filter(|x| x.1.city.is_some()) {
@@ -579,6 +584,7 @@ impl Game {
             view: self.view,
             year_seen: self.year_seen,
             industries: self.world.industries.clone(),
+            towns: self.towns.as_ref().map(|t| t.save()).or_else(|| self.saved_towns.clone()),
             ticks: self.ticks,
             rng: self.rng,
             streams: self.streams.clone(),
@@ -665,6 +671,7 @@ impl Game {
         }
         world.industries = f.industries;
         let mut g = Game::new(world);
+        g.saved_towns = f.towns;
         g.set_rules(f.rules);
         g.net = f.net;
         g.net.stations.iter_mut().for_each(|s| g.world.depots.know(s));

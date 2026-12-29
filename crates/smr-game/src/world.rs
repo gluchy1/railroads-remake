@@ -199,6 +199,7 @@ impl RecipeDef {
     }
 }
 
+#[cfg_attr(test, derive(Default))]
 #[derive(Clone)]
 pub struct World {
     pub name: String,

@@ -10,6 +10,7 @@ use anyhow::Result;
 use std::path::Path;
 use std::sync::LazyLock;
 
+#[cfg_attr(test, derive(Default))]
 #[derive(Clone, Debug)]
 pub struct IndustryType {
     pub name: String,
