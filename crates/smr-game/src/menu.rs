@@ -9,6 +9,7 @@ use crate::reel::Reel;
 use crate::reports;
 use crate::tips;
 use crate::ui::{self, Face, Fill};
+use crate::updates;
 use smr_game::goals::Era;
 use smr_game::world;
 use std::path::Path;
@@ -396,6 +397,8 @@ const ITEMS: [(&str, &str, bool); 8] = [
     ("Exit", "Exit to Windows.", true),
 ];
 
+const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"), " (railroads-re)");
+
 /// The main menu over its film: the logo a third of the screen high from 40/768, a
 /// column of eight buttons at (60/1024, 300/768), 41 px apart and all as wide as the longest label
 /// asks for, the version at the bottom left.
@@ -432,14 +435,32 @@ pub fn page(film: &mut Reel, tex: &mut ui::UiTex, mouse: Vec2) -> (bool, Option<
             over = Some(i);
         }
     }
-    let version = concat!("Version ", env!("CARGO_PKG_VERSION"), " (railroads-re)");
-    ui::bright(version, 20.0, sh - 6.0);
+    ui::bright(VERSION, 20.0, sh - 6.0);
     (seen, over)
+}
+
+fn link_rect(sw: f32, sh: f32, version: f32, width: f32) -> Rect {
+    let x = 20.0 + version + 16.0;
+    if x + width <= sw - 20.0 { Rect::new(x, sh - 21.0, width, 20.0) } else { Rect::new(sw - 20.0 - width, sh - 41.0, width, 20.0) }
+}
+
+fn version_link(text: &str, mouse: Vec2, click: bool) {
+    let text = ui::dotted(text, screen_width() - 40.0, 14.0, Face::Bold);
+    let r = link_rect(screen_width(), screen_height(), ui::measure(VERSION, 14.0), ui::measure(&text, 14.0));
+    let over = r.contains(mouse);
+    ui::soft(&text, r.x, r.y + 15.0, Face::Bold, if over { GOLD } else { LIGHTGRAY }, ui::SHADE);
+    if over {
+        tips::over(r, mouse, tips::says("Open the releases page on GitHub."));
+        if click {
+            updates::open_releases();
+        }
+    }
 }
 
 /// The main menu until something is chosen. Its film, a train at a station, goes on under the
 /// windows opened over it and ends with the Hall of Fame, the credits and a game.
 /// `--main-menu-shot <png>` saves it and quits; with `--opening`, `--hall` or `--credits` that screen.
+/// `SMR_LATEST=9.9.9` shows a test release without asking GitHub or changing the daily cache.
 pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate::sound::MenuSong>, film: &mut Option<Reel>) -> Choice {
     let args: Vec<String> = std::env::args().collect();
     let asked = |name: &str| *crate::pace::UNWATCHED && args.iter().any(|a| a == name);
@@ -460,7 +481,12 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
         crate::fame::credits(install, tex).await;
         return Choice::Exit;
     }
+    let mut check = None;
     loop {
+        // Drop the check before the window closes, even on Alt+F4.
+        if check.is_some() && crate::quit::take() {
+            return Choice::Exit;
+        }
         crate::screen::fill(opts.full_screen && !crate::monkey::on(), opts.window);
         let mouse = Vec2::from(mouse_position());
         let reel = film.get_or_insert_with(|| {
@@ -469,12 +495,23 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
             film
         });
         let (seen, over) = page(reel, tex, if options_open.is_none() { mouse } else { vec2(-1.0, -1.0) });
-        let picked = over.filter(|&i| ITEMS[i].2 && !fresh && is_mouse_button_pressed(MouseButton::Left));
+        let click = !fresh && is_mouse_button_pressed(MouseButton::Left);
+        let picked = over.filter(|&i| ITEMS[i].2 && click);
+        if options_open.is_none()
+            && opts.check_updates
+            && !crate::monkey::on()
+            && let Some(text) = check.get_or_insert_with(updates::Check::start).notice()
+        {
+            version_link(&text, mouse, click && picked.is_none());
+        }
         fresh = false;
         if let Some(snap) = &options_open {
             if let crate::options::Outcome::Close(keep) = crate::options::update(&mut opts, mouse) {
                 if keep {
                     opts.save();
+                    if !opts.check_updates {
+                        check = None;
+                    }
                 } else {
                     opts.restore(snap.clone());
                 }
@@ -495,12 +532,14 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
             Some(2) => return Choice::LoadGame,
             Some(4) => options_open = Some(opts.open()),
             Some(5) => {
+                check = None;
                 *film = None;
                 crate::fame::hall(tex).await;
                 fresh = true;
                 continue;
             }
             Some(6) => {
+                check = None;
                 *film = None;
                 crate::fame::credits(install, tex).await;
                 fresh = true;
@@ -520,6 +559,17 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_release_notice_fits_above_the_version() {
+        let short = link_rect(800.0, 600.0, 280.0, 220.0);
+        assert!(short.x > 300.0 && short.y == 579.0);
+        for width in [490.0, 760.0] {
+            let long = link_rect(800.0, 600.0, 280.0, width);
+            assert!(long.x >= 20.0 && long.x + long.w <= 780.0);
+            assert!(long.y + long.h <= short.y);
+        }
+    }
 
     #[test]
     fn a_start_after_the_end_moves_the_other_year() {

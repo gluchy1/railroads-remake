@@ -22,6 +22,7 @@ pub struct Options {
     /// Name in the Hall of Fame; at first the computer's, as in the original.
     pub player_name: String,
     pub auto_save: bool,
+    pub check_updates: bool,
     pub all_floats: bool,
     pub metric: bool,
     pub mouse_scroll: f32,
@@ -74,6 +75,7 @@ impl Default for Options {
             defaults: 1,
             player_name: "Player".into(),
             auto_save: true,
+            check_updates: true,
             all_floats: false,
             metric: false,
             mouse_scroll: 1.0 / 3.0,
@@ -329,6 +331,7 @@ const SECTIONS: [Section; 6] = [
                 "If selected, you will see information about other player's shipments and expenses on your screen.",
                 |o| &mut o.all_floats,
             ),
+            Row::Check("Check for Updates", "Asks GitHub once a day. Nothing is downloaded.", |o| &mut o.check_updates),
         ],
     ),
     (
@@ -845,6 +848,14 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
 #[cfg(test)]
 mod tests {
     use super::Options;
+
+    #[test]
+    fn update_checks_can_be_turned_off() {
+        let mut opts = Options::read(b"{}").unwrap();
+        assert!(opts.check_updates);
+        opts.check_updates = false;
+        assert!(!Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().check_updates);
+    }
 
     #[test]
     fn our_old_defaults_become_those_of_the_original() {
