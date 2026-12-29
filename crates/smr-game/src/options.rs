@@ -229,29 +229,13 @@ const QUALITY: [&str; 3] = ["Low", "Medium", "High"];
 /// Sizes for the window: those of common screens that are no larger than this one, from the
 /// original's least on, and what it has now.
 fn sizes(o: &Options) -> Vec<(u32, u32)> {
-    const ALL: [(u32, u32); 15] = [
-        (1024, 768),
-        (1152, 864),
-        (1280, 720),
-        (1280, 800),
-        (1280, 960),
-        (1280, 1024),
-        (1366, 768),
-        (1440, 900),
-        (1600, 900),
-        (1600, 1200),
-        (1680, 1050),
-        (1920, 1080),
-        (1920, 1200),
-        (2560, 1440),
-        (3840, 2160),
-    ];
     let screen = screen::size();
     // the game takes the whole screen as it is
     if o.full_screen {
         return vec![screen];
     }
-    let mut all: Vec<_> = ALL.into_iter().filter(|s| s.0 <= screen.0 && s.1 <= screen.1).chain([screen::window_size()]).collect();
+    let mut all: Vec<_> =
+        screen::COMMON.into_iter().filter(|s| s.0 <= screen.0 && s.1 <= screen.1).chain([screen::window_size()]).collect();
     all.sort();
     all.dedup();
     all

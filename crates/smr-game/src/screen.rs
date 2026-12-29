@@ -39,6 +39,35 @@ pub fn size() -> (u32, u32) {
     (3840, 2160)
 }
 
+/// Sizes of common screens, for the window.
+pub const COMMON: [(u32, u32); 15] = [
+    (1024, 768),
+    (1152, 864),
+    (1280, 720),
+    (1280, 800),
+    (1280, 960),
+    (1280, 1024),
+    (1366, 768),
+    (1440, 900),
+    (1600, 900),
+    (1600, 1200),
+    (1680, 1050),
+    (1920, 1080),
+    (1920, 1200),
+    (2560, 1440),
+    (3840, 2160),
+];
+
+/// The window's size on a screen that big: one of [`COMMON`] was picked in the options and stays while
+/// the screen holds it; any other leaves room for the frame, the title and the bar at the screen's edge.
+pub fn fitting(window: (u32, u32), screen: (u32, u32)) -> (u32, u32) {
+    if COMMON.contains(&window) && window.0 <= screen.0 && window.1 <= screen.1 {
+        return window;
+    }
+    let high = if cfg!(target_os = "macos") { 140 } else { 90 };
+    (window.0.min(screen.0.saturating_sub(16).max(640)), window.1.min(screen.1.saturating_sub(high).max(480)))
+}
+
 /// Size of the window's inside.
 pub fn window_size() -> (u32, u32) {
     let (w, h) = window::screen_size();
@@ -272,7 +301,7 @@ pub fn fill(full: bool, window: (u32, u32)) {
         window::set_fullscreen(full);
         // on Windows it would keep the size of the screen
         if cfg!(windows) && !full {
-            set_window_size(window);
+            set_window_size(fitting(window, size()));
         }
     }
 }
@@ -303,6 +332,8 @@ fn driver(version: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::fitting;
+
     #[test]
     fn drivers_tell_their_version_last() {
         for (all, own) in [
@@ -313,5 +344,19 @@ mod tests {
         ] {
             assert_eq!(super::driver(all), own);
         }
+    }
+
+    #[test]
+    fn a_window_fits_the_screen() {
+        // the first one, on a large screen and on small ones
+        assert_eq!(fitting((1280, 900), (1920, 1080)), (1280, 900));
+        let small = fitting((1280, 900), (1024, 768));
+        assert!(small.0 < 1024 && small.1 < 768 - 60, "{small:?}");
+        assert!(fitting((1280, 900), (1440, 900)).1 < 900 - 60);
+        // the same the next time
+        assert_eq!(fitting(small, (1024, 768)), small);
+        // one that was picked stays, but not on a smaller screen
+        assert_eq!(fitting((1920, 1080), (1920, 1080)), (1920, 1080));
+        assert!(fitting((1920, 1080), (1366, 768)).0 < 1366);
     }
 }
