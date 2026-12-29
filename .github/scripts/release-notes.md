@@ -6,14 +6,13 @@ You need the original game. Please follow the [**installation guide**](@URL@/blo
 
 ### Improvements
 
-- Rival companies choose their lines and trains more like in the original game
-- Extended: mods that came as an installer, such as SMR Intercontinental, can go into the mods folder as they are. The game reads the installer and never runs it.
+- Classic: rival companies decide more like in the original game, also after they buy another company
 
 ### Bug fixes
 
-- A new train no longer blocks other trains before it starts moving
-- A standing train no longer ends up past the end of the track when it gets a longer engine
-- Extended: rivals now start even when the rules make track very expensive for them
+- Sounds of cities and other places no longer go on without an end
+- *Disable Clouds* now takes away the shadows of the clouds too
+- Fixed two faults that could turn names and amounts of money into black boxes
 
 ### Known issues
 
