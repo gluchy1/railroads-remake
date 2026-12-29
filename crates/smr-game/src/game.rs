@@ -68,8 +68,8 @@ pub struct Game {
     /// Who makes what, as the rivals know it: what goes in and what comes out by a recipe,
     /// and the places that had it as the game began or was opened, or as the industry was built.
     pub(crate) makers: Vec<(Option<usize>, usize, Vec<usize>)>,
-    /// What the rivals know of the places.
-    pub(crate) known: crate::ai::Known,
+    /// What the rivals by the original's rules know of the places, and what the others do.
+    pub(crate) known: [crate::ai::Known; 2],
     /// How far apart two joined stations of a rival were when it first looked at the run between them: it goes
     /// by that as long as both stand, wherever a new platform has moved them since. Saves do not hold it, nor
     /// do those of the original.
@@ -2080,7 +2080,7 @@ impl Game {
         let at = stops[leg];
         let here = self.station_producers(at);
         // (stops are told apart by their place on the route, not by the station; ours by the station)
-        let other = |k: &usize| if self.ours() { stops[*k] != at } else { *k != leg };
+        let other = |k: &usize| if self.ours_for(self.net.stations[at].owner) { stops[*k] != at } else { *k != leg };
         let there: Vec<usize> = (0..stops.len()).filter(other).flat_map(|k| self.station_producers(stops[k])).collect();
         let mut demand: Vec<(usize, f32, i32)> = Vec::new();
         let mut whole = 0;

@@ -472,6 +472,11 @@ impl Game {
         crate::ways::clever() && self.rules.old_rivals == 0
     }
 
+    /// The same for rival `p` alone.
+    pub(crate) fn clever_for(&self, p: usize) -> bool {
+        self.clever() && self.players.get(p).is_none_or(|x| x.brain & crate::ai::BY_ORIGINAL == 0)
+    }
+
     /// How much of a robber baron rival `p` is.
     pub(crate) fn robber(&self, p: usize) -> u32 {
         match self.rules.temper {

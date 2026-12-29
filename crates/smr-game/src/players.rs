@@ -7,6 +7,10 @@ pub const MAX_RIVALS: usize = 10;
 /// Most players in a game (setup slots, stock matrices).
 pub const MAX_PLAYERS: usize = MAX_RIVALS + 1;
 
+fn usual(brain: &u32) -> bool {
+    *brain == 0
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Player {
     /// Character (`RRT_Characters.xml` `szName`) and railroad name.
@@ -64,6 +68,9 @@ pub struct Player {
     /// AI controller state (unused for the human).
     #[serde(default)]
     pub ai_state: crate::ai::AiState,
+    /// How a rival thinks: bits that tell it from the others (`ai::BY_ORIGINAL`), 0 = the usual one.
+    #[serde(default, skip_serializing_if = "usual")]
+    pub brain: u32,
     /// Colour and logo its new trains get, once put on all of them (company the original
     /// of version 1.1).
     #[serde(default)]
@@ -95,6 +102,7 @@ impl Player {
             last_piece: None,
             delivered: Vec::new(),
             ai_state: Default::default(),
+            brain: 0,
             paint: (None, None),
         }
     }
