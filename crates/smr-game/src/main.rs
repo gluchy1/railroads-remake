@@ -3776,15 +3776,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let chosen = place.or(selected.and_then(|s| game.station_producers(s).first().copied()));
         let camera_at = Vec3::from(camera.position);
         let eye = labels::Eye { matrix: &matrix, at: camera_at, ahead: (camera.target - camera_at).normalize() };
-        let mut panels = hud.panels().to_vec();
-        panels.push(list.rect(&game));
-        panels.extend(top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window).then_some(rect)));
-        labels::names(&game, &mut uitex, &eye, focus, chosen, &panels);
         // the places it trades with, after a moment of pointing
         let trade = chosen
             .or(pointed.filter(|p| get_time() - p.1 >= labels::PATIENCE || shot.is_some()).map(|p| p.0))
             .map(|p| game.trade_partners(p))
             .unwrap_or_default();
+        let mut pointers = Vec::new();
         if !trade.is_empty() {
             let (o, d) = mouse_ray(&matrix, size * 0.5, size);
             let middle = pick_ground(&game.world, o, d).unwrap_or(view.target);
@@ -3794,8 +3791,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if selected.is_some() || place.is_some() || sel_train.is_some() || picked.is_some() {
                 panels.push(Rect::new(335.0, screen_height() - 187.0, 450.0, 183.0));
             }
-            labels::pointers(&game, &mut uitex, &eye, &trade, &panels, middle);
+            pointers = labels::pointers(&game, &eye, &trade, &panels, middle);
         }
+        let mut panels = hud.panels().to_vec();
+        panels.push(list.rect(&game));
+        panels.extend(top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window).then_some(rect)));
+        labels::names(&game, &mut uitex, &eye, focus, chosen, &panels, &pointers);
+        labels::draw_pointers(&game, &mut uitex, &pointers);
         for (p, text, gain, since) in &floats {
             if let Some(s) = project(&matrix, *p) {
                 toolui::rising(text, s, *gain, get_time() - since);

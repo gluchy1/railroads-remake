@@ -144,8 +144,17 @@ fn place(site: Vec2, size: Vec2, screen: Vec2, occupied: &[Rect], sites: &[Rect]
     best
 }
 
-/// The names of the cities, and all about the place pointed at or chosen.
-pub fn names(game: &Game, tex: &mut UiTex, eye: &Eye, pointed: Option<usize>, chosen: Option<usize>, panels: &[Rect]) {
+/// The names of the cities, and all about the place pointed at or chosen. They leave the `panels`
+/// free and, as long as there is room for them elsewhere, the `pointers`.
+pub fn names(
+    game: &Game,
+    tex: &mut UiTex,
+    eye: &Eye,
+    pointed: Option<usize>,
+    chosen: Option<usize>,
+    panels: &[Rect],
+    pointers: &[Pointer],
+) {
     let city_of = |p: usize| match game.producers[p].owner {
         Owner::Industry(i) => game.world.industries[i].city,
         _ => None,
@@ -173,12 +182,16 @@ pub fn names(game: &Game, tex: &mut UiTex, eye: &Eye, pointed: Option<usize>, ch
     let screen = vec2(screen_width(), screen_height());
     // Use smaller type on compact views when many names share the screen.
     let base = if visible.len() > 15 { (screen.y / 48.).round().clamp(16., 22.) } else { 22. };
-    let mut occupied = panels.to_vec();
+    let covered: Vec<Rect> = panels.iter().copied().chain(pointers.iter().flat_map(Pointer::covers)).collect();
+    let mut occupied = Vec::new();
     let mut layout = Vec::new();
     // Retry the whole layout at a smaller size if it cannot fit. Details
     // yield to names on very small screens.
-    for (font, show_details) in [(base, true), (base.min(14.), true), (12., true), (12., false), (10., false), (8., false)] {
-        occupied.truncate(panels.len());
+    let sizes = [(base, true), (base.min(14.), true), (12., true), (12., false), (10., false), (8., false)];
+    let beside = sizes[..4].iter().filter(|_| !pointers.is_empty()).map(|&s| (&covered[..], s));
+    for (kept, (font, show_details)) in beside.chain(sizes.map(|s| (panels, s))) {
+        occupied.clear();
+        occupied.extend_from_slice(kept);
         layout.clear();
         for &(p, site, about, mission) in &visible {
             let name = &game.producers[p].name;
@@ -395,12 +408,37 @@ fn out_from(p: Vec2, panels: &[Rect], w: f32, h: f32) -> Vec2 {
     p
 }
 
-/// The places `list` over the map, or an arrow to them from the edge of the screen: the good's
-/// icon, the loads waiting there, who gives or takes it and how far it is from the middle of the
-/// screen (`middle` = the ground there).
-pub fn pointers(game: &Game, tex: &mut UiTex, eye: &Eye, list: &[Partner], panels: &[Rect], middle: Vec3) {
+/// A place over the map, or an arrow to it from the edge of the screen: the good's icon, the loads
+/// waiting there, who gives or takes it and how far it is from the middle of the screen.
+pub struct Pointer {
+    good: Option<usize>,
+    /// The corner of its square.
+    p: Vec2,
+    /// Which of the arrows it has.
+    way: Option<usize>,
+    waiting: Option<u32>,
+    lines: Vec<String>,
+}
+
+impl Pointer {
+    /// The y its lines begin at.
+    fn top(&self) -> f32 {
+        if matches!(self.way, Some(3..=5)) { self.p.y + ROOM - LINE * self.lines.len() as f32 } else { self.p.y + POINTER - ROOM }
+    }
+
+    /// What it covers of the screen: the icon, with its arrow if it has one, and the lines.
+    fn covers(&self) -> [Rect; 2] {
+        let icon = if self.way.is_some() { boxed(self.p) } else { Rect::new(self.p.x + ROOM, self.p.y + ROOM, ICON, ICON) };
+        let wide = self.lines.iter().map(|l| said(l, 12.0, Face::City)).fold(0.0, f32::max);
+        [icon, Rect::new(self.p.x + (POINTER - wide) * 0.5, self.top(), wide, LINE * self.lines.len() as f32)]
+    }
+}
+
+/// The pointers to the places `list` (`middle` = the ground in the middle of the screen).
+pub fn pointers(game: &Game, eye: &Eye, list: &[Partner], panels: &[Rect], middle: Vec3) -> Vec<Pointer> {
     let (w, h) = (screen_width(), screen_height());
     let right = eye.ahead.cross(Vec3::Z).normalize_or_zero();
+    let mut all = Vec::new();
     for (k, q) in list.iter().enumerate() {
         let at = Vec3::from(game.seen_at(q.place));
         let seen = eye.sees(at);
@@ -423,45 +461,8 @@ pub fn pointers(game: &Game, tex: &mut UiTex, eye: &Eye, list: &[Partner], panel
             p = keep(out_from(keep(p), panels, w, h)).round();
         }
         let way = away.then(|| arrow(if seen.is_none() { aim - vec2(w, h) * 0.5 } else { aim - p }));
-        // the icon, with an arrow beside it
-        match q.good {
-            Some(g) => {
-                if let Some(t) = tex.get(&game.world.goods[g].pictures.large) {
-                    draw_texture(&t, p.x + ROOM, p.y + ROOM, WHITE);
-                }
-            }
-            None => {
-                if let Some(t) = tex.get("CargoIcons64.tga") {
-                    draw_texture_ex(
-                        &t,
-                        p.x + ROOM,
-                        p.y + ROOM,
-                        WHITE,
-                        DrawTextureParams { source: Some(Rect::new(192.0, 128.0, 63.0, 63.0)), ..Default::default() },
-                    );
-                }
-            }
-        }
-        if let (Some(a), Some(t)) = (way, tex.get("arrows.dds")) {
-            let [x, y, aw, ah] = ARROWS[a];
-            let ax = [0.5, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0, 0.0][a] * (POINTER - aw);
-            let ay = [0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 0.5, 0.0][a] * (POINTER - ah);
-            draw_texture_ex(
-                &t,
-                (p.x + ax).round(),
-                (p.y + ay).round(),
-                WHITE,
-                DrawTextureParams { source: Some(Rect::new(x, y, aw, ah)), ..Default::default() },
-            );
-        }
         let place = &game.producers[q.place];
         let waiting = q.good.filter(|_| q.deal == Deal::Supplies).map(|g| place.available(g) as u32);
-        let color = if waiting == Some(0) { Color::new(0.753, 0.753, 0.753, 1.0) } else { WHITE };
-        if let Some(n) = waiting {
-            let n = n.to_string();
-            let half = said(&n, 22.0, Face::City) * 0.5;
-            city(&n, p.x + ROOM + ICON - half, p.y + ROOM + ICON - 7.0, 22.0, color);
-        }
         // from afar an industry in a city goes by the city's name
         let home = match place.owner {
             Owner::Industry(i) if away => game.world.industries[i].city,
@@ -484,9 +485,53 @@ pub fn pointers(game: &Game, tex: &mut UiTex, eye: &Eye, list: &[Partner], panel
                 format!("{} miles", grouped(miles))
             });
         }
-        let top = if matches!(way, Some(3..=5)) { p.y + ROOM - LINE * lines.len() as f32 } else { p.y + POINTER - ROOM };
-        for (k, l) in lines.iter().enumerate() {
-            city(l, p.x + POINTER * 0.5, top + LINE * k as f32 + 9.0, 12.0, color);
+        all.push(Pointer { good: q.good, p, way, waiting, lines });
+    }
+    all
+}
+
+pub fn draw_pointers(game: &Game, tex: &mut UiTex, all: &[Pointer]) {
+    for q in all {
+        let p = q.p;
+        // the icon, with an arrow beside it
+        match q.good {
+            Some(g) => {
+                if let Some(t) = tex.get(&game.world.goods[g].pictures.large) {
+                    draw_texture(&t, p.x + ROOM, p.y + ROOM, WHITE);
+                }
+            }
+            None => {
+                if let Some(t) = tex.get("CargoIcons64.tga") {
+                    draw_texture_ex(
+                        &t,
+                        p.x + ROOM,
+                        p.y + ROOM,
+                        WHITE,
+                        DrawTextureParams { source: Some(Rect::new(192.0, 128.0, 63.0, 63.0)), ..Default::default() },
+                    );
+                }
+            }
+        }
+        if let (Some(a), Some(t)) = (q.way, tex.get("arrows.dds")) {
+            let [x, y, aw, ah] = ARROWS[a];
+            let ax = [0.5, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0, 0.0][a] * (POINTER - aw);
+            let ay = [0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 0.5, 0.0][a] * (POINTER - ah);
+            draw_texture_ex(
+                &t,
+                (p.x + ax).round(),
+                (p.y + ay).round(),
+                WHITE,
+                DrawTextureParams { source: Some(Rect::new(x, y, aw, ah)), ..Default::default() },
+            );
+        }
+        let color = if q.waiting == Some(0) { Color::new(0.753, 0.753, 0.753, 1.0) } else { WHITE };
+        if let Some(n) = q.waiting {
+            let n = n.to_string();
+            let half = said(&n, 22.0, Face::City) * 0.5;
+            city(&n, p.x + ROOM + ICON - half, p.y + ROOM + ICON - 7.0, 22.0, color);
+        }
+        for (k, l) in q.lines.iter().enumerate() {
+            city(l, p.x + POINTER * 0.5, q.top() + LINE * k as f32 + 9.0, 12.0, color);
         }
     }
 }
@@ -516,6 +561,23 @@ mod tests {
             used.push(r);
         }
         assert!(place(screen * 0.5, vec2(120., 30.), screen, &[Rect::new(0., 0., 800., 600.)], &[]).is_none());
+    }
+
+    #[test]
+    fn names_give_way_to_a_pointer() {
+        let screen = vec2(1280., 720.);
+        // over a city at (400, 300); another one stands right beside it
+        let mut q = Pointer { good: Some(0), p: vec2(348., 248.), way: None, waiting: Some(2), lines: Vec::new() };
+        let [icon, _] = q.covers();
+        assert_eq!((icon.point(), icon.size()), (vec2(368., 268.), vec2(64., 64.)));
+        let name = place(vec2(420., 290.), vec2(110., 28.), screen, &q.covers(), &[]).unwrap();
+        assert!(!name.overlaps(&icon) && name.center().distance(vec2(420., 290.)) < 100.);
+        // the arrow at the edge of the screen counts too
+        q.way = Some(2);
+        assert_eq!(q.covers()[0], boxed(q.p));
+        assert_eq!(q.top(), q.p.y + POINTER - ROOM);
+        (q.way, q.lines) = (Some(4), vec![String::new(); 3]);
+        assert_eq!(q.top(), q.p.y + ROOM - 3. * LINE);
     }
 
     #[test]
