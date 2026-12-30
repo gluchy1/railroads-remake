@@ -711,12 +711,45 @@ fn solid() -> PipelineParams {
 /// The background beyond the terrain, also the final colour of the haze.
 pub const HAZE: Color = Color::from_rgba(176, 195, 198, 255);
 
-/// The colours of the ground, with the light cube to their right: a material takes 12 textures at most.
-fn tint(world: &World, install: &Path) -> Result<Vec<u8>> {
+/// How wide a texture the card takes. Render thread only.
+pub fn widest() -> usize {
+    let mut n = 0;
+    // SAFETY: render thread; one number is written
+    unsafe { miniquad::gl::glGetIntegerv(miniquad::gl::GL_MAX_TEXTURE_SIZE, &mut n) };
+    // (every card has that much)
+    n.max(1024) as usize
+}
+
+/// Samples of the ground's colours along a side as they are put on a card that takes textures
+/// `widest` wide: all of them, or as many as there is room for beside the light cube.
+fn tint_side(grid: usize, widest: usize) -> usize {
+    grid.min(widest - crate::light::SIDE)
+}
+
+/// A square of `from` by `from` colours at `to` a side, blended between the four around each place.
+fn resized(colours: &[[u8; 3]], from: usize, to: usize) -> Vec<[u8; 3]> {
+    let place = |k: usize| {
+        let at = ((k as f32 + 0.5) * from as f32 / to as f32 - 0.5).clamp(0.0, (from - 1) as f32);
+        (at as usize, (at as usize + 1).min(from - 1), at.fract())
+    };
+    let one = |k: usize| {
+        let ((r0, r1, down), (c0, c1, right)) = (place(k / to), place(k % to));
+        std::array::from_fn(|i| {
+            let along = |r: usize| colours[r * from + c0][i] as f32 * (1.0 - right) + colours[r * from + c1][i] as f32 * right;
+            (along(r0) * (1.0 - down) + along(r1) * down).round() as u8
+        })
+    };
+    (0..to * to).map(one).collect()
+}
+
+/// The colours of the ground, `n` samples a side, with the light cube to their right: a material
+/// takes 12 textures at most.
+fn tint(world: &World, install: &Path, n: usize) -> Result<Vec<u8>> {
     let side = crate::light::SIDE;
     let cube = crate::light::octahedral(&crate::files::file(install, &format!("Assets/SharedMaps/{}", world.cube_light)))?;
-    let mut tint = Vec::with_capacity(world.grid * (world.grid + side) * 4);
-    for (r, row) in world.tint.chunks(world.grid).enumerate() {
+    let small = (n != world.grid).then(|| resized(&world.tint, world.grid, n));
+    let mut tint = Vec::with_capacity(n * (n + side) * 4);
+    for (r, row) in small.as_ref().unwrap_or(&world.tint).chunks(n).enumerate() {
         tint.extend(row.iter().flat_map(|t| [t[0], t[1], t[2], 255]));
         tint.extend(cube.chunks(side * 4).nth(r).map_or_else(|| vec![0; side * 4], <[u8]>::to_vec));
     }
@@ -745,7 +778,8 @@ fn water_colors(world: &World) -> [Vec3; 2] {
 /// The land of a map for a picture of it from straight above: all that any thread can work out,
 /// to be put on the card piece by piece.
 pub struct Plan {
-    tint: Vec<u8>,
+    /// The ground's colours with the light cube, and how many of them there are along a side.
+    tint: (Vec<u8>, usize),
     /// The simple water and the pictures on the ground, as in their files.
     simple: Vec<u8>,
     pictures: Vec<(String, Vec<u8>)>,
@@ -754,8 +788,9 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// `step` samples along a side of the ground's squares. Given up soon after `stop` is set.
-    pub fn new(world: &World, install: &Path, step: usize, stop: &AtomicBool) -> Result<Self> {
+    /// `step` samples along a side of the ground's squares, for a card with textures up to `widest`.
+    /// Given up soon after `stop` is set.
+    pub fn new(world: &World, install: &Path, step: usize, widest: usize, stop: &AtomicBool) -> Result<Self> {
         let dir = Folder::new(install, "Assets/Terrain/Textures");
         let n = tiles_per_side(world.grid);
         let [first, last] = [-1.0, 1.0].map(|k| world.to_grid([k * world.map_half(), 0.0])[0]);
@@ -770,9 +805,10 @@ impl Plan {
         let mut names: Vec<&str> = tiles.iter().flat_map(|t| &t.0).flat_map(|b| &b.0).map(|&m| MATERIALS[m as usize].1).collect();
         names.sort_unstable();
         names.dedup();
+        let side = tint_side(world.grid, widest);
         let read = |path: std::path::PathBuf| std::fs::read(&path).with_context(|| path.display().to_string());
         Ok(Self {
-            tint: tint(world, install)?,
+            tint: (tint(world, install, side)?, side),
             simple: read(Folder::new(install, "Assets/Terrain/Water").join("SimpleWater.dds"))?,
             pictures: names.into_iter().map(|name| Ok((name.to_string(), read(dir.join(name))?))).collect::<Result<_>>()?,
             tiles,
@@ -787,14 +823,10 @@ impl Terrain3d {
         let quality = 1;
         let shader = |main: &str| shader(world, quality, main);
         let side = crate::light::SIDE;
-        let tint = upload(world.grid + side, world.grid, &std::mem::take(&mut plan.tint), false, false);
-        let ground = Ground::new(
-            &sized(TERRAIN_VS, world.grid, side),
-            &shader(&sized(TERRAIN_FS, world.grid, side)),
-            false,
-            &tint,
-            water_colors(world),
-        )?;
+        let (tint, n) = std::mem::take(&mut plan.tint);
+        let tint = upload(n + side, n, &tint, false, false);
+        let ground =
+            Ground::new(&sized(TERRAIN_VS, world.grid, side), &shader(&sized(TERRAIN_FS, n, side)), false, &tint, water_colors(world))?;
         let still = ground.unshaded.clone();
         Ok(Self {
             quality,
@@ -838,7 +870,8 @@ impl Terrain3d {
         }
 
         let side = crate::light::SIDE;
-        let tint = upload(world.grid + side, world.grid, &tint(world, install)?, false, false);
+        let n = tint_side(world.grid, widest());
+        let tint = upload(n + side, n, &tint(world, install, n)?, false, false);
         let shader = |main: &str| shader(world, quality, main);
         let water_dir = Folder::new(install, "Assets/Terrain/Water");
         let colors = water_colors(world);
@@ -851,7 +884,7 @@ impl Terrain3d {
             weights,
             by_name,
             tex_dir,
-            ground: Ground::new(&sized(TERRAIN_VS, world.grid, side), &shader(&sized(TERRAIN_FS, world.grid, side)), bumps, &tint, colors)?,
+            ground: Ground::new(&sized(TERRAIN_VS, world.grid, side), &shader(&sized(TERRAIN_FS, n, side)), bumps, &tint, colors)?,
             water: Water::new(world, &water_dir, &shader(WATER_FS))?,
             waves: if quality > 0 { Some(Waves::new(world, &water_dir, &shader(WAVE_FS), quality > 1)?) } else { None },
             hide: pipeline(TERRAIN_VS, &shader(HIDE_FS), solid(), &[], &[("Projection", UniformType::Mat4)])?,
@@ -1065,7 +1098,8 @@ impl Terrain3d {
     }
 }
 
-/// The terrain shaders are written for the 601 samples a side of the game's own maps; put in `grid`.
+/// The terrain shaders are written for the 601 samples a side of the game's own maps; put in `grid`,
+/// in the fragment shader the samples of the tint map, which alone it reads by them.
 /// `side` is the light cube's, beside the tint map in one texture.
 fn sized(source: &str, grid: usize, side: usize) -> String {
     source
@@ -1335,7 +1369,23 @@ fn wave_meshes(world: &World, small: bool) -> Vec<Mesh> {
 
 #[cfg(test)]
 mod tests {
-    use super::Retired;
+    use super::{Retired, resized, tint_side};
+
+    #[test]
+    fn the_colours_of_a_large_map_fit_on_a_small_card() {
+        // the largest map a player can bring, on a card for 2048 and on a usual one
+        assert_eq!([601, 1792, 1793, 2001].map(|grid| tint_side(grid, 2048)), [601, 1792, 1792, 1792]);
+        assert_eq!([601, 2001].map(|grid| tint_side(grid, 16_384)), [601, 2001]);
+        // a slope from left to right and one from top to bottom stay what they are
+        let slope: Vec<[u8; 3]> = (0..200 * 200).map(|k| [(k % 200) as u8, (k / 200) as u8, 7]).collect();
+        assert_eq!(resized(&slope, 200, 200), slope);
+        let small = resized(&slope, 200, 150);
+        assert_eq!(small.len(), 150 * 150);
+        for (k, c) in small.iter().enumerate() {
+            let near = |at: usize, seen: u8| ((at as f32 + 0.5) / 0.75 - 0.5 - f32::from(seen)).abs() <= 0.51;
+            assert!(near(k % 150, c[0]) && near(k / 150, c[1]) && c[2] == 7, "{k}: {c:?}");
+        }
+    }
 
     /// A track planned from corner to corner while the mouse moves on for a minute.
     #[test]

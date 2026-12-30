@@ -10,7 +10,7 @@ use smr_game::fields::Fields;
 use smr_game::landscape::Layout;
 use smr_game::network::Network;
 use smr_game::render_model::{InstGroup, Instanced, ModelCache, lights};
-use smr_game::scene3d::{Plan, Terrain3d};
+use smr_game::scene3d::{Plan, Terrain3d, widest};
 use smr_game::towns::Towns;
 use smr_game::world::World;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -101,6 +101,8 @@ struct Wish {
     install: PathBuf,
     key: Key,
     at_hand: Option<Source>,
+    /// How wide a texture the card takes.
+    widest: usize,
     stop: Arc<AtomicBool>,
     tell: Sender<anyhow::Result<Survey>>,
 }
@@ -145,7 +147,7 @@ static DESK: LazyLock<Desk> = LazyLock::new(|| {
 });
 
 fn survey(wish: &Wish) -> anyhow::Result<Survey> {
-    let Wish { install, key: (folder, layout), at_hand, stop, .. } = wish;
+    let Wish { install, key: (folder, layout), at_hand, widest, stop, .. } = wish;
     let mut world = World::load_until(install, folder, *layout, stop)?;
     go_on(stop)?;
     // the cities as a new game has them, with the ground they stand on
@@ -162,7 +164,7 @@ fn survey(wish: &Wish) -> anyhow::Result<Survey> {
     go_on(stop)?;
     // every second sample of the ground is enough where there are more of them than pixels
     let step = if world.grid > SIDE as usize * 7 / 10 && world.grid % 2 == 1 { 2 } else { 1 };
-    let land = Plan::new(&world, install, step, stop)?;
+    let land = Plan::new(&world, install, step, *widest, stop)?;
     let source = (install.clone(), world.cube_light.clone());
     let models = if at_hand.as_ref() == Some(&source) {
         None
@@ -320,7 +322,7 @@ impl Preview {
             let ((tell, told), stop) = (channel(), Arc::new(AtomicBool::new(false)));
             let key = (folder.to_owned(), layout);
             let at_hand = self.models.as_ref().map(|m| m.source.clone());
-            DESK.put(Wish { install: install.to_owned(), key: key.clone(), at_hand, stop: stop.clone(), tell });
+            DESK.put(Wish { install: install.to_owned(), key: key.clone(), at_hand, widest: widest(), stop: stop.clone(), tell });
             self.pending = Some((key, stop, Work::Beside(told)));
         }
         let last = self.last.as_ref().filter(|k| k.0 == folder && hit.is_none());
@@ -381,7 +383,7 @@ mod tests {
         let wish = |name: &str| {
             let ((tell, told), stop) = (channel(), Arc::new(AtomicBool::new(false)));
             let key = (name.to_string(), Layout::default());
-            (Wish { install: PathBuf::new(), key, at_hand: None, stop: stop.clone(), tell }, told, stop)
+            (Wish { install: PathBuf::new(), key, at_hand: None, widest: 2048, stop: stop.clone(), tell }, told, stop)
         };
         let [(a, told_a, _), (b, told_b, _), (c, told_c, stop_c), (d, ..)] = ["A", "B", "C", "D"].map(wish);
         desk.put(a);
@@ -407,7 +409,8 @@ mod tests {
     fn work_that_is_called_off_ends() {
         let ((tell, _told), stop) = (channel(), Arc::new(AtomicBool::new(false)));
         let layout = Layout { size: 2, ..Layout::default() };
-        let wish = Wish { install: smr_game::world::install_dir(), key: ("Germany".into(), layout), at_hand: None, stop, tell };
+        let wish =
+            Wish { install: smr_game::world::install_dir(), key: ("Germany".into(), layout), at_hand: None, widest: 2048, stop, tell };
         assert!(survey(&wish).is_ok());
         wish.stop.store(true, Relaxed);
         assert_eq!(survey(&wish).err().unwrap().to_string(), "no longer wanted");
