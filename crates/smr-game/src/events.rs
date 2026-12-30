@@ -370,14 +370,15 @@ impl Game {
     }
 
     /// The first city industry without a station that has every station of every railroad
-    /// 5000 - k to 10000 + 2k away, for the least k.
+    /// 5000 - k to 10000 + 2k away, for the least k. It goes by the building, which may stand on another
+    /// lot once the city has grown.
     fn mayor_target(&self) -> Option<usize> {
         let stations: Vec<[f32; 2]> = (0..self.net.stations.len()).map(|s| self.station_xyz(s)).map(|p| [p[0], p[1]]).collect();
         let served: Vec<usize> = (0..self.net.stations.len()).flat_map(|s| self.station_producers(s)).collect();
         (self.world.cities.len()..self.producers.len())
             .filter(|p| self.producers[*p].in_city && !served.contains(p))
             .filter_map(|p| {
-                let q = self.producers[p].pos;
+                let q = self.world.industries[p - self.world.cities.len()].at();
                 let k = stations
                     .iter()
                     .map(|s| (s[0] - q[0]).hypot(s[1] - q[1]))
@@ -592,6 +593,32 @@ mod tests {
         if let Some(n) = &g.events.mayor {
             assert_ne!(n.target, m.target);
         }
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_mayor_goes_by_where_the_building_stands_now() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        let at = g.world.cities[0].pos;
+        g.players[0].cash = 10_000_000;
+        (0..48)
+            .find_map(|k| {
+                let a = k as f32 * 0.4;
+                g.build_station([at[0] + a.cos() * 600.0, at[1] + a.sin() * 600.0], a).ok()
+            })
+            .expect("a station in the city");
+        let first = g.mayor_target().expect("something to ask for");
+        // the city has grown and its building has gone far off; what it is paid by stays
+        let i = first - g.world.cities.len();
+        g.world.industries[i].lot = Some(([at[0] + 40_000.0, at[1]], 0.0));
+        let next = g.mayor_target();
+        assert!(next.is_some() && next != Some(first));
+        g.world.industries[i].lot = None;
+        assert_eq!(g.mayor_target(), Some(first));
     }
 
     #[test]
