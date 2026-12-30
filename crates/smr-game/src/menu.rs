@@ -238,8 +238,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
         let frame_r = at(485.0, 0.0, 549.0, 547.0);
         reports::skin(tex, "featuretrain/topwindow.tga", frame_r, [51.0; 4], Fill::Tile, WHITE);
         let map = at(501.0, 16.0, 517.0, 515.0);
-        let layout = Layout { seed, land: random[0], cities: random[1], size: size as u8, ..Layout::default() }
-            .with_enhanced_sites(&e.folder, enhanced_sites);
+        let layout = layout_of(seed, &e.folder, size, random, enhanced_sites);
         let pointer = if down.is_down() { Vec2::NEG_ONE } else { mouse };
         let ready = if let Some(t) = crate::map_preview::artwork(layout, e.thumb.as_ref()) {
             preview.stop();
@@ -449,11 +448,16 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
                 continue;
             }
             if clicked(ok) || is_key_pressed(KeyCode::Enter) {
+                // as chosen up to now, in this very frame too
                 let e = &list[pick];
+                let layout = layout_of(seed, &e.folder, size, random, enhanced_sites);
+                if e.place != place {
+                    difficulty = chosen.min(world::load_difficulties(&e.place).len().saturating_sub(1));
+                }
                 opts.last_scenario = e.folder.clone();
                 (opts.last_difficulty, opts.last_routing, opts.last_ai) = (difficulty, routing, rivals);
                 (opts.last_land, opts.last_cities) = (random[0], random[1]);
-                opts.last_size = size as u8;
+                opts.last_size = layout.size;
                 opts.last_enhanced_sites = enhanced_sites;
                 opts.save();
                 return Some(Setup {
@@ -479,6 +483,12 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
         }
         next_frame().await;
     }
+}
+
+/// The map of these choices. A player's map is as large as it was made.
+fn layout_of(seed: u32, folder: &str, size: usize, [land, cities]: [bool; 2], enhanced: bool) -> Layout {
+    let size = if folder.starts_with(maps::PREFIX) { 0 } else { size as u8 };
+    Layout { seed, land, cities, size, ..Layout::default() }.with_enhanced_sites(folder, enhanced)
 }
 
 /// Dark on the metal, centred at `x`, with the theme's light edge under it.
@@ -676,6 +686,18 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_map_is_that_of_the_scenario_chosen_last() {
+        let choice = |folder: &str, random| layout_of(5, folder, 2, random, true);
+        let map = choice("US_East", [false; 2]);
+        assert!(map.manhattan && map.regional && (map.size, map.seed) == (2, 5));
+        // the same choices on a scenario without other sites, and on a random map
+        assert_eq!(choice("Santa", [false; 2]), Layout { seed: 5, size: 2, ..Layout::default() });
+        assert_eq!(choice("US_East", [false, true]), Layout { seed: 5, size: 2, cities: true, ..Layout::default() });
+        let own = format!("{}a", maps::PREFIX);
+        assert_eq!(choice(&own, [false; 2]), Layout { seed: 5, ..Layout::default() });
+    }
 
     #[test]
     fn a_long_release_notice_fits_above_the_version() {
