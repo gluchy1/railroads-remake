@@ -88,11 +88,11 @@ impl Picture<Texture2D> {
             let center = at(*p);
             draw_circle_lines(center.x, center.y, 8., 2., ink);
             draw_circle_lines(center.x, center.y, 7., 2., YELLOW);
-            let w = ui::typed_width(name, 16., Face::Bold) + 18.;
+            let w = ui::said(name, 16., Face::Bold) + 18.;
             let x = (center.x - w * 0.5).clamp(r.x, (r.right() - w).max(r.x));
             let y = if center.y < r.y + 42. { center.y + 14. } else { center.y - 41. };
             draw_rectangle(x, y, w, 26., ink);
-            ui::typed(name, x + 9., y + 18., 16., Face::Bold, WHITE);
+            ui::say(name, x + 9., y + 18., 16., Face::Bold, WHITE);
         }
     }
 }
