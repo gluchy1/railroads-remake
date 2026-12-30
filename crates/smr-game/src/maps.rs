@@ -172,6 +172,9 @@ fn unix_cache(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
 
 /// The folder for what is made of the player's archives and can be made again.
 pub(crate) fn cache(what: &str) -> PathBuf {
+    if let Some(dir) = crate::health::user_dir() {
+        return dir.join("cache").join(what);
+    }
     let of = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
     if let Some(dir) = of("SMR_CACHE_DIR") {
         return if what == "UserMaps" { dir } else { dir.join(what) };

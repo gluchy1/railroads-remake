@@ -104,6 +104,9 @@ fn command(program: &str) -> Command {
 }
 
 pub fn open_releases() {
+    if crate::headless::on() {
+        return;
+    }
     let _ = std::thread::Builder::new().spawn(|| {
         #[cfg(windows)]
         windows::open(RELEASES);
@@ -125,6 +128,9 @@ pub struct Check(Arc<Mutex<Request>>);
 impl Check {
     pub fn start() -> Self {
         let check = Self(Arc::default());
+        if crate::headless::on() {
+            return check;
+        }
         if let Some(tag) = std::env::var_os("SMR_LATEST") {
             if let Ok(tag) = tag.into_string() {
                 check.0.lock().unwrap().notice = Versions { classic: tag.clone(), extended: Some(tag) }.notice(CURRENT);

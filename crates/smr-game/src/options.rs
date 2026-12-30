@@ -246,7 +246,7 @@ const QUALITY: [&str; 3] = ["Low", "Medium", "High"];
 /// Sizes for the window: those of common screens that are no larger than this one, from the
 /// original's least on, and what it has now.
 fn sizes(o: &Options) -> Vec<(u32, u32)> {
-    let screen = screen::size();
+    let screen = screen::for_list();
     // the game takes the whole screen as it is
     if o.full_screen {
         return vec![screen];
@@ -520,7 +520,7 @@ pub const OPEN_FOLDER: &str = "Open Mods Folder";
 /// Opens the folder for the player's own mods and maps in the system's window for files; false when
 /// that fails.
 pub fn open_folder() -> bool {
-    if crate::monkey::on() {
+    if crate::monkey::on() || crate::headless::on() {
         return true;
     }
     let opened = smr_game::files::own_folder(&smr_game::health::documents()).and_then(|dir| {
