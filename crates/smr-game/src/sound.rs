@@ -279,12 +279,17 @@ impl Playing {
         self.voice.stop();
     }
 
+    /// From now on it goes to `to` of its loudness in `secs`, however loud it is.
+    fn fades(&mut self, to: f32, secs: f32) {
+        self.change = if to > 0.0 { (to - self.fade) / secs } else { -self.fade.max(1e-3) / secs };
+    }
+
     /// Dies away in `secs`, or stops.
     pub fn leave(mut self, secs: f32, loose: &mut Vec<Playing>) {
         if secs <= 0.0 {
             self.stop();
         } else {
-            self.change = -1.0 / secs;
+            self.fades(0.0, secs);
             loose.push(self);
         }
     }
@@ -810,13 +815,16 @@ impl Music {
             self.city = near;
             self.coming = None;
             if let Some(s) = &mut self.now {
-                s.sound.change = -1.0 / SONG_FADE;
+                s.sound.fades(0.0, SONG_FADE);
             }
             if let Some(city) = near {
                 let same = self.now.as_ref().filter(|s| s.city == city).map(|s| s.script.clone());
                 let script = same.or_else(|| self.pick(&game.world, city, game.calendar.year));
                 match &mut self.now {
-                    Some(s) if Some(&s.script) == script.as_ref() => (s.city, s.sound.change) = (city, 1.0 / SONG_FADE),
+                    Some(s) if Some(&s.script) == script.as_ref() => {
+                        s.city = city;
+                        s.sound.fades(1.0, SONG_FADE);
+                    }
                     _ => {
                         if let Some(mut old) = self.now.take() {
                             old.sound.rests = false;
@@ -856,7 +864,8 @@ impl Music {
     /// The song dies away for good.
     fn stop(&mut self) {
         if let Some(mut old) = self.now.take() {
-            (old.sound.rests, old.sound.change) = (false, -1.0 / SONG_FADE);
+            old.sound.rests = false;
+            old.sound.fades(0.0, SONG_FADE);
             self.leaving.push(old.sound);
         }
         (self.city, self.coming) = (None, None);
@@ -966,6 +975,22 @@ mod tests {
         assert_eq!(loose.len(), 1);
         tick_loose(&mut loose, &ears, 0.06);
         assert!(loose.is_empty(), "a tenth of a second long, it still plays");
+    }
+
+    #[test]
+    fn a_sound_half_faded_in_takes_all_its_time_to_die_away() {
+        let ears = Ears::new(vec3(0.0, -10.0, 10.0), Vec3::ZERO, [1.0; 4], false);
+        let rule = Rule { volume: [1.0; 2], looped: true, ..Rule::default() };
+        let mut p = Playing::of(&rule, Clip::new(vec![0; 441], 1, 44100).unwrap(), ears.at, 2.0);
+        p.tick(&ears, 0.7, 1.0);
+        let mut loose = Vec::new();
+        p.leave(3.0, &mut loose);
+        tick_loose(&mut loose, &ears, 1.5);
+        assert!((loose[0].fade - 0.175).abs() < 1e-4, "{}", loose[0].fade);
+        tick_loose(&mut loose, &ears, 1.4);
+        assert_eq!(loose.len(), 1);
+        tick_loose(&mut loose, &ears, 0.11);
+        assert!(loose.is_empty());
     }
 
     #[test]

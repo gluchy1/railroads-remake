@@ -2033,12 +2033,14 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
                 _ => {}
             }
             // the clock: every 2 s, and a second one each second of the last 5
+            // not as it opens, but as it ends
             let left = game.auction.as_ref().map_or(-1, |a| a.ticks);
-            if left != auction_left && left > 0 {
-                if left % 8 == 0 {
+            let beat = if left < 0 && (1..=4).contains(&auction_left) { 0 } else { left };
+            if left != auction_left && beat >= 0 && heard.1 {
+                if beat % 8 == 0 {
                     sfx.play("AS2D_AUCTION_TICK");
                 }
-                if left <= 20 && left % 4 == 0 {
+                if beat <= 20 && beat % 4 == 0 {
                     sfx.play("AS2D_AUCTION_TIME_RUNNING_OUT");
                 }
             }
