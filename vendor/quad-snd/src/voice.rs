@@ -302,6 +302,23 @@ impl Voices {
 mod tests {
     use super::{Clip, Echo, RATE, State, Tone};
 
+    // The machines that run the tests have no sound card.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn sounds_end_without_a_sound_card() {
+        let _open = crate::AudioContext::new();
+        let clip = Clip::new(vec![0; 4410], 1, 44100).unwrap();
+        super::play(&clip, false, Tone { sides: [1.0; 2], speed: 1.0, echo: 0.0 });
+        // a voice holds its clip for as long as it plays
+        let playing = || std::sync::Arc::strong_count(&clip.0) > 1;
+        assert!(playing());
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while playing() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!playing());
+    }
+
     #[test]
     fn voices_run_at_their_speed_and_change_smoothly() {
         let ramp = Clip::new((0..8).map(|i| i * 4096).collect(), 1, 44100).unwrap();

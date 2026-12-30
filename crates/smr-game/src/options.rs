@@ -23,6 +23,7 @@ pub struct Options {
     /// Name in the Hall of Fame; at first the computer's, as in the original.
     pub player_name: String,
     pub auto_save: bool,
+    pub check_updates: bool,
     pub all_floats: bool,
     pub metric: bool,
     pub mouse_scroll: f32,
@@ -84,6 +85,7 @@ impl Default for Options {
             defaults: 1,
             player_name: "Player".into(),
             auto_save: true,
+            check_updates: true,
             all_floats: false,
             metric: false,
             mouse_scroll: 1.0 / 3.0,
@@ -364,6 +366,7 @@ const SECTIONS: [Section; 7] = [
                 "If selected, you will see information about other player's shipments and expenses on your screen.",
                 |o| &mut o.all_floats,
             ),
+            Row::Check("Check for Updates", "Asks GitHub once a day. Nothing is downloaded.", |o| &mut o.check_updates),
         ],
     ),
     (
@@ -1175,11 +1178,28 @@ mod tests {
     }
 
     #[test]
+    fn update_checks_can_be_turned_off() {
+        let mut opts = Options::read(b"{}").unwrap();
+        assert!(opts.check_updates);
+        opts.check_updates = false;
+        assert!(!Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().check_updates);
+    }
+
+    #[test]
     fn our_old_defaults_become_those_of_the_original() {
         let read = |text: &str| Options::read(text.as_bytes()).unwrap();
         let o = read(r#"{"sfx":0.8,"music":0.3,"key_scroll":0.5}"#);
         assert_eq!((o.sfx, o.music, o.key_scroll, o.defaults), (1.0, 0.3, 1.0 / 7.0, 1));
         // chosen since
         assert_eq!(read(r#"{"key_scroll":0.5,"defaults":1}"#).key_scroll, 0.5);
+    }
+
+    #[test]
+    fn old_options_keep_the_level_with_or_without_rules() {
+        let plain = Options::read(br#"{"last_difficulty":0}"#).unwrap();
+        assert_eq!((plain.last_difficulty, plain.last_rules), (0, Default::default()));
+        let old = Options::read(br#"{"last_difficulty":7,"last_rules":{"any_year":true},"last_routing":0}"#).unwrap();
+        let again = Options::read(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!((again.last_difficulty, again.last_rules.any_year, again.last_routing), (7, true, 0));
     }
 }
