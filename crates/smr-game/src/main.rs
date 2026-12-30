@@ -3868,7 +3868,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         } else {
             screen_width()
         };
-        if reports.open.is_none() && buy.is_none() {
+        if opts.compass && reports.open.is_none() && buy.is_none() {
             tradeui::compass(plates_left, view.yaw, mouse, &mut top_buttons);
         }
         let painting = buy.is_none() && customize.as_ref().is_some_and(|c| c.report == reports.open.is_some());

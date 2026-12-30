@@ -49,6 +49,8 @@ The following tables use the **Left-Handed** layout.
 | `Space` (held) | Hide trees and buildings |
 | `Tab` (held) | Colour the track by owner |
 
+**Options → Graphics → Show Compass** hides or shows the compass; `N` works either way.
+
 Combine movement, rotation, pitch and zoom by holding several keys. Manual tilt stays fixed as you zoom.
 Centring on your first station restores automatic tilt. While following a train, the train controls your position.
 
