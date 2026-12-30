@@ -364,7 +364,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
             && frame == crate::shown_frame(&args)
         {
             crate::screen_picture().export_png(p);
-            std::process::exit(0);
+            crate::headless::exit(0);
         }
         next_frame().await;
     }
@@ -500,6 +500,7 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
         if options_open.is_none()
             && opts.check_updates
             && !crate::monkey::on()
+            && !crate::headless::on()
             && let Some(text) = check.get_or_insert_with(updates::Check::start).notice()
         {
             version_link(&text, mouse, click && picked.is_none());

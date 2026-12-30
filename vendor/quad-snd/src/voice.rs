@@ -11,10 +11,21 @@ static OPEN: Mutex<Option<mpsc::Sender<Message>>> = Mutex::new(None);
 static NEXT: AtomicU32 = AtomicU32::new(0);
 /// Everything plays, nothing is heard.
 static HUSHED: AtomicBool = AtomicBool::new(false);
+/// No sound device is opened at all.
+static DISABLED: AtomicBool = AtomicBool::new(false);
 
 /// Nothing is heard from now on (checks).
 pub fn hush() {
     HUSHED.store(true, Ordering::Relaxed);
+}
+
+/// Do not open a sound device at all (headless).
+pub fn disable() {
+    DISABLED.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn disabled() -> bool {
+    DISABLED.load(Ordering::Relaxed)
 }
 
 enum Message {

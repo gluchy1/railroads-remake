@@ -32,6 +32,8 @@ pub async fn next_frame() {
     }
     if crate::monkey::on() {
         crate::monkey::frame();
+    } else if crate::headless::on() {
+        crate::headless::step();
     } else {
         #[cfg(windows)]
         windows::wait();
@@ -75,14 +77,26 @@ pub fn wheel_steps(by: usize) -> i32 {
     all.trunc() as i32
 }
 
-/// The clock of all that is seen and heard, `--monkey` has one of its own.
+/// The clock of all that is seen and heard, `--monkey` and `--headless` have ones of their own.
 pub fn get_time() -> f64 {
-    if crate::monkey::on() { crate::monkey::time() } else { macroquad::time::get_time() }
+    if crate::monkey::on() {
+        crate::monkey::time()
+    } else if crate::headless::on() {
+        crate::headless::time()
+    } else {
+        macroquad::time::get_time()
+    }
 }
 
 /// How long the last frame took.
 pub fn get_frame_time() -> f32 {
-    if crate::monkey::on() { crate::monkey::frame_time() } else { macroquad::time::get_frame_time() }
+    if crate::monkey::on() {
+        crate::monkey::frame_time()
+    } else if crate::headless::on() {
+        crate::headless::FRAME_TIME as f32
+    } else {
+        macroquad::time::get_frame_time()
+    }
 }
 
 /// Films and the menu's song stand still while another program is in front.
@@ -90,12 +104,12 @@ pub fn left() -> bool {
     LEFT.load(Relaxed)
 }
 
-/// A run that makes a picture of the main menu: nobody has it in front.
-pub static UNWATCHED: LazyLock<bool> = LazyLock::new(|| std::env::args().any(|a| a == "--main-menu-shot"));
+/// A run that makes a picture of the main menu, or a headless run: nobody has it in front.
+pub static UNWATCHED: LazyLock<bool> = LazyLock::new(|| std::env::args().any(|a| a == "--main-menu-shot" || a == "--headless"));
 
 /// Another program's window is in front.
 pub fn away() -> bool {
-    !crate::monkey::on() && !crate::screen::in_front()
+    !crate::monkey::on() && !crate::headless::on() && !crate::screen::in_front()
 }
 
 #[cfg(windows)]
