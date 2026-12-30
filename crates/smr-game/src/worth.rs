@@ -584,6 +584,18 @@ impl Game {
         took as f32 / (months * self.calendar.turns) as f32 * YEAR
     }
 
+    /// What train `i` took in the last year, when that is less than a quarter of what it did before:
+    /// it is stuck, or there is nothing left to carry.
+    fn sank(&self, i: usize) -> Option<f32> {
+        if self.settled(i) < TRIAL {
+            return None;
+        }
+        let year = (YEAR as usize / self.calendar.turns as usize).clamp(1, 20);
+        let took = |months: usize| self.trains[i].stats.last_months(self.calendar.slot(), months).0;
+        let (last, before) = (took(year), (took(3 * year) - took(year)) / 2);
+        (before > 10_000 && 4 * last < before).then_some(last as f32)
+    }
+
     /// What the places make and take, and who calls there.
     fn trade_places(&self, p: usize, without: Option<usize>) -> (Vec<Place>, Vec<Vec<(usize, usize, u64)>>) {
         let n = self.world.cities.len();
@@ -1603,7 +1615,11 @@ impl Game {
         }
         s.fleet_after = self.ticks + ((2 * YEAR as u64 / trains.len() as u64).clamp(4, 48) as f32 / self.rules.pace.max(0.1)) as u64;
         s.fleet = (s.fleet + 1) % trains.len();
-        let i = trains[s.fleet];
+        let next = trains[s.fleet];
+        // every other time one that has nothing to do any more goes first
+        let first = self.ticks / 64 % 2 == 0;
+        let sunk = trains.iter().filter(|_| first).find_map(|&i| self.sank(i).map(|took| (i, took)));
+        let i = sunk.map_or(next, |x| x.0);
         if self.settled(i) < TRIAL {
             return;
         }
@@ -1621,7 +1637,8 @@ impl Game {
         let spent = WEAR * t.buy * old.cost as f32;
         // its own round, however full the track is, and what it really took there counts as much as
         // what it should
-        let (n, took) = (round.len(), self.took(i));
+        // (of the last year alone, once that is next to nothing)
+        let (n, took) = (round.len(), sunk.map_or_else(|| self.took(i), |x| x.1));
         let stops = self.halts(&tr.stops, Some(&t.lines));
         let legs = self.legs_there(&t, &tr.stops);
         let mut off = 0.0;
@@ -1856,6 +1873,32 @@ mod tests {
         assert!(price[0] > price[1] && price[1] > price[2], "{price:?}");
         let g = &g.world.goods[good];
         assert!(price[2] >= t.price[good] * g.min_price / g.max_price * 0.9, "{price:?}");
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_that_stopped_earning_is_seen_to_first() {
+        let Some((_on, mut g)) = rival() else { return };
+        let o = offer(&g).unwrap();
+        (0..3).for_each(|_| g.ai_buy(1, o.engine, &o.round).unwrap());
+        let year = (YEAR / g.calendar.turns as f32) as usize;
+        let slot = g.calendar.slot();
+        for t in &mut g.trains {
+            t.counter = 6 * YEAR as u32;
+            t.stats.revenue = [5_000; 60].to_vec().try_into().unwrap();
+        }
+        assert!((0..3).all(|i| g.sank(i).is_none()));
+        (1..=year).for_each(|k| g.trains[2].stats.revenue[(slot + 60 - k) % 60] = 100);
+        assert_eq!(g.sank(2), Some(100.0 * year as f32));
+        // the turn is another's, and yet that one is sold or sent elsewhere
+        (g.players[1].ai_state.fleet, g.players[1].ai_state.fleet_after, g.ticks) = (0, 0, 128);
+        let (id, stops) = (g.trains[2].id, g.trains[2].stops.clone());
+        g.ai_fleet_well(1);
+        assert!(g.trains.iter().find(|t| t.id == id).is_none_or(|t| t.stops != stops || t.reviewed > 0));
+        // a new round has its time to show what it is worth
+        g.trains[0].reviewed = g.calendar.months(g.trains[0].counter);
+        (1..=year).for_each(|k| g.trains[0].stats.revenue[(slot + 60 - k) % 60] = 100);
+        assert!(g.sank(0).is_none());
     }
 
     #[test]

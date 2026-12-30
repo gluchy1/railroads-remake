@@ -505,6 +505,7 @@ impl Game {
         }
         self.ai_prices_tick();
         self.ai_auction_tick();
+        self.ai_guard_tick();
         if self.rules.pace > 0.0
             && let Some(p) = self.ai_gate()
         {
