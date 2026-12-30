@@ -64,7 +64,11 @@ vec3 shade(vec3 base, vec3 paint, vec3 n, vec3 at, vec2 uv, vec3 gain, vec3 lit)
     vec4 m = texture2D(NormalMap, uv);
     n = bumped(n, at, uv, m.rgb * 2.0 - 1.0);
     vec3 v = normalize(cam - at);
-    vec3 l = texture2D(Cube, octa(n + vec3(0.0, 0.0, 0.5))).rgb;
+    // (the size of the picture by hand here too: what looks down lies beside a fold, and took the
+    // smallest one, much too bright, wherever its bumps crossed that)
+    vec3 up = normalize(n + vec3(0.0, 0.0, 0.5));
+    float bend = max(length(dFdx(up)), length(dFdy(up)));
+    vec3 l = textureLod(Cube, octa(up), max(log2(bend * 128.0 + 1e-6), 0.0)).rgb;
     vec3 d = lin(l) * gain.x;
     vec3 sm = texture2D(SpecMask, uv).rgb;
     vec3 em = texture2D(EnvMask, uv).rgb;

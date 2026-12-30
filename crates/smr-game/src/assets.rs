@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use smr_assets::FpkArchive;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 enum Source {
@@ -14,6 +14,8 @@ pub struct Assets {
     archives: Vec<FpkArchive>,
     /// lowercase base name -> where to read it (loose files win over archives)
     index: HashMap<String, Source>,
+    /// Names without their ending of files that a mod or a map brings, or the player laid over the game's.
+    foreign: HashSet<String>,
 }
 
 fn base_name(name: &str) -> String {
@@ -38,7 +40,10 @@ impl Assets {
     pub fn open(install: &Path) -> Result<Self> {
         let mut archives = Vec::new();
         let mut index = HashMap::new();
+        let mut foreign = HashSet::new();
+        let bare = |name: &str| name.rsplit_once('.').map_or(name, |n| n.0).to_string();
         if let Some(map) = crate::files::map(install) {
+            foreign.extend(map.files().map(|(name, _)| bare(name)));
             index.extend(map.files().map(|(name, p)| (name.to_string(), Source::Loose(p.to_path_buf()))));
         }
         // the strongest folder first: its loose files, then its archives, of which the newest file counts
@@ -73,16 +78,23 @@ impl Assets {
                 for (k, e) in archives[b].entries.iter().enumerate() {
                     let older = |s: &Source| matches!(*s, Source::Packed(b, k) if packed(b, k).timestamp < e.timestamp);
                     let name = base_name(&e.name);
+                    if matches!(own.get(&name), Some(Source::Loose(_))) {
+                        foreign.insert(bare(&name));
+                    }
                     if own.get(&name).is_none_or(older) {
                         own.insert(name, Source::Packed(b, k));
                     }
                 }
             }
+            let stock = crate::files::is_stock(install, root);
             own.into_iter().for_each(|(name, from)| {
+                if !stock && !index.contains_key(&name) {
+                    foreign.insert(bare(&name));
+                }
                 index.entry(name).or_insert(from);
             });
         }
-        Ok(Self { archives, index })
+        Ok(Self { archives, index, foreign })
     }
 
     /// NIF named by a KFM; tries `name.kfm` and then `name_v1.kfm` (car KFMs are versioned).
@@ -95,6 +107,12 @@ impl Assets {
             .iter()
             .find_map(|n| self.read(n).ok().and_then(|b| kfm_model(&b)))
             .filter(|n| self.contains(n))
+    }
+
+    /// Is this file, whatever its ending, the one the game came with?
+    pub fn is_stock(&self, name: &str) -> bool {
+        let name = base_name(name);
+        !self.foreign.contains(name.rsplit_once('.').map_or(name.as_str(), |n| n.0))
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -157,12 +175,13 @@ mod tests {
     fn an_unknown_car_style_uses_the_second_model_and_its_hookups() {
         let files = ["Mail_Car_v2.kfm", "Mail_Car_dummies_v2.nif", "Mail_Car_local.kfm"];
         let index = files.map(|file| (base_name(file), Source::Loose(file.into()))).into();
-        let assets = Assets { archives: vec![], index };
+        let assets = Assets { archives: vec![], index, foreign: HashSet::new() };
         let car = |style| crate::world::car_variant(&assets, "Mail_Car.kfm", "Mail_Car_dummies.nif", style);
         for style in ["_steel", "_unknown"] {
             assert_eq!(car(style), (files[0].into(), files[1].into()));
         }
         assert_eq!(car("_local"), (files[2].into(), files[1].into()));
+        assert_eq!(car("_wood"), ("Mail_Car_v1.kfm".into(), "Mail_Car_dummies_v1.nif".into()));
     }
 
     /// An archive of small files: name, time and the bytes.

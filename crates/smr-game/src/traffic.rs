@@ -994,20 +994,27 @@ impl Game {
 
     /// Length after each stop in turn. A car dropped and added again gets today's length.
     pub(crate) fn length_after<'a>(&'a self, t: &'a Train) -> impl FnMut(usize) -> f32 + 'a {
-        let mut coaches = Vec::new();
-        if self.rules.long_passenger_cars && t.engine.passenger_style(self.calendar.year) == crate::steel::STYLE
-            || t.cars.iter().any(|c| crate::steel::Size::of(c).is_some() && t.car_len(c) != t.good_len(c.good))
+        let mut ours = Vec::new();
+        if self.rules.long_passenger_cars
+            || t.cars.iter().any(|c| crate::steel::Size::of(c, None).is_some() && t.car_len(c) != t.good_len(c.good))
         {
-            for g in (0..self.world.goods.len()).filter(|&g| self.standard_coach(g)) {
+            // (what it neither has nor will have is asked for by no stop)
+            let mut goods: Vec<usize> = t.cars.iter().map(|c| c.good).chain(t.plan.iter().flat_map(|p| p.cars.iter().copied())).collect();
+            goods.sort_unstable();
+            goods.dedup();
+            for g in goods {
                 let lengths: Vec<_> = t.cars.iter().filter(|c| c.good == g).map(|c| t.car_len(c)).collect();
-                coaches.push((g, lengths, t.car_len(&self.new_car(&t.engine, g))));
+                let new = t.car_len(&self.new_car(&t.engine, g));
+                if lengths.iter().chain([&new]).any(|&len| len != t.good_len(g)) {
+                    ours.push((g, lengths, new));
+                }
             }
         }
         move |k| {
             let Some(plan) = t.plan.get(k) else { return t.length() };
             let mut length = t.engine_len() + plan.cars.iter().map(|&g| t.good_len(g)).sum::<f32>();
             // As in service, take the first surplus car off and add new ones at the back.
-            for (g, cars, new) in &mut coaches {
+            for (g, cars, new) in &mut ours {
                 let count = plan.with_good(*g);
                 cars.drain(..cars.len().saturating_sub(count));
                 cars.resize(count, *new);

@@ -52,6 +52,10 @@ pub fn start() {
     });
 }
 
+pub fn on() -> bool {
+    MARKS.with(|m| m.borrow().is_some())
+}
+
 /// Time the program has worked on its main thread, in ms; on Windows without what other programs take.
 pub fn own() -> f64 {
     clock::own()

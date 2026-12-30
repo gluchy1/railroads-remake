@@ -82,6 +82,9 @@ pub struct Engine {
     /// `HasEngineer`: he is seen in the cab.
     #[serde(default)]
     pub engineer: bool,
+    /// It pulls the game's own cars, see [`World::show_original_cars`].
+    #[serde(skip)]
+    pub original_cars: bool,
 }
 
 fn plain_wear() -> f32 {
@@ -96,24 +99,31 @@ impl Engine {
 
     /// What it looks like when it is new.
     pub fn look(&self) -> crate::train::Look {
-        crate::train::Look { color: self.color, skin: 0, logo: 1 }
+        crate::train::Look { color: self.color, skin: 0, logo: 1, cars: None }
     }
 
     /// The passenger and mail cars sold for this engine, by model file.
     pub(crate) fn passenger_style(&self, year: u32) -> &str {
-        const STYLES: &[(&str, &str)] =
-            &[("EMD_F3_A", crate::steel::STYLE), ("EMD_GP38_2", crate::steel::STYLE), ("4_8_4_GS_2", crate::steel::STYLE)];
-        if self.car != "_v2" || self.year < 1935 || year < 1935 {
-            return &self.car;
+        crate::steel::Family::behind(self, year).map_or(&self.car, |f| if self.car == "_v1" { f.style() } else { f.on_bogies() })
+    }
+
+    /// How the game's own car for `c` is called and how long it is, where one of ours would take its place
+    /// and the player wants none. (`c` keeps what it is, for when he wants ours again.)
+    pub fn original<'a>(&'a self, c: &'a crate::economy::Car) -> Option<(&'a str, f32, f32)> {
+        let b = c.body.as_ref().filter(|_| self.original_cars)?;
+        crate::steel::Family::named(&b.style)?;
+        let (&len, &back) = self.car_lens.get(c.good).zip(self.car_backs.get(c.good))?;
+        if [crate::steel::LONG, crate::steel::LONG_FREIGHT].contains(&b.len) || (b.len - len).abs() < 0.5 {
+            return Some((&self.car, len, back));
         }
-        let model = crate::assets::stem(&self.kfm).rsplit(['/', '\\']).next().unwrap_or_default();
-        STYLES.iter().find(|(name, _)| model.eq_ignore_ascii_case(name)).map_or(&self.car, |&(_, style)| style)
+        // bought for an engine of another age, whose cars have another length
+        Some((near(&b.style), b.len, b.back))
     }
 
     /// An empty car as specified in the engine's data, also for saves without car bodies.
     pub fn new_car(&self, good: usize) -> crate::economy::Car {
         let size = self.car_lens.get(good).zip(self.car_backs.get(good));
-        let body = size.map(|(&len, &back)| crate::economy::Body { style: self.car.clone(), len, back });
+        let body = size.map(|(&len, &back)| crate::economy::Body { style: self.car.clone(), len, back, height: 0 });
         crate::economy::Car { body, ..crate::economy::Car::empty(good) }
     }
 
@@ -252,6 +262,8 @@ pub struct World {
     pub engines: Vec<Engine>,
     /// How many of them the map's own list names: what the rivals choose from.
     pub own_engines: usize,
+    /// Those all come from Europe, see `steel::Family::is_europe`.
+    pub europe: bool,
     /// Year of the oldest engine of the game, whatever the map: prices and
     /// production count their years from it.
     pub first_year: u32,
@@ -370,6 +382,22 @@ pub struct CarType {
     pub dummies: String,
     /// `RunLength`, as of an engine.
     pub run_length: f32,
+    /// The styles in which a mod or the map has a car of its own here: ours do not take its place.
+    pub modded: Vec<String>,
+}
+
+impl CarType {
+    pub(crate) fn takes(&self, style: &str) -> bool {
+        let set = if style == "_v1" { style } else { near(style) };
+        !self.modded.iter().any(|s| s == set)
+    }
+}
+
+/// The set of the game's cars, first or second, that has the model of an unknown style.
+fn near(style: &str) -> &'static str {
+    // (`_v15` came between them, and our wooden cars go on the first)
+    let first = crate::steel::Family::named(style).is_some_and(crate::steel::Family::is_first);
+    if first || matches!(style, "_v15" | crate::steel::WOOD) { "_v1" } else { "_v2" }
 }
 
 fn run_length(n: &smr_data::XmlElement) -> f32 {
@@ -402,6 +430,7 @@ fn load_car_types(install: &Path, scenario: &Path, goods: &[Good]) -> Result<Vec
             kfm: value("szModel").unwrap_or_default().to_string(),
             dummies: value("szDummyModel").unwrap_or_default().trim().to_string(),
             run_length: run_length(c),
+            modded: Vec::new(),
         };
         if k < known && (wanted.is_empty() || own.is_some()) { out.push(car) } else { others.push(car) }
     }
@@ -662,8 +691,9 @@ impl World {
         let (mut engines, own_engines) = load_engines(install, files.trains.as_deref(), &names)?;
         let first_year = engines.iter().map(|e| e.year).min().unwrap_or(0).max(0) as u32;
         let goods = load_goods(install, files.goods.as_deref())?;
-        let car_types = load_car_types(install, files.cars.as_deref().unwrap_or(Path::new("")), &goods)?;
-        measure_trains(install, &mut engines, &goods, &car_types);
+        let mut car_types = load_car_types(install, files.cars.as_deref().unwrap_or(Path::new("")), &goods)?;
+        measure_trains(install, &mut engines, &goods, &mut car_types);
+        let europe = crate::steel::Family::is_europe(&engines[..own_engines.min(engines.len())]);
         go_on(stop)?;
         let mut world = Self {
             name,
@@ -691,6 +721,7 @@ impl World {
             ages: load_ages(install, files.eras.as_deref()),
             engines,
             own_engines,
+            europe,
             first_year,
             goods,
             car_types,
@@ -937,6 +968,12 @@ impl World {
         if h > water { (h, false) } else { (water, true) }
     }
 
+    /// Let trains have the game's own cars and none of ours. That changes how long some are, so it is for
+    /// a map on which no train stands yet, or before a game is loaded on it.
+    pub fn show_original_cars(&mut self, on: bool) {
+        self.engines.iter_mut().for_each(|e| e.original_cars = on);
+    }
+
     /// Height of the ground alone, be it under water; off the map that of the nearest edge.
     pub fn height_at(&self, p: [f32; 2]) -> f32 {
         self.between(self.to_grid(p).map(|x| x.clamp(0.0, (self.grid - 1) as f32)), |i| self.heights[i])
@@ -972,8 +1009,7 @@ pub fn car_variant(assets: &crate::assets::Assets, kfm: &str, dummies: &str, var
         Some(dot) => format!("{}{variant}{}", &name[..dot], &name[dot..]),
         None => name.to_string(),
     };
-    // (`_v15` came between them)
-    let near = if variant == "_v15" { "_v1" } else { "_v2" };
+    let near = near(variant);
     let first = |name: &str| [variant, near].iter().map(|v| of(name, v)).find(|n| assets.contains(n)).unwrap_or_else(|| of(name, "_v1"));
     (first(kfm), first(dummies))
 }
@@ -1012,9 +1048,13 @@ pub fn engineer_models(install: &Path) -> Vec<String> {
 }
 
 /// Coupled lengths from the models' hookups, as the original measures a train.
-fn measure_trains(install: &Path, engines: &mut [Engine], goods: &[Good], cars: &[CarType]) {
+fn measure_trains(install: &Path, engines: &mut [Engine], goods: &[Good], cars: &mut [CarType]) {
     use crate::model::Couplings;
     let Ok(assets) = crate::assets::Assets::open(install) else { return };
+    for c in cars.iter_mut() {
+        let foreign = |style: &&str| !crate::steel::is_stock(&assets, &car_variant(&assets, &c.kfm, &c.dummies, style).0);
+        c.modded = ["_v1", "_v2"].into_iter().filter(foreign).map(String::from).collect();
+    }
     let tenders = tender_models(install);
     let size = |kfm: &str, dummies: &str| Couplings::load(&assets, dummies, kfm).map_or((0.0, 0.0), |c| (c.length(), c.back));
     let mut variants: std::collections::HashMap<String, Vec<(f32, f32)>> = Default::default();
@@ -1085,6 +1125,7 @@ fn load_engines(install: &Path, list: Option<&Path>, names: &Names) -> Result<(V
             car_lens: Vec::new(),
             tender_back: 0.0,
             car_backs: Vec::new(),
+            original_cars: false,
             front: 0.0,
             passengers_and_mail_only: d
                 .data

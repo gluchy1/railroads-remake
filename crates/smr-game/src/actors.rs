@@ -26,6 +26,8 @@ pub struct Body {
     pub acts: Vec<Option<Sequence>>,
     /// Which of them may pass into which, and the seconds that takes.
     pub passes: HashMap<[usize; 2], f32>,
+    /// What one of our cars runs on.
+    pub trucks: Vec<crate::trucks::Truck>,
 }
 
 impl Body {
@@ -33,7 +35,13 @@ impl Body {
         let say = |e: anyhow::Error| eprintln!("{kfm}: {e:#}");
         if crate::assets::plain(kfm) {
             let model = Model::load(assets, kfm).map_err(say).ok()?;
-            return Some(Self { nif: kfm.to_string(), model, acts: events.iter().map(|_| None).collect(), passes: HashMap::new() });
+            return Some(Self {
+                nif: kfm.to_string(),
+                model,
+                acts: events.iter().map(|_| None).collect(),
+                passes: HashMap::new(),
+                trucks: Vec::new(),
+            });
         }
         let k = assets.read(kfm).and_then(|b| smr_animation::decode_kfm(&b)).map_err(say).ok()?;
         let file = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
@@ -47,7 +55,7 @@ impl Body {
             let next = |b: &Option<&smr_animation::Animation>| b.is_some_and(|b| a.transitions.iter().any(|t| t.animation == b.event_code));
             passes.extend((0..known.len()).filter(|&j| next(&known[j])).map(|j| ([i, j], k.unknown_float_2.value())));
         }
-        Some(Self { nif, model, acts: known.iter().map(act).collect(), passes })
+        Some(Self { nif, model, acts: known.iter().map(act).collect(), passes, trucks: Vec::new() })
     }
 
     /// How it stands with these animations laid over each other.

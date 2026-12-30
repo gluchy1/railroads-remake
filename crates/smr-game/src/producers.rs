@@ -394,6 +394,7 @@ mod tests {
             assert!(want.contains(&(good.name.as_str(), m.c)), "{} {}", good.name, m.c);
         }
         assert_eq!((west.world.first_year, west.world.own_engines < west.world.engines.len()), (1828, true));
+        assert!(!west.world.europe);
     }
 
     #[test]

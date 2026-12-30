@@ -135,6 +135,100 @@ pub fn packed(bytes: &[u8]) -> Option<([u8; 4], Vec<(usize, usize, &[u8])>)> {
     (!all.is_empty()).then_some((kind, all))
 }
 
+/// A picture and its smaller versions as a packed DDS file: DXT1, an eighth of its size, or DXT5 if it
+/// is not opaque.
+pub fn pack(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
+    pack_levels(width, height, pixels, usize::MAX)
+}
+
+/// The same with `most` versions, the first in its full size.
+pub fn pack_levels(width: usize, height: usize, pixels: &[u8], most: usize) -> Vec<u8> {
+    pack_calm(width, height, pixels, pixels, most)
+}
+
+/// The same with the smaller versions made from `afar`, a picture of the same size without what is too
+/// fine for them.
+pub fn pack_calm(width: usize, height: usize, pixels: &[u8], afar: &[u8], most: usize) -> Vec<u8> {
+    let mut levels = vec![(width, height, afar.as_chunks::<4>().0.to_vec())];
+    while let Some((w, h, above)) = levels.last().filter(|l| levels.len() < most && (l.0 > 1 || l.1 > 1)) {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let (dx, dy) = (w / nw, h / nh);
+        let mean = |k: usize| {
+            let (x, y) = (k % nw * dx, k / nw * dy);
+            let four = [(0, 0), (dx - 1, 0), (0, dy - 1), (dx - 1, dy - 1)].map(|(a, b)| above[(y + b) * w + x + a]);
+            std::array::from_fn(|c| ((four.iter().map(|p| u32::from(p[c])).sum::<u32>() + 2) / 4) as u8)
+        };
+        let next = (0..nw * nh).map(mean).collect();
+        levels.push((nw, nh, next));
+    }
+    levels[0].2 = pixels.as_chunks::<4>().0.to_vec();
+    let mut out = vec![0; 128];
+    out[..4].copy_from_slice(b"DDS ");
+    let opaque = pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+    out[84..88].copy_from_slice(if opaque { b"DXT1" } else { b"DXT5" });
+    for (at, v) in [(4, 124), (8, 0xa_1007), (12, height), (16, width), (28, levels.len()), (76, 32), (80, 4), (108, 0x40_1008)] {
+        out[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes());
+    }
+    for (w, h, pixels) in &levels {
+        for by in 0..h.div_ceil(4) {
+            for bx in 0..w.div_ceil(4) {
+                let one = |k: usize| pixels[(by * 4 + k / 4).min(h - 1) * w + (bx * 4 + k % 4).min(w - 1)];
+                let block = std::array::from_fn(one);
+                if !opaque {
+                    out.extend(pack_alpha(&block));
+                }
+                out.extend(pack_block(&block));
+            }
+        }
+    }
+    out
+}
+
+/// From 255 to 0 in seven steps.
+fn pack_alpha(p: &[[u8; 4]; 16]) -> [u8; 8] {
+    let (least, most) = p.iter().fold((255, 0), |(a, b), c| (c[3].min(a), c[3].max(b)));
+    let wide = u64::from(most - least).max(1);
+    let mut bits = 0u64;
+    for (i, c) in p.iter().enumerate() {
+        let code = match (u64::from(most - c[3]) * 7 + wide / 2) / wide {
+            0 => 0,
+            7 => 1,
+            step => step + 1,
+        };
+        bits |= code << (16 + 3 * i);
+    }
+    (bits | u64::from(least) << 8 | u64::from(most)).to_le_bytes()
+}
+
+fn pack_block(p: &[[u8; 4]; 16]) -> [u8; 8] {
+    let apart = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|k| (i32::from(a[k]) - i32::from(b[k])).pow(2)).sum::<i32>();
+    let short = |c: &[u8; 4]| {
+        let to = |v: u8, most: u32| ((u32::from(v) * most + 127) / 255) as u16;
+        to(c[0], 31) << 11 | to(c[1], 63) << 5 | to(c[2], 31)
+    };
+    let mut out = [0; 8];
+    // the two that differ most, or nearly: from any one to the farthest, and from there again
+    let farthest = |from: &[u8; 4]| *p.iter().max_by_key(|c| apart(from, c)).unwrap_or(from);
+    let a = farthest(&p[0]);
+    let (a, b) = (short(&a), short(&farthest(&a)));
+    let (a, b) = (a.max(b), a.min(b));
+    out[..2].copy_from_slice(&a.to_le_bytes());
+    out[2..4].copy_from_slice(&b.to_le_bytes());
+    if a == b {
+        return out;
+    }
+    let (x, y) = (rgb565(a), rgb565(b));
+    let mix = |to: usize| std::array::from_fn(|k| if k == 3 { 255 } else { ((x[k] as usize * (3 - to) + y[k] as usize * to) / 3) as u8 });
+    let own: [[u8; 4]; 4] = [mix(0), mix(3), mix(1), mix(2)];
+    let mut bits = 0u32;
+    for (i, c) in p.iter().enumerate() {
+        let k = (0..4).min_by_key(|&k| apart(c, &own[k])).unwrap_or(0);
+        bits |= (k as u32) << (2 * i);
+    }
+    out[4..].copy_from_slice(&bits.to_le_bytes());
+    out
+}
+
 /// Can the picture be read in its full size?
 pub fn readable(bytes: &[u8]) -> bool {
     size(bytes).and_then(|(width, height)| Ok(takes(bytes, width, height)?.0)).is_ok_and(|long| bytes.len() >= 128 + long)
@@ -214,6 +308,25 @@ fn level(header: &[u8], data: &[u8], width: usize, height: usize) -> Result<(Rgb
 mod tests {
     use super::*;
     use crate::world::install_dir;
+
+    #[test]
+    fn a_picture_packed_here_reads_as_it_was() {
+        let (w, h) = (16, 8);
+        let pixels: Vec<u8> = (0..w * h).flat_map(|k| [128, (k % w * 16) as u8, 248, 255]).collect();
+        let file = pack(w, h, &pixels);
+        let (kind, all) = packed(&file).unwrap();
+        assert_eq!((&kind, all.len()), (b"DXT1", 5));
+        let read = levels(&file).unwrap();
+        assert_eq!((read[0].width, read[0].height, read[4].width, read[4].height), (16, 8, 1, 1));
+        assert!(read[0].pixels.iter().zip(&pixels).all(|(a, b)| a.abs_diff(*b) < 10));
+        assert!(read[4].pixels[1].abs_diff(120) < 12, "the smallest is the mean");
+        // and with holes in it
+        let holes: Vec<u8> = pixels.iter().enumerate().map(|(i, &v)| if i % 4 == 3 && i % 12 == 3 { 0 } else { v }).collect();
+        let file = pack(w, h, &holes);
+        assert_eq!(&packed(&file).unwrap().0, b"DXT5");
+        let read = levels(&file).unwrap();
+        assert!(read[0].pixels.iter().zip(&holes).all(|(a, b)| a.abs_diff(*b) < 10));
+    }
 
     #[test]
     #[ignore = "needs the original game"]

@@ -200,7 +200,13 @@ fn kit(assets: &Assets, name: &str) -> anyhow::Result<Kit> {
     let nif = Nif::parse(&assets.read(name)?)?;
     // (without an animation it is a box the artist left there)
     let body = Sequence::inside(&nif).and_then(|s| {
-        Some(Body { nif: name.to_string(), model: Model::load(assets, name).ok()?, acts: vec![Some(s)], passes: HashMap::new() })
+        Some(Body {
+            nif: name.to_string(),
+            model: Model::load(assets, name).ok()?,
+            acts: vec![Some(s)],
+            passes: HashMap::new(),
+            trucks: Vec::new(),
+        })
     });
     Ok(Kit { systems: systems(&nif), body: body.map(Rc::new) })
 }

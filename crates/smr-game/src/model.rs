@@ -58,6 +58,9 @@ pub struct Surface {
     pub sheer: bool,
     /// Its colours are added to what is behind it.
     pub adds: Option<Adds>,
+    /// Not every car of a train shows it, so that people sit elsewhere in the next one: which of how many
+    /// in turn does.
+    pub turn: Option<[u8; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,6 +142,13 @@ pub(crate) struct Own {
     shape: usize,
     root: usize,
     skin: Xf,
+}
+
+impl Own {
+    /// All of it off by `by`, in the frame of the node `still`, which must not turn.
+    pub(crate) fn off(still: usize, by: [f32; 3]) -> Self {
+        Self { shape: still, root: still, skin: Xf { trans: by, ..Xf::ID } }
+    }
 }
 
 impl SubMesh {

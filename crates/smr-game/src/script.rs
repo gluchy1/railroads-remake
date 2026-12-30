@@ -2,11 +2,11 @@
 //! the run. The file has a line for each thing to do in turn: `wait SECONDS`, `frames N`, `game`
 //! (until one goes on), `move X Y`, `click X Y`, `double X Y`, `down X Y`, `up X Y`, `key K` (as
 //! in `--keys`; also `Enter`, `Escape`, the arrows, `Delete`), `type TEXT` (in place of what the line had), `wheel N`, `shot FILE.png`, `quit`.
-//! On the map: `go DISTANCE NAME` (the camera over a city or an industry), `at X Y NAME` (that far
+//! On the map: `go DISTANCE NAME` (the camera over a city or an industry), `look DISTANCE HEADING TILT NAME` (the same from any side, in degrees), `at X Y NAME` (that far
 //! from it; `@` in place of X Y is there from then on), `dot N` (the same for the N-th station on the
 //! routing screen). `*N` for a name is the N-th nearest city to the player's first station, `#N` the
 //! N-th train, `&N` an industry of the N-th kind. `line` and `train ENGINE:GOOD,GOOD` build a line and
-//! buy a train with full wagons, `event` and `mission` bring the news of one (see `answer` in main.rs).
+//! buy a train with full wagons, `empty` empties all wagons, `event` and `mission` bring the news of one (see `answer` in main.rs).
 
 use crate::pace::get_time;
 use crate::{HAND, KEYS};
@@ -185,7 +185,7 @@ impl Script {
             }
             "wheel" => WHEEL.store(rest.parse().expect("turns"), Relaxed),
             "type" => self.typed = rest.into(),
-            "go" | "at" | "dot" | "line" | "train" | "event" | "mission" => {
+            "go" | "look" | "at" | "dot" | "line" | "train" | "empty" | "event" | "mission" => {
                 *ASKED.lock().unwrap() = Some(line);
                 self.frames = 2;
             }

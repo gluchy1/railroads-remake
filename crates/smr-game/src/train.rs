@@ -331,6 +331,10 @@ pub struct Look {
     pub color: [u8; 3],
     pub skin: u8,
     pub logo: u8,
+    /// The colour of our passenger and mail cars, by its place in `car_paint::ALL`; None: the one
+    /// they are sold in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cars: Option<u8>,
 }
 
 impl Look {
@@ -1198,13 +1202,15 @@ impl Train {
     }
 
     pub fn car_len(&self, c: &Car) -> f32 {
-        let len = c.body.as_ref().map(|b| b.len).or_else(|| self.engine.car_lens.get(c.good).copied());
+        let ours = || c.body.as_ref().map(|b| b.len);
+        let len = self.engine.original(c).map(|o| o.1).or_else(ours).or_else(|| self.engine.car_lens.get(c.good).copied());
         len.filter(|l| *l > 0.0).unwrap_or(CAR_LEN)
     }
 
     /// Back hookup of a car from its origin (negative).
     pub fn car_back(&self, c: &Car) -> f32 {
-        let back = c.body.as_ref().map(|b| b.back).or_else(|| self.engine.car_backs.get(c.good).copied());
+        let ours = || c.body.as_ref().map(|b| b.back);
+        let back = self.engine.original(c).map(|o| o.2).or_else(ours).or_else(|| self.engine.car_backs.get(c.good).copied());
         back.filter(|b| *b < 0.0).unwrap_or(self.car_len(c) * -0.5)
     }
 
@@ -2261,6 +2267,7 @@ mod tests {
             color: [255; 3],
             run_length: 0.0,
             engineer: false,
+            original_cars: false,
         }
     }
 
@@ -2288,7 +2295,7 @@ mod tests {
             ..grasshopper()
         };
         let mut world = World { engines: vec![engine], turns_per_month: smr_sim::MONTH_TICKS, ..Default::default() };
-        for (name, class, model) in [("Mail", 0, "Mail_Car"), ("Passengers", 1, "Passenger_Car"), ("Coal", 4, "Coal_Car")] {
+        for (name, class, model) in [("Mail", 0, "Mail_Car"), ("Passengers", 1, "Passenger_Car"), ("Gold", 4, "Gold_Car")] {
             let good = world.goods.len();
             world.goods.push(Good {
                 name: name.into(),
@@ -2307,6 +2314,7 @@ mod tests {
                 kfm: format!("{model}.kfm"),
                 dummies: String::new(),
                 run_length: 1.0,
+                modded: Vec::new(),
             });
         }
         let mut game = crate::game::Game::new(world);
@@ -2348,6 +2356,233 @@ mod tests {
     }
 
     #[test]
+    fn each_engine_has_the_cars_of_its_land_and_time() {
+        let mut game = steel_game();
+        let e = game.world.engines[0].clone();
+        let mut style = |kfm: &str, came, year| {
+            game.calendar.year = year;
+            let e = Engine { kfm: kfm.into(), year: came, ..e.clone() };
+            let [mail, passenger] = [0, 1].map(|good| game.new_car(&e, good).body.unwrap());
+            assert_eq!(mail.style, passenger.style);
+            assert_eq!(game.new_car(&e, 2), e.new_car(2));
+            // short, unless long ones are asked for
+            assert_eq!(passenger.len, e.car_lens[1]);
+            game.rules.long_passenger_cars = true;
+            let long = game.new_car(&e, 1).body.unwrap();
+            game.rules.long_passenger_cars = false;
+            assert_eq!(long.len, if long.style == "_v2" { e.car_lens[1] } else { 300.0 });
+            mail.style
+        };
+        for (kfm, came, cars) in [
+            ("4_6_2_Pacific.kfm", 1900, "_heavy"),
+            ("ES1.kfm", 1906, "_heavy"),
+            ("2_8_2_Mikado.kfm", 1910, "_heavy"),
+            ("P5A.kfm", 1925, "_heavy"),
+            ("4_6_0_P8.kfm", 1900, "_europe_early"),
+            ("0_8_0_WebbCompound.kfm", 1903, "_europe_early"),
+            ("4_4_2_deGlehnAtlantic.kfm", 1910, "_europe_early"),
+            ("Ge66Crocodile.kfm", 1920, "_europe_early"),
+            ("4_6_2_A1.kfm", 1922, "_europe_early"),
+            ("4_6_2_Class01.kfm", 1925, "_europe_early"),
+            ("4_6_2_NordPacific.kfm", 1931, "_europe_early"),
+            ("4_6_2_A4.kfm", 1935, "_europe_early"),
+            ("1Do1_E18.kfm", 1935, "_europe_early"),
+            // the French Class 141 has the Mikado's model
+            ("2_8_2_Mikado.kfm", 1942, "_europe_early"),
+            ("V200_BB.kfm", 1952, "_europe_late"),
+            ("1_Co_1_Class40.kfm", 1952, "_europe_late"),
+            ("BoBoBo_RE66.kfm", 1970, "_europe_late"),
+            ("EMD_F3_A.kfm", 1935, "_steel"),
+            ("2-8-0_Consolidation.kfm", 1880, "_wood_bogies"),
+            ("4_4_0_ClaudHamilton.kfm", 1896, "_europe_1860"),
+            ("4_4_0_American.kfm", 1843, "_america_1830"),
+            ("4_2_0_Norris.kfm", 1834, "_america_1830"),
+            ("2_2_0_Planet.kfm", 1828, "_europe_1830"),
+            ("4_2_0_Crampton.kfm", 1852, "_europe_1845"),
+        ] {
+            assert_eq!(style(kfm, came, came as u32), cars, "{kfm}");
+        }
+        // engines of any year may run before the cars are built
+        assert_eq!(style("4_6_2_Pacific.kfm", 1900, 1899), "_v2");
+        assert_eq!(style("V200_BB.kfm", 1952, 1949), "_v2");
+        assert_eq!(style("V200_BB.kfm", 1952, 1950), "_europe_late");
+    }
+
+    #[test]
+    fn the_norris_pulls_the_cars_of_the_land_it_runs_in() {
+        let mut game = steel_game();
+        game.calendar.year = 1845;
+        let e = Engine { car: "_v1".into(), ..game.world.engines[0].clone() };
+        let named = |kfm: &str, year| Engine { kfm: kfm.into(), year, ..e.clone() };
+        let norris = named("4_2_0_Norris.kfm", 1834);
+        game.world.car_types[2].kfm = "Coal_Car.kfm".into();
+        for (other, year, cars) in [
+            ("4_2_0_Crampton.kfm", 1852, ["_europe_1830", "_freight_europe_1830"]),
+            ("4_4_0_American.kfm", 1843, ["_america_1830", "_freight_1830"]),
+        ] {
+            game.world.engines = vec![norris.clone(), named(other, year)];
+            game.world.europe = crate::steel::Family::is_europe(&game.world.engines);
+            assert_eq!([1, 2].map(|good| game.new_car(&norris, good).body.unwrap().style), cars);
+        }
+    }
+
+    #[test]
+    fn the_cars_of_a_mod_keep_their_style_length_and_colour() {
+        let mut game = steel_game();
+        game.rules.long_passenger_cars = true;
+        let e = Engine { kfm: "4_6_2_A4.kfm".into(), ..game.world.engines[0].clone() };
+        let cars = |game: &crate::game::Game| [0, 1].map(|good| game.new_car(&e, good).body.unwrap()).map(|b| (b.style, b.len));
+        let ours = ("_europe_early".to_string(), 300.0);
+        assert_eq!(cars(&game), [ours.clone(), ours.clone()]);
+        let kept = vec![game.new_car(&e, 1)];
+        game.world.car_types[1].modded = vec!["_v2".into()];
+        assert_eq!(cars(&game), [ours, ("_v2".to_string(), 211.5)]);
+        // one bought before the mod was there takes no colour now
+        game.trains.push(Train::with_cars(&game.net, e.clone(), &[0, 1], kept, &[]).unwrap());
+        assert!(!game.paints_cars(0));
+        game.world.car_types[1].modded = vec!["_v1".into()];
+        assert!(game.paints_cars(0));
+    }
+
+    #[test]
+    fn wooden_cars_go_on_the_games_first_cars_and_long_ones_on_bogies() {
+        let mut game = steel_game();
+        let lens = |k: f32| vec![k - 3.0, k, k];
+        let e = Engine { car: "_v1".into(), car_lens: lens(180.0), car_backs: vec![-88.0, -90.0, -90.0], ..game.world.engines[0].clone() };
+        for (kfm, came, styles) in [
+            ("4_6_0_TenWheeler.kfm", 1866, ["_wood", "_wood_bogies"]),
+            ("2-8-0_Consolidation.kfm", 1880, ["_wood", "_wood_bogies"]),
+            // these have wheels of their own at any length
+            ("4_2_2_Stirling.kfm", 1868, ["_europe_1860"; 2]),
+            ("2_4_2_Class121.kfm", 1879, ["_europe_1860"; 2]),
+            ("4_4_0_S3.kfm", 1880, ["_europe_1860"; 2]),
+            ("4_2_2_Spinner.kfm", 1886, ["_europe_1860"; 2]),
+            ("2_2_2_Patentee.kfm", 1834, ["_europe_1830"; 2]),
+            ("4_2_0_Crampton.kfm", 1852, ["_europe_1845"; 2]),
+            ("4_4_0_American.kfm", 1843, ["_america_1830"; 2]),
+        ] {
+            let e = Engine { kfm: kfm.into(), year: came, ..e.clone() };
+            game.calendar.year = came as u32;
+            let mut look = |long| {
+                game.rules.long_passenger_cars = long;
+                let b = game.new_car(&e, 1).body.unwrap();
+                (b.style, b.len)
+            };
+            assert_eq!([look(false), look(true)], [(styles[0].to_string(), 180.0), (styles[1].to_string(), 300.0)], "{kfm}");
+            assert_eq!(game.new_car(&e, 2), e.new_car(2));
+            // these were not built before 1860
+            game.calendar.year = 1859;
+            assert_eq!(game.new_car(&e, 1) == e.new_car(1), came >= 1860, "{kfm}");
+        }
+    }
+
+    #[test]
+    fn freight_cars_go_by_the_year_and_stay_behind_a_new_engine() {
+        let mut game = steel_game();
+        let e = Engine { kfm: "2_8_2_Mikado.kfm".into(), year: 1910, ..game.world.engines[0].clone() };
+        let mut style = |kfm: &str, e: &Engine, year| {
+            game.calendar.year = year;
+            game.world.car_types[2].kfm = kfm.into();
+            let car = game.new_car(e, 2);
+            assert_eq!(car.body.as_ref().unwrap().len, e.car_lens[2]);
+            car.body.unwrap().style
+        };
+        let late = ["_freight_1900", "_freight_1900", "_freight_1935", "_freight_1935", "_freight_1950"];
+        for kfm in ["Food_Car.kfm", "Coal_Car.kfm", "Ore_Car.kfm", "Oil_Car.kfm", "Steel_Car.kfm", "Grain_Car.Kfm"] {
+            assert_eq!([1900, 1934, 1935, 1949, 1950].map(|y| style(kfm, &e, y)), late);
+            // before 1900 there are none for what lies on a car
+            let own = !matches!(kfm, "Steel_Car.kfm" | "Grain_Car.Kfm");
+            assert_eq!(style(kfm, &e, 1899), if own { "_freight_1830" } else { "_v2" });
+        }
+        for kfm in ["Gold_Car.kfm", "Pharm_Car.kfm"] {
+            assert_eq!(style(kfm, &e, 1950), "_v2");
+        }
+        // the engines before 1896 keep the first cars
+        assert_eq!(style("Coal_Car.kfm", &Engine { year: 1896, ..e.clone() }, 1950), "_freight_1950");
+        assert_eq!(style("Coal_Car.kfm", &Engine { car: "_v1".into(), ..e.clone() }, 1950), "_freight_1830");
+        let stirling = Engine { kfm: "4_2_2_Stirling.kfm".into(), year: 1868, car: "_v1".into(), ..e.clone() };
+        assert_eq!(style("Coal_Car.kfm", &stirling, 1870), "_freight_europe_1830");
+        assert_eq!(style("Coal_Car.kfm", &Engine { car: "_TGV".into(), ..e.clone() }, 1985), "_TGV");
+        // the colour of the train is for passenger and mail cars alone
+        let short = game.new_car(&e, 2);
+        game.rules.long_passenger_cars = true;
+        let old = game.new_car(&e, 2);
+        let [a, b] = [&short, &old].map(|c| c.body.as_ref().unwrap());
+        assert_eq!((a.len, b.len, b.back), (211.0, 255.0, -127.5));
+        assert_eq!(game.new_car(&Engine { car: "_v1".into(), ..e.clone() }, 2).body.unwrap().len, 255.0);
+        // a car dropped and added again gets longer
+        let mut t = Train::with_cars(&game.net, e.clone(), &[0, 1], vec![short.clone(), short], &[]).unwrap();
+        t.plan = [2, 1].map(|count| StopPlan { cars: vec![2; count], wait_full: false }).into();
+        let mut after = game.length_after(&t);
+        assert_eq!([0, 1, 0].map(&mut after), [422.0, 211.0, 466.0].map(|cars| t.engine_len() + cars));
+        drop(after);
+        let t = Train::with_cars(&game.net, e, &[0, 1], vec![old.clone()], &[]).unwrap();
+        game.trains.push(t);
+        assert!(!game.paints_cars(0));
+        game.calendar.year = 1960;
+        game.players[0].cash = 1_000_000;
+        game.upgrade_train(0, 0).unwrap();
+        assert_eq!(game.trains[0].cars[0], old);
+    }
+
+    #[test]
+    fn a_train_keeps_the_colour_chosen_for_its_cars() {
+        let mut game = steel_game();
+        game.calendar.year = 1955;
+        let paint = |g: &crate::game::Game, i: usize| {
+            let t: &Train = &g.trains[i];
+            crate::steel::Size::of(&t.cars[0], t.look().cars).unwrap().colour()
+        };
+        let [green, blue, brown] = [0, 2, 3];
+        game.world.engines[0] = Engine { kfm: "4_6_2_A4.kfm".into(), year: 1935, ..game.world.engines[0].clone() };
+        let diesel = Engine { kfm: "V200_BB.kfm".into(), year: 1952, name: "V200".into(), ..game.world.engines[0].clone() };
+        game.world.engines.push(diesel);
+        let e = game.world.engines[0].clone();
+        for _ in 0..2 {
+            let cars = vec![game.new_car(&e, 1), game.new_car(&e, 0)];
+            game.trains.push(Train::with_cars(&game.net, e.clone(), &[0, 1], cars, &[]).unwrap());
+        }
+        assert_eq!([0, 1].map(|i| paint(&game, i)), [Some(green); 2], "the colour of the table");
+        assert!(game.paints_cars(0));
+
+        // one train alone, and the railroad's colour for all trains leaves the cars as they are
+        let look = Look { cars: Some(brown as u8), ..game.trains[0].look() };
+        game.paint_train(0, look, [true; 2]);
+        assert_eq!([0, 1].map(|i| paint(&game, i)), [Some(brown), Some(green)]);
+
+        // saved and loaded; what an older version writes has no such colour
+        let path = std::env::temp_dir().join(format!("car-colours-{}.json", std::process::id()));
+        game.save_game(&path).unwrap();
+        let load = || crate::game::Game::load_game(game.world.clone(), &path).unwrap();
+        let mut loaded = load();
+        assert_eq!([0, 1].map(|i| paint(&loaded, i)), [Some(brown), Some(green)]);
+        let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(old["trains"][0]["look"]["cars"], brown);
+        assert!(old["trains"][1]["look"].get("cars").is_none(), "nothing new in the file where none was chosen");
+        old["trains"][0]["look"].as_object_mut().unwrap().remove("cars");
+        std::fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(paint(&load(), 0), Some(green));
+        // a colour of a later version
+        old["trains"][0]["look"]["cars"] = 200.into();
+        std::fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(paint(&load(), 0), Some(green));
+        std::fs::remove_file(path).unwrap();
+
+        // another engine: the choice stays, the rest get the colour of the new cars
+        loaded.players[0].cash = 1_000_000;
+        for i in 0..2 {
+            loaded.upgrade_train(i, 1).unwrap();
+            assert_eq!(loaded.trains[i].cars[0].body.as_ref().unwrap().style, "_europe_late");
+        }
+        assert_eq!([0, 1].map(|i| paint(&loaded, i)), [Some(brown), Some(blue)]);
+        // the game's own cars take none
+        loaded.world.engines[1].car = "_TGV".into();
+        loaded.upgrade_train(0, 1).unwrap();
+        assert!(!loaded.paints_cars(0));
+        assert!(crate::steel::Size::of(&loaded.trains[0].cars[0], Some(3)).is_none());
+    }
+
+    #[test]
     fn platform_lengths_use_the_cars_kept_at_each_stop() {
         let mut game = steel_game();
         let e = &game.world.engines[0];
@@ -2382,6 +2617,7 @@ mod tests {
         assert_eq!(t.length(), t.engine_len() + 933.5);
         assert_eq!(t.long, t.length());
         game.trains.push(t);
+        assert!(!game.paints_cars(0), "the stripe goes by the colour of the train");
         game.calendar.year = 1960;
         let path = std::path::PathBuf::from(format!("steel-{}.json", std::process::id()));
         game.save_game(&path).unwrap();
@@ -2402,6 +2638,111 @@ mod tests {
         let t = &loaded.trains[0];
         assert!(t.cars[..3].iter().all(|c| c.body.as_ref().unwrap().style == "_TGV"));
         assert_eq!(t.cars[3], coal);
+    }
+
+    /// The player's choice is not in the save: the same one is loaded with the original cars and again
+    /// with ours.
+    #[test]
+    fn a_save_shows_the_original_cars_or_ours_and_loses_nothing() {
+        let mut game = steel_game();
+        game.rules.long_passenger_cars = true;
+        let e = Engine { kfm: "4_6_2_Pacific.kfm".into(), year: 1910, ..game.world.engines[0].clone() };
+        game.world.engines[0] = e.clone();
+        game.calendar.year = 1920;
+        game.world.car_types[2].kfm = "Coal_Car.kfm".into();
+        let mut cars: Vec<Car> = [0, 1, 2].map(|g| game.new_car(&e, g)).into();
+        game.rules.long_passenger_cars = false;
+        // one that was bought with an engine of the time before, and one the game had already
+        let early = Engine { car: "_v1".into(), car_lens: vec![177.0, 180.0, 188.5], car_backs: vec![-88.0, -90.0, -94.0], ..e.clone() };
+        cars.push(crate::economy::Car { amount: 0.5, ..game.new_car(&early, 2) });
+        cars.push(e.new_car(2));
+        let mut t = Train::with_cars(&game.net, e.clone(), &[0, 1], cars, &[]).unwrap();
+        t.look = Some(Look { cars: Some(2), ..t.look() });
+        t.dist = 1500.0;
+        game.trains.push(t);
+        let looks = |g: &crate::game::Game| {
+            let t = &g.trains[0];
+            t.cars.iter().map(|c| (t.engine.original(c).map(|o| o.0.to_string()), t.car_len(c), t.car_back(c))).collect::<Vec<_>>()
+        };
+        let ours = looks(&game);
+        assert!(ours.iter().all(|c| c.0.is_none()));
+        assert_eq!(ours.iter().map(|c| c.1).collect::<Vec<_>>(), [300.0, 300.0, 255.0, 188.5, 211.0]);
+
+        let path = std::env::temp_dir().join(format!("original-cars-{}.json", std::process::id()));
+        let again = |g: &crate::game::Game, original: bool| {
+            g.save_game(&path).unwrap();
+            let mut world = game.world.clone();
+            world.show_original_cars(original);
+            let g = crate::game::Game::load_game(world, &path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            g
+        };
+        let mut plain = again(&game, true);
+        let of = |style: &str, len, back| (Some(style.to_string()), len, back);
+        let v2 = [of("_v2", 211.25, -107.0), of("_v2", 211.5, -108.0), of("_v2", 211.0, -105.0)];
+        let both = [of("_v1", 188.5, -94.0), (None, 211.0, -105.0)];
+        assert_eq!(looks(&plain), [&v2[..], &both[..]].concat());
+        let t = &plain.trains[0];
+        assert_eq!((t.length(), t.dist), (t.engine_len() + 1033.25, 1500.0));
+        assert_eq!(plain.length_after(t)(9), t.length());
+        // nothing to choose a colour for, but what was chosen stays, and so do the cars
+        assert!(game.paints_cars(0) && !plain.paints_cars(0));
+        assert_eq!((t.look().cars, &t.cars), (Some(2), &game.trains[0].cars));
+        // cars bought meanwhile: here the game's, later ours
+        let new = plain.new_car(&plain.trains[0].engine, 1);
+        plain.trains[0].cars.push(new);
+        assert_eq!(looks(&plain)[5], v2[1]);
+        let back = again(&plain, false);
+        assert_eq!(looks(&back)[..5], ours);
+        assert_eq!(back.trains[0].cars[5].body.as_ref().unwrap().style, "_heavy");
+        assert!(back.paints_cars(0) && back.trains[0].look().cars == Some(2));
+    }
+
+    /// Behind an engine whose own cars are neither of the game's first nor of its second.
+    #[test]
+    fn original_cars_are_of_the_age_they_were_bought_in() {
+        let game = steel_game();
+        let e = &game.world.engines[0];
+        let tgv = Engine { car: "_TGV".into(), car_lens: vec![290.0; 3], car_backs: vec![-145.0; 3], original_cars: true, ..e.clone() };
+        for (style, len, age) in
+            [("_freight_1900", 211.0, "_v2"), ("_freight_1950", 212.0, "_v2"), ("_freight_1830", 189.0, "_v1"), ("_wood", 177.0, "_v1")]
+        {
+            let body = Some(crate::economy::Body { style: style.into(), len, back: -len * 0.5, height: 0 });
+            assert_eq!(tgv.original(&crate::economy::Car { body, ..Car::empty(2) }), Some((age, len, -len * 0.5)), "{style}");
+        }
+    }
+
+    #[test]
+    fn cars_keep_their_height_until_an_engine_change() {
+        let mut game = steel_game();
+        game.calendar.year = 1960;
+        let of = |kfm: &str, year| Engine { kfm: kfm.into(), year, ..game.world.engines[0].clone() };
+        let [low, high] = [of("4_6_2_A4.kfm", 1935), of("V200_BB.kfm", 1952)];
+        game.world.engines = vec![low.clone(), Engine { name: "V200".into(), ..high }];
+        let cars = vec![game.new_car(&low, 1), game.new_car(&game.world.engines[1], 1)];
+        let heights = |g: &crate::game::Game| g.trains[0].cars.iter().map(|c| c.body.as_ref().unwrap().height).collect::<Vec<_>>();
+        game.trains.push(Train::with_cars(&game.net, low, &[0, 1], cars, &[]).unwrap());
+        assert_eq!(heights(&game), [0, 3]);
+        let path = std::env::temp_dir().join(format!("heights-{}.json", std::process::id()));
+        game.save_game(&path).unwrap();
+        let mut loaded = crate::game::Game::load_game(game.world.clone(), &path).unwrap();
+        assert_eq!(heights(&loaded), [0, 3]);
+        let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        old["trains"][0]["cars"][1]["body"].as_object_mut().unwrap().remove("height").unwrap();
+        std::fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(heights(&crate::game::Game::load_game(game.world.clone(), &path).unwrap()), [0, 0]);
+        loaded.players[0].cash = 1_000_000;
+        loaded.upgrade_train(0, 1).unwrap();
+        assert_eq!(heights(&loaded), [3, 3]);
+        // one from before there were heights has those of its engine
+        loaded.save_game(&path).unwrap();
+        let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for k in 0..2 {
+            old["trains"][0]["cars"][k]["body"].as_object_mut().unwrap().remove("height").unwrap();
+        }
+        std::fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(heights(&crate::game::Game::load_game(game.world.clone(), &path).unwrap()), [3, 3]);
+        std::fs::remove_file(path).unwrap();
     }
 
     /// Standing with its head near the end of the track it gets an engine with a longer nose:

@@ -8,6 +8,7 @@ use crate::dds;
 use crate::direct::{self, Buffer, Line, Mesh, Takes, picture};
 use crate::meshes::{Drawn, GLSL_PACKED, GpuModel, Laid, Light, Maps, Packed, Pose, Program, Shade, Vtx, colour, pair};
 use crate::model::{Model, SubMesh};
+use crate::workshop::Order;
 use anyhow::Result;
 use macroquad::prelude::*;
 use std::collections::HashMap;
@@ -83,6 +84,14 @@ pub struct ModelCache {
     /// For parts without a texture.
     white: Texture2D,
     textures: HashMap<String, Texture2D>,
+    workshop: crate::workshop::Workshop,
+    /// Our cars, when somebody wanted them, and the frame it is.
+    asked: crate::workshop::Asked,
+    frame: u64,
+    /// Which of the cars ours take the place of are as the game came with them.
+    stock: HashMap<String, bool>,
+    /// Our cars that are made and whose body nobody has asked for yet.
+    shapes: HashMap<String, std::sync::Arc<crate::steel::Shape>>,
     maps: HashMap<([String; 3], bool), Maps>,
     /// Reflections and light as octahedral textures.
     env: Texture2D,
@@ -165,6 +174,11 @@ impl ModelCache {
             built: shade(Light::Track, 0.0),
             white,
             textures: HashMap::new(),
+            workshop: Default::default(),
+            asked: Default::default(),
+            frame: 0,
+            shapes: HashMap::new(),
+            stock: HashMap::new(),
             maps: HashMap::new(),
             env,
             engine_env,
@@ -300,21 +314,102 @@ impl ModelCache {
         self.bodies.entry(kfm.to_string()).or_insert_with(|| read().map(Rc::new)).clone()
     }
 
-    /// Steel cars share the game's KFM but have their own bodies and pictures at each length.
+    /// Does one of ours take the place of the car `kfm`? In a saved game it may, where a mod now has
+    /// its own.
+    fn takes(&mut self, assets: &Assets, kfm: &str, size: crate::steel::Size) -> bool {
+        size.fits(kfm) && *self.stock.entry(kfm.to_string()).or_insert_with(|| crate::steel::is_stock(assets, kfm))
+    }
+
+    /// Is a car of ours made, so that `wagon` has it at once? If not it will be, and `now` waits for it.
+    pub fn wagon_ready(&mut self, assets: &Assets, kfm: &str, size: Option<crate::steel::Size>, now: bool) -> bool {
+        let Some(size) = size.filter(|s| self.takes(assets, kfm, *s)) else { return true };
+        let key = size.key(kfm);
+        self.asked.note(&key, || size.shape(kfm), self.frame);
+        if self.bodies.contains_key(&key) || self.shapes.contains_key(&key) {
+            return true;
+        }
+        let upload = |picture| match picture {
+            crate::steel::Picture::Plain([w, h], pixels) => Ok(crate::scene3d::upload(w, h, &pixels, true, true)),
+            crate::steel::Picture::Packed(file) => crate::scene3d::upload_dds(&file, true),
+        };
+        match self.workshop.car(kfm, size, now, &mut self.textures, &upload) {
+            Order::Ready(shape) => drop(self.shapes.insert(key, shape)),
+            Order::NotYet => return false,
+            Order::Failed => {
+                let games = self.body(kfm, || Body::load(assets, kfm, &crate::wagons::EVENTS));
+                self.bodies.insert(key, games);
+            }
+        }
+        true
+    }
+
+    /// Has `wagon` one of ours for this, and not the game's or a mod's?
+    pub fn is_ours(&mut self, assets: &Assets, kfm: &str, size: crate::steel::Size) -> bool {
+        if !self.takes(assets, kfm, size) {
+            return false;
+        }
+        self.wagon_ready(assets, kfm, Some(size), true);
+        let key = size.key(kfm);
+        self.shapes.contains_key(&key) || self.bodies.get(&key).and_then(Option::as_ref).is_some_and(|b| b.nif == key)
+    }
+
+    /// Is it one of ours that needs only to be read?
+    pub fn is_kept(&mut self, assets: &Assets, kfm: &str, size: crate::steel::Size) -> bool {
+        self.takes(assets, kfm, size) && crate::bake::is_kept(&size.shape(kfm))
+    }
+
+    /// A new frame: more pictures may go to the card.
+    pub fn next_frame(&mut self) {
+        self.workshop.next_frame();
+        self.frame += 1;
+        if self.frame.is_multiple_of(600) {
+            self.tidy_cars();
+        }
+    }
+
+    /// Cars of ours that no train has any more go, with their pictures. (They are kept in a file.)
+    fn tidy_cars(&mut self) {
+        let bodies = &self.bodies;
+        let gone = self.asked.tidy(self.frame, |key| bodies.get(key).is_some_and(|b| b.as_ref().is_some_and(|b| Rc::strong_count(b) > 1)));
+        if gone.cars.is_empty() {
+            return;
+        }
+        for key in &gone.cars {
+            self.workshop.forget(key);
+            self.shapes.remove(key);
+            self.bodies.remove(key);
+        }
+        gone.shapes.iter().for_each(|shape| self.workshop.forget_shape(shape));
+        // (models and pictures are named after the car or its shape, then `|` and what they are)
+        let of = |all: &[String], name: &str| {
+            all.iter().any(|a| name.strip_prefix(a.as_str()).is_some_and(|more| more.is_empty() || more.starts_with('|')))
+        };
+        self.posed.retain(|name, _| !of(&gone.cars, name));
+        self.textures.retain(|name, _| !of(&gone.cars, name) && !of(&gone.shapes, name));
+        self.maps.retain(|_, m| Rc::strong_count(m) > 1);
+    }
+
+    /// The same behind the loading screen.
+    pub fn while_loading(&mut self) {
+        self.workshop.while_loading();
+    }
+
+    /// Our cars share the game's KFM but have their own bodies and pictures at each length.
     pub fn wagon(&mut self, assets: &Assets, kfm: &str, size: Option<crate::steel::Size>, by: [f32; 2]) -> Option<Rc<Body>> {
         let read = || Body::load(assets, kfm, &crate::wagons::EVENTS);
-        let Some(size) = size else { return self.body(kfm, read) };
-        self.bodies
-            .entry(size.key(kfm))
-            .or_insert_with(|| {
-                let mut body = read()?;
-                crate::steel::replace(&mut body, size, by, |name, pixels| {
-                    use crate::wagon_model::{HEIGHT, WIDTH};
-                    self.textures.insert(name, crate::scene3d::upload(WIDTH, HEIGHT, &pixels, true, true));
-                });
-                Some(Rc::new(body))
-            })
-            .clone()
+        let size = size.filter(|s| self.takes(assets, kfm, *s));
+        self.wagon_ready(assets, kfm, size, true);
+        let Some((size, shape)) = size.and_then(|s| Some((s, self.shapes.remove(&s.key(kfm))?))) else {
+            return match size {
+                Some(size) => self.bodies.get(&size.key(kfm)).cloned().flatten(),
+                None => self.body(kfm, read),
+            };
+        };
+        self.body(&size.key(kfm), || {
+            let mut body = read()?;
+            crate::steel::dress(&mut body, size, by, kfm, &shape);
+            Some(body)
+        })
     }
 
     /// `nif`, read as `model`, to be posed. A tender or wagon has its train's logo; the skin is the

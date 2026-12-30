@@ -38,7 +38,7 @@ uniform vec4 Bones[96];
 centroid varying vec2 uv;
 varying vec4 col;
 varying vec3 n;
-varying vec3 at;
+centroid varying vec3 at;
 varying vec3 light;
 uniform mat4 Model;
 uniform mat4 Projection;
@@ -81,7 +81,7 @@ const FS: &str = r#"
 centroid varying vec2 uv;
 varying vec4 col;
 varying vec3 n;
-varying vec3 at;
+centroid varying vec3 at;
 varying vec3 light;
 uniform sampler2D Texture;
 // alpha up to which nothing is drawn; -1: solid all over
@@ -412,11 +412,16 @@ pub struct Drawn<'a> {
     pub hilight: Vec3,
     pub paint: Vec3,
     pub solid: f32,
+    /// Its place in a train, for the parts that take turns.
+    pub turn: u8,
 }
 
 impl Drawn<'_> {
     /// How solid a part is, 0 to 1.
     fn solid(&self, p: &Part) -> f32 {
+        if p.surface.turn.is_some_and(|[one, of]| self.turn % of != one) {
+            return 0.0;
+        }
         self.solid * self.pose.and_then(|q| q.0.get(p.of)).map_or(1.0, |q| q.solid)
     }
 
@@ -428,7 +433,7 @@ impl Drawn<'_> {
 
 impl<'a> From<&'a GpuModel> for Drawn<'a> {
     fn from(model: &'a GpuModel) -> Self {
-        Self { model, pose: None, at: Mat4::IDENTITY, hilight: Vec3::ZERO, paint: Vec3::ONE, solid: 1.0 }
+        Self { model, pose: None, at: Mat4::IDENTITY, hilight: Vec3::ZERO, paint: Vec3::ONE, solid: 1.0, turn: 0 }
     }
 }
 

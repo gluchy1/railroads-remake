@@ -10,7 +10,7 @@ use crate::ui::{self, Face, UiTex};
 use crate::{Behind, enter_pressed, focus, hold, is_key_pressed, is_mouse_button_pressed, mouse_position, popmenu, reports, tips};
 use macroquad::prelude::*;
 use smr_game::game::Game;
-use smr_game::rules::{self, Kind, Row, Rules};
+use smr_game::rules::{self, Kind, LONGER_CARS, Row, Rules};
 use smr_game::world::{self, Difficulty};
 use std::path::{Path, PathBuf};
 
@@ -118,6 +118,8 @@ struct Frame<'a> {
     mouse: Vec2,
     idle: Vec2,
     press: bool,
+    /// None of our cars are shown.
+    original_cars: bool,
 }
 
 impl Frame<'_> {
@@ -133,22 +135,31 @@ impl Frame<'_> {
 
     /// A rule with its boxes from `x` on, its name at the left of `r`.
     fn rule(&mut self, boxes: &mut Boxes, row: &'static Row, r: Rect, x: f32, rules: &mut Rules) {
-        let ink = if row.changed(rules) { ui::CHOSEN } else { WHITE };
+        // (longer ones are ours)
+        let idle = self.original_cars && row.label == LONGER_CARS;
+        let told = if idle { "No effect while Original Cars is on in the options." } else { row.about };
+        let ink = if idle {
+            FAINT
+        } else if row.changed(rules) {
+            ui::CHOSEN
+        } else {
+            WHITE
+        };
         // what it is about, where there is room for it
         let about = x + 332.0;
         let room = r.x + r.w - about;
         if room > 200.0 {
-            let lines = reports::wrap(row.about, room, 14.0, Face::Normal);
+            let lines = reports::wrap(told, room, 14.0, Face::Normal);
             let top = r.y + if lines.len() > 1 { 10.0 } else { 17.0 };
             for (k, line) in lines.iter().enumerate() {
                 ui::soft(line, about, top + k as f32 * 15.0, Face::Normal, FAINT, ui::SHADE);
             }
         } else {
-            tips::over(r, self.idle, tips::says(row.about));
+            tips::over(r, self.idle, tips::says(told));
         }
         if let Kind::Check(f) = row.kind {
             let b = Rect::new(r.x, r.y + 2.0, ui::said(row.label, 14.0, Face::Normal) + 44.0, 24.0);
-            if self.clicked(b) {
+            if !idle && self.clicked(b) {
                 *f(rules) ^= true;
             }
             ui::check(self.tex, b, "", *f(rules), self.idle);
@@ -176,7 +187,7 @@ impl Frame<'_> {
 pub async fn choose(
     tex: &mut UiTex,
     install: &Path,
-    metric: bool,
+    (metric, original_cars): (bool, bool),
     levels: &[Difficulty],
     start: (usize, &Rules),
     mut game: Option<&mut Game>,
@@ -210,7 +221,7 @@ pub async fn choose(
         let idle = used.begin(mouse);
         let busy = used.busy();
         let press = !busy && is_mouse_button_pressed(MouseButton::Left);
-        let mut frame = Frame { tex: &mut *tex, slots: Vec::new(), mouse, idle, press };
+        let mut frame = Frame { tex: &mut *tex, slots: Vec::new(), mouse, idle, press, original_cars };
         let rules = &mut draft.rules;
         // the tabs; one with rules that are not those of a plain game has a star
         let page = Rect::new(c.x, c.y + 34.0 + TAB_H - 3.0, c.w, c.h - 34.0 - TAB_H + 3.0 - 32.0);

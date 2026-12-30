@@ -1092,10 +1092,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             .with_enhanced_sites(&folder, has("--enhanced-city-placement") && !has("--original-city-placement"))
     });
     loading.step(&mut uitex, 0).await;
-    let w = match World::load_layout(install, &folder, layout) {
+    let mut w = match World::load_layout(install, &folder, layout) {
         Ok(w) => w,
         Err(e) => return cannot_open(e, scripted, &loading, &mut uitex).await,
     };
+    w.show_original_cars(options::Options::load().original_cars);
     loading.step(&mut uitex, 1).await;
     // a saved game goes on the map as it was before any track
     let untouched = load_arg.is_some().then(|| w.clone());
@@ -1467,7 +1468,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         .map(|s| s.split(',').map(String::from).collect())
         .unwrap_or_default();
     let mut customize: Option<Customize> = if args.iter().any(|a| a == "--customize") {
-        sel_train.filter(|&i| i < game.trains.len()).map(|i| Customize::new(i, game.trains[i].look()))
+        sel_train.filter(|&i| i < game.trains.len()).map(|i| Customize::new(&game, i))
     } else {
         None
     };
@@ -1687,6 +1688,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         m.sync_buildings(&mut game, &[], None);
     }
     loading.step(&mut uitex, 8).await;
+    if let Some(m) = models.as_mut() {
+        m.read_cars(&game, &loading, &mut uitex).await;
+    }
     // what opens by itself while the game runs
     let faces = game.world.portraits.iter().filter(|x| game.players.iter().any(|p| p.name == x.0)).map(|x| x.2.clone());
     uitex.expect(["win_clock.tga", "Newspaper_blank.dds"].map(String::from).into_iter().chain(faces).collect());
@@ -1732,7 +1736,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let cities_first = cities_top && !caught();
         let (on_name, on_cities) = (on_name && !(cities_first && on_cities), on_cities && (cities_first || !on_name));
         // the painting window lies over these
-        let on_paint = free_keys && painting && !on_paused && customize_rects().0.contains(mouse);
+        let on_paint = free_keys && painting && !on_paused && customize.as_ref().is_some_and(|c| customize_rects(c.cars).0.contains(mouse));
         let (on_name, on_cities) = (on_name && !on_paint, on_cities && !on_paint);
         let on_log = on_paint || on_name || on_cities || on_paused || on_map && log.covers(mouse);
         TYPING.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1997,7 +2001,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             loading.step(&mut uitex, 0).await;
             let world = World::load_layout(install, &folder, layout);
             loading.step(&mut uitex, 1).await;
-            let read = world.and_then(|w| Game::load_game(w, &path));
+            let read = world.and_then(|mut w| {
+                w.show_original_cars(opts.original_cars);
+                Game::load_game(w, &path)
+            });
             loading.step(&mut uitex, 8).await;
             message = match read {
                 Ok(g) => {
@@ -2031,6 +2038,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     match models.as_mut().filter(|_| same_map) {
                         Some(m) => m.reload(),
                         None => models = Models::new(install, &game.world),
+                    }
+                    if let Some(m) = models.as_mut() {
+                        m.read_cars(&game, &loading, &mut uitex).await;
                     }
                     fields = smr_game::fields::Fields::new(install, &game.world, &game.net).map_err(|e| eprintln!("grain: {e:#}")).ok();
                     plan_ground = (self::plan_key(&[]), None, 0.0);
@@ -2242,7 +2252,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
             }
             if key(KeyCode::C) && customize.is_none() {
-                customize = Some(Customize { tool: tool != Tool::Look, ..Customize::new(i, game.trains[i].look()) });
+                customize = Some(Customize { tool: tool != Tool::Look, ..Customize::new(&game, i) });
             }
         }
         match action.or(pressed) {
@@ -2331,7 +2341,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             || game.pending_takeover.is_some();
         let mut close = false;
         if let Some(c) = customize.as_mut().filter(|_| painting && free_keys) {
-            let (r, hits) = customize_rects();
+            let (r, hits) = customize_rects(c.cars);
             // `--press SkinNext,LogoNext,Hue:X:Y,Apply`: work the controls by name (screenshot checks)
             if !presses.is_empty() && c.train < game.trains.len() {
                 let skins = models.as_mut().and_then(|m| m.engine(&game.trains[c.train].engine, c.look)).map_or(1, |e| e.skins);
@@ -2387,7 +2397,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 Some(Ask::Sell(c)) => _ = game.sell_share(c),
                 Some(Ask::Route(i)) => buy = Some(BuyDialog::for_train(&game, i)),
                 Some(Ask::Upgrade(i)) => buy = Some(BuyDialog { runs: true, ..BuyDialog::to_swap(&game, i) }),
-                Some(Ask::Customize(i)) => customize = Some(Customize { report: true, ..Customize::new(i, game.trains[i].look()) }),
+                Some(Ask::Customize(i)) => customize = Some(Customize { report: true, ..Customize::new(&game, i) }),
                 Some(Ask::Scrap(i)) => {
                     message = refusal(game.sell_train(i));
                     (sel_train, lock_train) = (None, false);
@@ -2859,7 +2869,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 (Act::Customize, Some(i)) => {
                     // (one at a time)
                     if customize.is_none() {
-                        customize = Some(Customize { tool: tool != Tool::Look, ..Customize::new(i, game.trains[i].look()) });
+                        customize = Some(Customize { tool: tool != Tool::Look, ..Customize::new(&game, i) });
                     }
                     Ok(String::new())
                 }
@@ -3699,7 +3709,10 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             let poor = label.as_ref().is_some_and(|l| l.0 > game.players[0].cash);
             m.ghost_tint = if refused.is_some() || poor { vec3(0.25, 0.0, 0.0) } else { Vec3::ZERO };
             let first = game.world.cities.len();
-            m.chosen = [selected, place.and_then(|p| p.checked_sub(first)), sel_train];
+            m.tried = customize.as_ref().and_then(|c| Some((game.trains.get(c.train)?.id, c.look.cars)));
+            // (a train whose cars are being painted shows its true colours)
+            let paints = customize.as_ref().filter(|c| c.cars).map(|c| c.train);
+            m.chosen = [selected, place.and_then(|p| p.checked_sub(first)), sel_train.filter(|&i| paints != Some(i))];
             if let Some((_, Some(city))) = &mut m.buildings {
                 city.chosen = place.filter(|&p| p < first);
             }
@@ -4127,7 +4140,15 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if ask_rules {
             let start = game.rules.clone();
             let levels = game.world.difficulties.clone();
-            let choice = rulesui::choose(&mut uitex, install, opts.metric, &levels, (game.difficulty, &start), Some(&mut game)).await;
+            let choice = rulesui::choose(
+                &mut uitex,
+                install,
+                (opts.metric, game.world.engines.first().is_some_and(|e| e.original_cars)),
+                &levels,
+                (game.difficulty, &start),
+                Some(&mut game),
+            )
+            .await;
             if let Some((level, rules)) = choice {
                 game.change_rules(level, rules);
                 if game.rules != start {
@@ -4263,6 +4284,8 @@ struct Rolling {
     gpu: Rc<GpuModel>,
     couplings: smr_game::model::Couplings,
     turn: f32,
+    /// One of ours, which goes when no train has it any more.
+    ours: bool,
 }
 
 /// The tender and the wagons of a train, with what they were looked up by: the logo, the name of the
@@ -4271,6 +4294,8 @@ struct Pulled {
     logo: u8,
     tender: (Option<String>, Option<Rc<Rolling>>),
     cars: Vec<PulledCar>,
+    /// The game's cars, seen until ours are here.
+    stand_ins: bool,
 }
 
 struct PulledCar {
@@ -4328,6 +4353,8 @@ struct Vehicle {
     hilight: Vec3,
     paint: Vec3,
     solid: f32,
+    /// Its place in the train, see `Surface::turn`.
+    turn: u8,
 }
 
 struct Models {
@@ -4352,6 +4379,8 @@ struct Models {
     pulled: std::collections::HashMap<usize, Pulled>,
     /// How many models of new trains may still be read in this frame.
     fresh: usize,
+    /// The train in the Customize Train window and the colour its cars have there.
+    tried: Option<(usize, Option<u8>)>,
     /// Picture of the Customize Train view.
     view: Option<RenderTarget>,
     /// The new-engine screen, as large as the window.
@@ -4375,6 +4404,8 @@ struct Models {
     vehicles_now: Vec<Vehicle>,
     /// Trains whose models are missing.
     plain_trains: Vec<usize>,
+    /// Cars of ours that a loaded game wants made, see `read_cars`.
+    later: Vec<(String, steel::Size)>,
     /// The station, industry and train chosen: they are lit up.
     chosen: [Option<usize>; 3],
     depot_at: std::collections::HashMap<usize, Vec3>,
@@ -4435,6 +4466,7 @@ impl Models {
             kfm: "Passenger_Car.kfm".into(),
             dummies: "Passenger_Car_dummies.nif".into(),
             run_length: 30.0,
+            modded: Vec::new(),
         };
         let car = |g: usize| world.car_types.iter().find(|c| c.good == g).cloned().unwrap_or_else(|| plain(g));
         let cars = (0..world.goods.len()).map(car).collect();
@@ -4491,9 +4523,11 @@ impl Models {
             track_key: u64::MAX,
             vehicles_now: Vec::new(),
             plain_trains: Vec::new(),
+            later: Vec::new(),
             chosen: [None; 3],
             depot_at: Default::default(),
             bare: false,
+            tried: None,
             assets,
             cache,
         })
@@ -4505,16 +4539,54 @@ impl Models {
         let key = vehicle_key(files, logo);
         if !self.vehicles.contains_key(&key) {
             let mut hooks = smr_game::model::Couplings::load(&self.assets, dummies, kfm);
-            let by = steel.zip(hooks.as_mut()).map_or([0.0; 2], |(size, c)| size.fit(c));
+            // (the game's car stands on its own bogies, also where ours cannot be made or a mod has its own)
+            let ours = steel.filter(|size| self.cache.is_ours(&self.assets, kfm, *size));
+            let by = ours.zip(hooks.as_mut()).map_or([0.0; 2], |(size, c)| size.fit(c));
             let v = self.cache.wagon(&self.assets, kfm, *steel, by).map(|body| {
                 let gpu = self.cache.posed(&self.assets, &body.nif, &body.model, Some(logo));
                 let (min, max) = (gpu.min.y, gpu.max.y);
+                if let (Some(c), Some(p)) = (&mut hooks, smr_game::trucks::pivots(&body.trucks)) {
+                    c.pivots = p;
+                }
                 let couplings = hooks.unwrap_or(smr_game::model::Couplings { front: max, back: min, pivots: [max * 0.6, min * 0.6] });
-                Rc::new(Rolling { body, gpu, couplings, turn: turn.max(1.0) })
+                Rc::new(Rolling { body, gpu, couplings, turn: turn.max(1.0), ours: ours.is_some() })
             });
             self.vehicles.insert(key.clone(), v);
         }
         self.vehicles[&key].clone()
+    }
+
+    fn car_files(&self, t: &Train, c: &smr_game::economy::Car, chosen: Option<u8>) -> Option<VehicleFiles> {
+        let kind = self.cars.get(c.good).or(self.cars.first())?;
+        let (style, size) = car_look(t, c, chosen);
+        let (kfm, dummies) = smr_game::world::car_variant(&self.assets, &kind.kfm, &kind.dummies, style);
+        Some((kfm, dummies, kind.run_length, size))
+    }
+
+    /// The cars of ours that the trains of a loaded game have: those that are kept are read behind the
+    /// loading screen. The others are made while the game goes on with its own cars.
+    async fn read_cars(&mut self, game: &Game, loading: &loading::Loading, tex: &mut ui::UiTex) {
+        if same_each_time() {
+            return;
+        }
+        let mut kinds: Vec<(String, steel::Size)> = Vec::new();
+        for t in &game.trains {
+            for (kfm, _, _, size) in t.cars.iter().filter_map(|c| self.car_files(t, c, t.look().cars)) {
+                if let Some(size) = size.filter(|s| !kinds.iter().any(|(k, o)| *k == kfm && o == s)) {
+                    kinds.push((kfm, size));
+                }
+            }
+        }
+        (kinds, self.later) = kinds.into_iter().partition(|(kfm, size)| self.cache.is_kept(&self.assets, kfm, *size));
+        let all = kinds.len();
+        loop {
+            self.cache.while_loading();
+            kinds.retain(|(kfm, size)| !self.cache.wagon_ready(&self.assets, kfm, Some(*size), false));
+            if kinds.is_empty() {
+                return;
+            }
+            loading.progress(tex, all - kinds.len(), all).await;
+        }
     }
 
     /// May another model of this train be read now? Of a new one it is one in a frame, so that it
@@ -4537,13 +4609,15 @@ impl Models {
         // (read now, or marked as in use: `tidy`)
         let _ = self.engine(&t.engine, t.look());
         let logo = t.look().logo;
-        let style = |c: &smr_game::economy::Car| c.body.as_ref().map_or(&t.engine.car, |b| &b.style).clone();
+        // (a colour that is only tried is not in the game yet)
+        let chosen = self.tried.filter(|p| p.0 == t.id).map_or(t.look().cars, |p| p.1);
         let same = |p: &&Pulled| {
             p.logo == logo
                 && p.tender.0 == t.engine.tender
                 && p.cars.len() == t.cars.len()
                 && p.cars.iter().zip(&t.cars).all(|(p, c)| {
-                    p.good == c.good && p.style == *c.body.as_ref().map_or(&t.engine.car, |b| &b.style) && p.steel == steel::Size::of(c)
+                    let (style, size) = car_look(t, c, chosen);
+                    p.good == c.good && p.style == style && p.steel == size
                 })
         };
         if let Some(p) = self.pulled.get(&t.id).filter(same) {
@@ -4555,14 +4629,31 @@ impl Models {
             .as_ref()
             .and_then(|n| self.tenders.iter().find(|c| c.name == *n))
             .map(|c| (c.kfm.clone(), c.dummies.clone(), c.run_length, None));
-        let car = |c: &smr_game::economy::Car| {
-            let kind = self.cars.get(c.good).or(self.cars.first())?;
-            let (kfm, dummies) = smr_game::world::car_variant(&self.assets, &kind.kfm, &kind.dummies, &style(c));
-            Some((kfm, dummies, kind.run_length, steel::Size::of(c)))
-        };
-        let cars: Vec<_> = t.cars.iter().map(car).collect();
+        let cars: Vec<_> = t.cars.iter().map(|c| self.car_files(t, c, chosen)).collect();
+        // In a run without a window every frame is the same each time. Otherwise a train is seen as it
+        // was until its new cars are made; what a game begins with is kept was read before (`read_cars`).
+        let now = same_each_time();
+        for wait in [false, now] {
+            let mut ready = true;
+            for (kfm, _, _, size) in cars.iter().flatten() {
+                ready &= self.cache.wagon_ready(&self.assets, kfm, *size, wait);
+            }
+            if !ready && !now {
+                return self.meanwhile(t, tender.as_ref(), &cars, logo);
+            }
+        }
         for files in tender.iter().chain(cars.iter().flatten()) {
-            if !self.vehicles.contains_key(&vehicle_key(files, logo)) {
+            if self.vehicles.contains_key(&vehicle_key(files, logo)) {
+                continue;
+            }
+            // one in a frame too where others stand in for them, which go on until the last is read
+            if self.pulled.get(&t.id).is_some_and(|p| p.stand_ins) {
+                if self.fresh == 0 {
+                    return self.meanwhile(t, tender.as_ref(), &cars, logo);
+                }
+                self.fresh -= 1;
+                self.vehicle(files, logo);
+            } else {
                 self.reads(t).then(|| self.vehicle(files, logo))?;
             }
         }
@@ -4573,10 +4664,45 @@ impl Models {
             .cars
             .iter()
             .zip(&cars)
-            .map(|(c, r)| PulledCar { good: c.good, style: style(c), steel: steel::Size::of(c), model: r.clone() })
+            .map(|(c, r)| {
+                let (style, steel) = car_look(t, c, chosen);
+                PulledCar { good: c.good, style: style.to_string(), steel, model: r.clone() }
+            })
             .collect();
-        self.pulled.insert(t.id, Pulled { logo, tender: (t.engine.tender.clone(), tender.clone()), cars: known });
+        self.pulled.insert(t.id, Pulled { logo, tender: (t.engine.tender.clone(), tender.clone()), cars: known, stand_ins: false });
         Some((tender, cars))
+    }
+
+    /// A train while a new car of it is made: with the cars it had, and one of the game's in the place of
+    /// the new one. One never seen before has only such, read one in a frame like all of a new train.
+    fn meanwhile(&mut self, t: &Train, tender: Option<&VehicleFiles>, cars: &[Option<VehicleFiles>], logo: u8) -> Option<Towed> {
+        let plain = |files: &VehicleFiles| (files.0.clone(), files.1.clone(), files.2, None);
+        if let Some(was) = self.pulled.get(&t.id) {
+            let tender = was.tender.1.clone();
+            let mut old = was.cars.iter().map(|c| (c.good, c.model.clone())).collect::<Vec<_>>().into_iter();
+            let mut car = |(c, files): (&smr_game::economy::Car, &Option<VehicleFiles>)| {
+                let same = old.clone().position(|o| o.0 == c.good).and_then(|k| old.nth(k));
+                same.and_then(|o| o.1).or_else(|| self.vehicle(&plain(files.as_ref()?), logo))
+            };
+            return Some((tender, t.cars.iter().zip(cars).map(&mut car).collect()));
+        }
+        let all: Vec<Option<VehicleFiles>> = cars.iter().map(|files| files.as_ref().map(plain)).collect();
+        for files in tender.into_iter().chain(all.iter().flatten()) {
+            if !self.vehicles.contains_key(&vehicle_key(files, logo)) {
+                self.reads(t).then(|| self.vehicle(files, logo))?;
+            }
+        }
+        let tender = tender.and_then(|files| self.vehicle(files, logo));
+        let models: Vec<_> = all.iter().map(|files| self.vehicle(files.as_ref()?, logo)).collect();
+        let car = |(c, model): (&smr_game::economy::Car, &Option<Rc<Rolling>>)| PulledCar {
+            good: c.good,
+            style: String::new(),
+            steel: None,
+            model: model.clone(),
+        };
+        let known = t.cars.iter().zip(&models).map(car).collect();
+        self.pulled.insert(t.id, Pulled { logo, tender: (t.engine.tender.clone(), tender.clone()), cars: known, stand_ins: true });
+        Some((tender, models))
     }
 
     /// The first train whose engine or a wagon the mouse's ray meets, yours before the rivals'.
@@ -4631,6 +4757,11 @@ impl Models {
     /// for any more go.
     fn tidy(&mut self) {
         self.frame += 1;
+        // (`cache` keeps them for a while longer)
+        if self.frame.is_multiple_of(600) {
+            self.vehicles.retain(|_, v| v.as_ref().is_none_or(|v| !v.ours || Rc::strong_count(v) > 1));
+        }
+        self.cache.next_frame();
         if self.engines.len() < 30 {
             return;
         }
@@ -4657,6 +4788,9 @@ impl Models {
         self.works.clear();
         self.scenery.clear();
         self.stands.clear();
+        self.pulled.clear();
+        self.later.clear();
+        self.tried = None;
     }
 
     /// Model of a station: its depot level (Depot/Station/Terminal) or its annex.
@@ -5211,6 +5345,7 @@ impl Models {
             hilight: v.hilight,
             paint: v.paint,
             solid: v.solid,
+            turn: v.turn,
         })
     }
 
@@ -5287,6 +5422,10 @@ impl Models {
                 self.plain_trains.push(i);
             }
         }
+        // (after those in view)
+        for (kfm, size) in std::mem::take(&mut self.later) {
+            self.cache.wagon_ready(&self.assets, &kfm, Some(size), false);
+        }
         self.fresh = 1;
     }
 
@@ -5322,6 +5461,7 @@ impl Models {
                     hilight: Vec3::ZERO,
                     paint: Vec3::ONE,
                     solid: 1.0,
+                    turn: 0,
                 });
             }
             self.vehicles_now.push(Vehicle {
@@ -5331,12 +5471,13 @@ impl Models {
                 hilight,
                 paint,
                 solid: clear,
+                turn: 0,
             });
         }
         front -= em.couplings.length() * ENGINE_SCALE;
         // coupled hookup to hookup from the head back, each vehicle standing on its two pivots
         let tender = tender.iter().zip([&mut show.tender]).map(|(r, w)| (r, w, ENGINE_SCALE));
-        for (r, wagon, scale) in tender.chain(cars.iter().zip(&mut show.wagons).map(|(r, w)| (r, &mut w.1, 1.0))) {
+        for (k, (r, wagon, scale)) in tender.chain(cars.iter().zip(&mut show.wagons).map(|(r, w)| (r, &mut w.1, 1.0))).enumerate() {
             let place = vehicle_place(t, game, front, &r.couplings, scale);
             front -= r.couplings.length() * scale;
             // not out of the depot yet
@@ -5344,20 +5485,46 @@ impl Models {
                 wagon.solid = 0.0;
                 continue;
             };
-            let mut acts = vec![(wagons::WHEELS, t.shown / r.turn * r.body.lasts(wagons::WHEELS))];
+            // (ours turn their wheels themselves)
+            let ours = !r.body.trucks.is_empty();
+            let rolled = if ours { 0.0 } else { t.shown / r.turn * r.body.lasts(wagons::WHEELS) };
+            let mut acts = vec![(wagons::WHEELS, rolled)];
             acts.extend(&wagon.acts);
-            let pose = r.body.pose(&acts);
+            let mut pose = r.body.pose(&acts);
+            let stands = engine_place(at, turned, scale);
+            if ours {
+                let (to_car, origin) = (stands.inverse(), front - r.couplings.back * scale);
+                let rail = |along: f32| {
+                    let (piece, s) = t.locate_past(&game.net, origin + along * scale)?;
+                    Some(to_car.transform_point3(rail_point(game, piece, s)))
+                };
+                smr_game::trucks::run(&r.body.trucks, &mut pose, t.shown / scale, rail);
+            }
             self.vehicles_now.push(Vehicle {
                 model: r.gpu.clone(),
                 pose,
-                at: engine_place(at, turned, scale),
+                at: stands,
                 hilight,
                 paint,
                 solid: clear * wagon.solid,
+                turn: k as u8,
             });
         }
         Some(())
     }
+}
+
+/// The style of a car's body, or that of the engine, and which of ours it is.
+fn car_look<'a>(t: &'a Train, c: &'a smr_game::economy::Car, chosen: Option<u8>) -> (&'a str, Option<steel::Size>) {
+    match t.engine.original(c) {
+        Some((style, ..)) => (style, None),
+        None => (c.body.as_ref().map_or(&t.engine.car, |b| &b.style), steel::Size::of(c, chosen)),
+    }
+}
+
+/// A run without a window that is not measured: nothing depends on how fast the cars are made.
+fn same_each_time() -> bool {
+    headless::on() && !perf::on()
 }
 
 /// Whether any of a train may be in view.
@@ -5386,7 +5553,22 @@ fn answer(line: &str, game: &mut Game, cam: &mut Cam) {
             cam.floor = game.world.height_at([eye.x, eye.y]) + OVER_GROUND;
             return cam.settle();
         }
+        "look" => {
+            let p = place(4);
+            (cam.target, cam.dist, cam.free) = (p.into(), n(1), true);
+            (cam.yaw, cam.pitch) = (n(2).to_radians(), n(3).to_radians());
+            let eye = cam.eye();
+            cam.floor = game.world.height_at([eye.x, eye.y]) + 30.0;
+            return cam.settle();
+        }
         "dot" => routeui::station_at(game, n(1) as usize),
+        // nothing on board of any train
+        "empty" => {
+            for c in game.trains.iter_mut().flat_map(|t| &mut t.cars) {
+                (c.amount, c.source, c.origin, c.counter) = (0.0, None, None, 0);
+            }
+            return;
+        }
         // the next page of news, or a mayor's mission
         "event" => return game.fire_event(),
         "mission" => {
@@ -6212,6 +6394,8 @@ enum CustomHit {
     ColorAll,
     Cancel,
     Apply,
+    /// The colour of the passenger and mail cars; None: each its own.
+    Cars(Option<u8>),
 }
 
 /// The Customize Train screen while it is open.
@@ -6229,11 +6413,15 @@ struct Customize {
     report: bool,
     /// Opened with a tool in hand, which is so older than this window.
     tool: bool,
+    /// Its cars take a colour. They are seen in the one of `look` at once, the game has it from Apply.
+    cars: bool,
 }
 
 impl Customize {
-    fn new(train: usize, look: smr_game::train::Look) -> Self {
+    fn new(game: &Game, train: usize) -> Self {
+        let look = game.trains[train].look();
         Self {
+            cars: game.paints_cars(train),
             train,
             look,
             hsv: smr_game::train::rgb_to_hsv(look.color),
@@ -6262,6 +6450,7 @@ impl Customize {
                 return true;
             }
             CustomHit::Cancel => return true,
+            CustomHit::Cars(k) => look.cars = k,
         }
         false
     }
@@ -6278,7 +6467,7 @@ impl Customize {
 
     /// The arrows in the colour and in its brightness.
     fn keys(&mut self) {
-        let Some(hit) = customize_rects().1.iter().find(|h| focus::on(h.0)).map(|h| h.1) else { return };
+        let Some(hit) = customize_rects(self.cars).1.iter().find(|h| focus::on(h.0)).map(|h| h.1) else { return };
         let keys = [KeyCode::Left, KeyCode::Right, KeyCode::Up, KeyCode::Down];
         let its = self.arrows(hit);
         let Some(k) = (0..4).find(|&k| its[k] && field::struck(keys[k])) else { return };
@@ -6296,7 +6485,7 @@ impl Customize {
     /// Drag the held colour control to `m`.
     fn drag_to(&mut self, m: Vec2) {
         let Some(d) = self.drag else { return };
-        let b = customize_rects().1.iter().find(|h| h.1 == d).unwrap().0;
+        let b = customize_rects(self.cars).1.iter().find(|h| h.1 == d).unwrap().0;
         let (x, y) = (((m.x - b.x) / b.w).clamp(0.0, 1.0), 1.0 - ((m.y - b.y) / b.h).clamp(0.0, 1.0));
         if d == CustomHit::Hue {
             (self.hsv[0], self.hsv[1]) = ((x * 359.0).round() as i32, (y * 255.0).round() as i32);
@@ -6309,7 +6498,7 @@ impl Customize {
 
 fn custom_label(hit: CustomHit) -> &'static str {
     match hit {
-        CustomHit::Hue | CustomHit::Value => "",
+        CustomHit::Hue | CustomHit::Value | CustomHit::Cars(_) => "",
         CustomHit::SkinPrev => "Previous Skin",
         CustomHit::SkinNext => "Next Skin",
         CustomHit::LogoPrev => "Previous Logo",
@@ -6324,11 +6513,13 @@ fn custom_label(hit: CustomHit) -> &'static str {
 /// The Customize Train screen (builder): 3D view, "Previous Skin / Train Skin / Next
 /// Skin", "Previous Logo / Train Logo / Next Logo", "Apply Logo to All Trains", "Train Color"
 /// (hue-saturation field and value bar), "Apply Color to All Trains", Cancel, Apply. The controls
-/// are the original's, their placement ours (its sizers were not evaluated).
-fn customize_rects() -> (Rect, [(Rect, CustomHit); 10]) {
+/// are the original's, their placement ours (its sizers were not evaluated). Below them ours: a row of
+/// colours for the passenger and mail cars, if the train has `cars` that take one.
+fn customize_rects(cars: bool) -> (Rect, Vec<(Rect, CustomHit)>) {
+    let more = if cars { 48.0 } else { 0.0 };
     let r = hold::moved(
         "Customize Train",
-        Rect::new(((screen_width() - 612.0) * 0.5).floor(), ((screen_height() - 554.0) * 0.5).floor(), 612.0, 554.0),
+        Rect::new(((screen_width() - 612.0) * 0.5).floor(), ((screen_height() - 554.0 - more) * 0.5).floor(), 612.0, 554.0 + more),
     );
     let b = |x: f32, y: f32, w: f32, h: f32| Rect::new(r.x + x, r.y + y, w, h);
     // wider on both sides where a language needs more
@@ -6336,31 +6527,32 @@ fn customize_rects() -> (Rect, [(Rect, CustomHit); 10]) {
         let more = ((ui::said(custom_label(hit), 14.0, ui::Face::Bold) + 8.0 - w) * 0.5).ceil().max(0.0);
         (b(x - more, y, w + more * 2.0, 18.0), hit)
     };
-    (
-        r,
-        [
-            button(56.0, 256.0, 160.0, CustomHit::SkinPrev),
-            button(396.0, 256.0, 160.0, CustomHit::SkinNext),
-            button(20.0, 440.0, 98.0, CustomHit::LogoPrev),
-            button(198.0, 440.0, 98.0, CustomHit::LogoNext),
-            (b(26.0, 474.0, 264.0, 18.0), CustomHit::LogoAll),
-            (b(322.0, 309.0, 232.0, 118.0), CustomHit::Hue),
-            (b(566.0, 309.0, 20.0, 118.0), CustomHit::Value),
-            (b(322.0, 474.0, 264.0, 18.0), CustomHit::ColorAll),
-            (b(18.0, 518.0, 280.0, 18.0), CustomHit::Cancel),
-            (b(314.0, 518.0, 280.0, 18.0), CustomHit::Apply),
-        ],
-    )
+    let colours = (0..if cars { smr_game::car_paint::ALL.len() + 1 } else { 0 })
+        .map(|k| (b(166.0 + k as f32 * 52.5, 519.0, 45.0, 22.0), CustomHit::Cars(k.checked_sub(1).map(|k| k as u8))));
+    let hits = [
+        button(56.0, 256.0, 160.0, CustomHit::SkinPrev),
+        button(396.0, 256.0, 160.0, CustomHit::SkinNext),
+        button(20.0, 440.0, 98.0, CustomHit::LogoPrev),
+        button(198.0, 440.0, 98.0, CustomHit::LogoNext),
+        (b(26.0, 474.0, 264.0, 18.0), CustomHit::LogoAll),
+        (b(322.0, 309.0, 232.0, 118.0), CustomHit::Hue),
+        (b(566.0, 309.0, 20.0, 118.0), CustomHit::Value),
+        (b(322.0, 474.0, 264.0, 18.0), CustomHit::ColorAll),
+    ];
+    let ends = [(b(18.0, 518.0 + more, 280.0, 18.0), CustomHit::Cancel), (b(314.0, 518.0 + more, 280.0, 18.0), CustomHit::Apply)];
+    (r, hits.into_iter().chain(colours).chain(ends).collect())
 }
 
 fn draw_customize(game: &Game, c: &Customize, mouse: Vec2, tex: &mut ui::UiTex, models: Option<&mut Models>) {
     use smr_game::train::hsv_to_rgb;
     let look = c.look;
     let t = &game.trains[c.train];
-    let (r, hits) = customize_rects();
+    let (r, hits) = customize_rects(c.cars);
     ui::window(r, &t.engine.model_name());
     // frames: the preview with the skin row, below it the logo and the colour side by side
-    for (x, y, w, h) in [(14.0, 38.0, 584.0, 251.0), (14.0, 297.0, 288.0, 208.0), (310.0, 297.0, 288.0, 208.0)] {
+    let mut frames = vec![(14.0, 38.0, 584.0, 251.0), (14.0, 297.0, 288.0, 208.0), (310.0, 297.0, 288.0, 208.0)];
+    frames.extend(c.cars.then_some((14.0, 513.0, 584.0, 34.0)));
+    for (x, y, w, h) in frames {
         draw_rectangle(r.x + x, r.y + y, w, h, Color::new(0.0, 0.0, 0.0, 0.25));
         draw_rectangle_lines(r.x + x, r.y + y, w, h, 2.0, Color::from_rgba(110, 108, 102, 255));
     }
@@ -6386,6 +6578,9 @@ fn draw_customize(game: &Game, c: &Customize, mouse: Vec2, tex: &mut ui::UiTex, 
     label("Train Skin", r.x + 306.0, r.y + 270.0);
     label("Train Logo", r.x + 158.0, r.y + 454.0);
     label("Train Color", r.x + 454.0, r.y + 454.0);
+    if c.cars {
+        label("Car Color", r.x + 90.0, r.y + 535.0);
+    }
     if let Some(l) = tex.get(&format!("train_decal_{}.dds", look.logo)) {
         draw_texture_ex(
             &l,
@@ -6420,6 +6615,26 @@ fn draw_customize(game: &Game, c: &Customize, mouse: Vec2, tex: &mut ui::UiTex, 
                     draw_rectangle(b.x, b.y + iy as f32 * 2.0, b.w, 2.0, Color::from_rgba(cr, cg, cb, 255));
                 }
                 draw_rectangle_lines(b.x - 2.0, b.y + (255 - val) as f32 / 255.0 * b.h - 2.0, b.w + 4.0, 5.0, 2.0, WHITE);
+                continue;
+            }
+            CustomHit::Cars(k) => {
+                // the first shows what the cars are sold in, side by side
+                let paints = k.map_or_else(|| game.own_paints(c.train), |k| vec![smr_game::car_paint::ALL[usize::from(k)].rgb]);
+                let wide = b.w / paints.len().max(1) as f32;
+                for (i, [cr, cg, cb]) in paints.into_iter().enumerate() {
+                    draw_rectangle(b.x + i as f32 * wide, b.y, wide, b.h, Color::from_rgba(cr, cg, cb, 255));
+                }
+                if k.is_none() {
+                    tips::over(b, mouse, tips::says("Default"));
+                }
+                let mark = if look.cars == k {
+                    WHITE
+                } else if b.contains(mouse) {
+                    Color::from_rgba(200, 198, 190, 255)
+                } else {
+                    Color::from_rgba(20, 20, 20, 255)
+                };
+                draw_rectangle_lines(b.x, b.y, b.w, b.h, if mark == WHITE { 4.0 } else { 2.0 }, mark);
                 continue;
             }
             _ => {}

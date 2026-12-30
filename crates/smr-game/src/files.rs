@@ -309,6 +309,13 @@ pub fn lists(install: &Path, name: &str) -> Vec<PathBuf> {
     laid.all[..laid.mods].iter().rev().filter_map(|root| cased(root, &format!("{LISTS}/{name}"))).filter(|p| p.is_file()).collect()
 }
 
+/// Is this folder with `Assets` one that the game came with, neither a mod's nor the player's?
+pub fn is_stock(install: &Path, folder: &Path) -> bool {
+    let laid = laid(&base(install));
+    let theirs = |p: &Path| p.iter().any(|n| n.eq_ignore_ascii_case("CustomAssets"));
+    !laid.all[..laid.mods].iter().any(|m| folder.starts_with(m)) && !folder.strip_prefix(&laid.install).is_ok_and(theirs)
+}
+
 /// The folders with maps of the mods in use.
 pub fn maps_of_mods(install: &Path) -> Vec<PathBuf> {
     let laid = laid(&base(install));

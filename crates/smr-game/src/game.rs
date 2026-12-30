@@ -719,6 +719,11 @@ impl Game {
             if let Some(e) = same.or_else(|| newest(&all[..g.world.own_engines])).or_else(|| newest(all)) {
                 t.engine = e;
             }
+            t.engine.original_cars = g.world.engines.first().is_some_and(|e| e.original_cars);
+            // the save went through a version without heights
+            for b in t.cars.iter_mut().filter_map(|c| c.body.as_mut()).filter(|b| b.height == u8::MAX) {
+                b.height = crate::steel::Family::height_of(&b.style, &t.engine);
+            }
         }
         g.calendar = f.calendar;
         g.producers = f.producers;
@@ -1132,14 +1137,32 @@ impl Game {
     /// Cars already on a train keep the style and hookups they had when added.
     pub fn new_car(&self, engine: &Engine, good: usize) -> crate::economy::Car {
         let mut car = engine.new_car(good);
+        use crate::steel::Family;
+        let here = |f: Family| if self.world.europe { f.in_europe() } else { f };
         let style = engine.passenger_style(self.calendar.year);
+        let style = Family::named(style).filter(|f| f.is_first()).map_or(style, |f| here(f).style());
+        let kind = self.world.car_types.iter().find(|c| c.good == good);
+        let takes = |style: &str| kind.is_some_and(|c| c.takes(style));
         if style != engine.car
             && self.standard_coach(good)
+            && takes(style)
             && let Some(body) = &mut car.body
         {
             body.style = style.to_string();
-            if style == crate::steel::STYLE && self.rules.long_passenger_cars {
+            body.height = Family::height(engine);
+            if let Some(family) = Family::named(style).filter(|f| self.rules.long_passenger_cars && takes(f.on_bogies())) {
+                body.style = family.on_bogies().to_string();
                 (body.len, body.back) = (crate::steel::LONG, -crate::steel::LONG * 0.5);
+            }
+        }
+        let hauled = kind.and_then(|c| Family::hauled(engine, &c.kfm, self.calendar.year)).map(here);
+        if let (Some(f), Some(body)) = (hauled.filter(|f| takes(f.style())), &mut car.body) {
+            body.style = f.style().to_string();
+            if f.is_first() {
+                body.height = Family::height_of_goods(engine);
+            }
+            if self.rules.long_passenger_cars {
+                (body.len, body.back) = (crate::steel::LONG_FREIGHT, -crate::steel::LONG_FREIGHT * 0.5);
             }
         }
         car
@@ -2365,6 +2388,33 @@ impl Game {
         self.players[owner].paint = paint;
     }
 
+    /// Has train `i` cars of ours that take a colour, or will it at its next stop?
+    pub fn paints_cars(&self, i: usize) -> bool {
+        !self.own_paints(i).is_empty()
+    }
+
+    /// The colours these are sold in, each once.
+    pub fn own_paints(&self, i: usize) -> Vec<[u8; 3]> {
+        let t = &self.trains[i];
+        let paint = |c: &crate::economy::Car| {
+            if t.engine.original_cars {
+                return None;
+            }
+            let kind = self.world.car_types.iter().find(|k| k.good == c.good)?;
+            c.body.as_ref().filter(|b| kind.takes(&b.style))?;
+            crate::steel::Size::of(c, None)?.own_paint(&kind.kfm)
+        };
+        let now = t.cars.iter().filter_map(paint);
+        let next = t.plan.iter().flat_map(|p| &p.cars).filter_map(|&g| paint(&self.new_car(&t.engine, g)));
+        let mut all = Vec::new();
+        for c in now.chain(next) {
+            if !all.contains(&c) {
+                all.push(c);
+            }
+        }
+        all
+    }
+
     /// Maintenance due every 40 world ticks for train `i`:
     /// round(round((MaintenanceCost + 500·trunc(age/1000)) · difficulty) · patent modifier).
     pub fn train_upkeep(&self, i: usize) -> i64 {
@@ -3504,7 +3554,7 @@ pub(crate) mod tests {
         assert_eq!(buy(&mut g), 0);
         let old = buy(&mut g);
         let was = g.trains[old].look();
-        let look = Look { color: [1, 2, 3], skin: 1, logo: 7 };
+        let look = Look { color: [1, 2, 3], skin: 1, logo: 7, cars: None };
         g.paint_train(0, look, [true, false]);
         assert_eq!(g.trains[0].look(), look);
         assert_eq!(g.trains[old].look(), Look { logo: 7, ..was }, "only the logo was for all");
@@ -7473,6 +7523,7 @@ pub(crate) mod tests {
         assert_eq!(uk.engines_for_sale().len(), uk.world.engines.len(), "Train Table unlocks all engines");
         let all = 40 + usize::from(crate::locate::mac_version(&install));
         assert_eq!((uk.world.own_engines, uk.world.engines.len()), (12, all), "the map's own and all the game has");
+        assert!(uk.world.europe, "whatever else the game has");
         uk.calendar.year = 1906;
         uk.new_engines();
         assert!(uk.news.is_empty(), "nothing is new with the Train Table");

@@ -439,7 +439,9 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
                 continue;
             }
             if clicked(change) || rules_shot && frame == 5 {
-                if let Some(new) = crate::rulesui::choose(tex, &place, opts.metric, &levels, (difficulty, &rules), None).await {
+                if let Some(new) =
+                    crate::rulesui::choose(tex, &place, (opts.metric, opts.original_cars), &levels, (difficulty, &rules), None).await
+                {
                     (chosen, rules) = new;
                 }
                 rules_name = crate::rulesui::name_of(&rules);

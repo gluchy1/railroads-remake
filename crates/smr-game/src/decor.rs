@@ -283,6 +283,7 @@ fn body(assets: &Assets, kind: &Kind) -> anyhow::Result<Option<Body>> {
         model: Model::load(assets, &kind.model)?,
         acts: vec![Sequence::inside(&nif)],
         passes: HashMap::new(),
+        trucks: Vec::new(),
     }))
 }
 

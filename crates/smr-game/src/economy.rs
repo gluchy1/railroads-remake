@@ -133,6 +133,14 @@ pub struct Body {
     pub len: f32,
     /// Back hookup from the car's origin.
     pub back: f32,
+    /// How high it is, for cars of ours that come in several heights: 0 the lowest.
+    #[serde(default = "no_height")]
+    pub height: u8,
+}
+
+/// In a save of a version that knew no heights: `load_game` takes that for the car's engine.
+fn no_height() -> u8 {
+    u8::MAX
 }
 
 impl Car {

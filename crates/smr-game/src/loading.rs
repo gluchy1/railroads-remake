@@ -81,4 +81,11 @@ impl Loading {
         self.draw(tex, STEPS[if self.saved && step > 1 { 8 } else { step }]);
         next_frame().await;
     }
+
+    /// The last step goes on: so many of all things that take their time are there.
+    pub async fn progress(&self, tex: &mut UiTex, done: usize, all: usize) {
+        let doing = smr_game::lang::tr(STEPS[8]);
+        self.draw(tex, &format!("{doing} ({done}/{all})"));
+        next_frame().await;
+    }
 }
