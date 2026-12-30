@@ -1708,13 +1708,17 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         let edge = options::Options::mouse_speed(opts.mouse_scroll) * fast;
         let f = cam.forward2();
         let r = vec2(f.y, -f.x);
-        let mut mv = Vec2::ZERO;
+        // two keys the same way, such as Up and Page Up, go no faster than one
+        let (mut back, mut on) = (Vec2::ZERO, Vec2::ZERO);
         for (key, right, ahead) in SCROLL_KEYS {
             // a drop-down box that was clicked has the keys, that of the cities from the start
             if is_key_down(key) && !focus::takes(key) && !choosing && !log.list.focus && !(turning && ahead == 0.0) {
-                mv += r * right + f * ahead;
+                let way = vec2(right, ahead);
+                (back, on) = (back.min(way), on.max(way));
             }
         }
+        let way = back + on;
+        let mv = r * way.x + f * way.y;
         let mut push = if map_seen { mv * pan } else { Vec2::ZERO } + pan_by.unwrap_or_default();
         // the pointer at the window's edge or past it scrolls too, once it has moved
         pointer_moved |= mouse_delta_position() != Vec2::ZERO;
