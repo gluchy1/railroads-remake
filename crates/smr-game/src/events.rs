@@ -168,17 +168,15 @@ fn date(s: &str) -> Option<(u32, u32)> {
     Some((m.parse().ok()?, y.parse().ok()?))
 }
 
-/// RRT_Events.xml, kept to the titles the scenario file lists (if any).
+/// Read common and scenario-only events, keeping the listed titles when present.
 pub fn load_events(install: &Path, scenario: Option<&Path>, goods: &[Good]) -> Vec<EventDef> {
-    let Ok(all) = crate::lists::tree(install, "RRT_Events.xml") else { return Vec::new() };
-    let keep: Vec<String> = scenario
-        .and_then(|p| read_xml(p).ok())
-        .map(|x| x.tree.named("Event").filter_map(|e| e.value("szTitle").map(str::to_string)).collect())
-        .unwrap_or_default();
+    let own = scenario.and_then(|p| read_xml(p).ok()).map(|x| x.tree);
+    let Ok(all) = crate::lists::with_scenario(install, "RRT_Events.xml", own.as_ref()) else { return Vec::new() };
+    let keep: Vec<_> = own.iter().flat_map(|x| x.named("Event")).filter_map(|e| e.value("szTitle")).collect();
     all.named("Event")
         .filter_map(|e| {
             let title = e.value("szTitle")?.to_string();
-            if !keep.is_empty() && !keep.contains(&title) {
+            if !keep.is_empty() && !keep.contains(&title.as_str()) {
                 return None;
             }
             let mut fx = Vec::new();

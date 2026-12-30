@@ -221,11 +221,12 @@ pub fn lay_yard(world: &mut World, i: usize, taken: &mut [bool]) {
     }
 }
 
-/// Scenario industry types, in RRT_Industries.xml order or that of the original's table (`exact`).
+/// Scenario industry types, in RRT_Industries.xml order and then those only the scenario has, or in that of
+/// the original's table (`exact`).
 /// A field the scenario gives replaces the general one, its `<Production>` as a whole.
 pub fn load_types(install: &Path, scenario: &Path, exact: bool) -> Result<Vec<IndustryType>> {
-    let common = crate::lists::tree(install, "RRT_Industries.xml")?;
     let scen = read_xml(scenario)?;
+    let common = crate::lists::with_scenario(install, "RRT_Industries.xml", Some(&scen.tree))?;
     let wanted: Vec<String> = scen
         .tree
         .child("Industries")
@@ -303,7 +304,7 @@ pub fn load_types(install: &Path, scenario: &Path, exact: bool) -> Result<Vec<In
     if exact {
         // the table holds every type, those the scenario leaves out are taken off again; its order goes
         // by how many there are, and saved games know a type by its place
-        let table = crate::lists::without_mods(install, "RRT_Industries.xml")?;
+        let table = crate::lists::with_scenario_alone(install, "RRT_Industries.xml", Some(&scen.tree))?;
         let mut all = Vec::new();
         table.descendants("RRTIndustry", &mut all);
         let mut names: Vec<&str> = all.iter().filter_map(|t| t.value("szName")).collect();
