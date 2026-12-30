@@ -4,18 +4,34 @@
 
 You need the original game. Please follow the [**installation guide**](@URL@/blob/main/docs/getting-the-game-data.md).
 
+### New
+
+- Linux version for x86-64 and ARM64. So far it has only been tested in a container, so please report what does not work.
+- Extended: new passenger, mail and freight cars from 1828 on, modelled on real ones. *Original Cars* in the graphics options brings the old ones back.
+- Extended: seven colors for the cars of each train, in *Customize Train*
+- Extended: the setup screen shows the map you will play, with its cities (by @khallmark in #120)
+- Extended: Free Camera (`Ctrl`+`F`)
+- Extended: left-handed camera keys, a keyboard editor and an optional compass (by @khallmark in #80)
+- The main menu tells you when a newer version is out
+
 ### Improvements
 
-- Classic: rival companies decide more like in the original game, also after they buy another company
+- Extended: rivals bid more sensibly, guard their shares and renew their engines sooner
+- Sounds of places are as loud and as frequent as in the original
+- Trains change their speed evenly
+- The holiday map and the film in the main menu work with the Mac version of the original game (by @khallmark in #79)
 
 ### Bug fixes
 
-- Sounds of cities and other places no longer go on without an end
-- *Disable Clouds* now takes away the shadows of the clouds too
-- Fixed two faults that could turn names and amounts of money into black boxes
+- Industries no longer stand outside the map. This works only in new games.
+- The price shown for a branch is the price you pay
+- Track under the last cars of a train can no longer be sold
+- Trains stop before the end of the track
+- Track and buildings are picked exactly under the mouse
 
 ### Known issues
 
-- Mac version of the original game: no holiday map and no film in the main menu
+- Extended: longer cars pass through the railing of bridges in very sharp curves
+- Extended: some goods still use the original cars, mostly before 1900
 
 Source code: [Classic](@URL@/tree/@TAG@). All changes since @LATEST_VERSION@: [Classic](@URL@/compare/@LATEST@...@TAG@)
