@@ -283,6 +283,9 @@ pub struct Train {
     /// How far the last step moved it, and the distance it is drawn at (`Train::show`).
     #[serde(skip)]
     pub moved: f32,
+    /// The speed it had before the last step.
+    #[serde(skip)]
+    pub was: f32,
     /// Slowing down for a stop or a block: the bell rings as it begins.
     #[serde(skip)]
     pub braking: bool,
@@ -561,6 +564,7 @@ impl Train {
             heading: None,
             turning: 0.0,
             moved: 0.0,
+            was: 0.0,
             braking: false,
             passed: false,
             shown: 0.0,
@@ -1214,11 +1218,16 @@ impl Train {
         (piece, if fwd { d - start } else { len - (d - start) })
     }
 
-    /// Where the train is drawn `part` (0..1) of the way through the current world tick: the
-    /// game's second, presentation copy of the motion starts each tick from
-    /// where the simulation stood and runs up to where it has got to.
+    /// Where the train is drawn `part` (0..1) of the way through the current world tick. As in the
+    /// original its speed changes evenly from what it was before the step to
+    /// what it is now, and one that comes to its stop halts there without slowing down any more.
+    /// The original falls a little behind or ahead this way and jumps at the next tick; here the
+    /// way is stretched to end where the step did.
     pub fn show(&mut self, part: f32) {
-        self.shown = self.dist - self.moved * (1.0 - part.clamp(0.0, 1.0));
+        let part = part.clamp(0.0, 1.0);
+        let whole = DELTA * self.speed * 7.5;
+        let gone = part * (self.was + (self.speed - self.was) * part * 0.5) / ((self.was + self.speed) * 0.5).max(1e-6);
+        self.shown = self.dist - self.moved + if part < 1.0 { (whole * gone).min(self.moved) } else { self.moved };
     }
 
     /// Whether piece `p` lies under its last cars behind the start of its route: one that has turned
@@ -1376,6 +1385,7 @@ impl Train {
         self.target = target;
 
         let acc = (target - self.speed) * if target > self.speed { 0.5 } else { 0.8 };
+        self.was = self.speed;
         self.speed += DELTA * acc;
         if self.speed < 0.0 {
             self.speed = 0.0;
@@ -2242,6 +2252,48 @@ mod tests {
         }
         assert!(t.state != TrainState::Running);
         assert!((t.total() - 50.0 - t.dist).abs() < 1.0, "{} of {}", t.dist, t.total());
+    }
+
+    #[test]
+    fn a_train_is_seen_to_change_its_speed_evenly() {
+        use crate::network::{Curve, Serves, Station};
+        let mut net = Network::default();
+        let nodes = [0.0, 1000.0, 5000.0, 6000.0].map(|x| net.add_node([x, 0.0, 0.0], 0.0));
+        for w in nodes.windows(2) {
+            let (a, b) = (net.nodes[w[0]].pos, net.nodes[w[1]].pos);
+            net.add_piece(w[0], w[1], Curve::new(a, 0.0, b, 0.0).unwrap());
+        }
+        net.stations = vec![Station::new("", 0, Serves::City(0)), Station::new("", 2, Serves::City(1))];
+        let mut t = Train::new(&net, grasshopper(), &[0, 1], &[], &[]).unwrap();
+        let at = |t: &mut Train, part: f32| {
+            t.show(part);
+            t.shown
+        };
+        let (mut grew, mut before) = (0, None);
+        for _ in 0..2000 {
+            let arrived = t.step(&net);
+            let way: Vec<f32> = (0..=10).map(|k| at(&mut t, k as f32 / 10.0)).collect();
+            assert!((way[0] - (t.dist - t.moved)).abs() < 0.01 && way[10] == t.dist);
+            assert!(way.windows(2).all(|w| w[1] >= w[0]), "{way:?}");
+            if arrived {
+                assert!(grew > 5, "{grew}");
+                // one stopped in the middle of its step comes in at its pace and halts there
+                (t.was, t.speed, t.moved) = (10.0, 10.0, 5.0);
+                assert!((at(&mut t, 0.2) - (t.dist - 1.25)).abs() < 0.01 && at(&mut t, 0.3) == t.dist);
+                return;
+            }
+            let (first, last) = (way[1] - way[0], way[10] - way[9]);
+            if t.speed > t.was + 0.1 && t.was > 1.0 {
+                assert!(last > first, "{way:?}");
+                // and the next step goes on nearly as fast as the last one ended
+                if let Some(end) = before {
+                    assert!(first / end > 0.8 && first / end < 1.25, "{end} then {first}");
+                }
+                grew += 1;
+            }
+            before = (t.speed > 4.0).then_some(last);
+        }
+        panic!("it never arrived");
     }
 
     #[test]
