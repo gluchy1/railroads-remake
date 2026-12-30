@@ -1,6 +1,7 @@
 //! 3D terrain built from the scenario atlas and the game's own terrain textures,
 //! blended per triangle the way the original does (see `terrain_mat`).
 
+use crate::crew::go_on;
 use crate::dds;
 use crate::direct::{self, Line, Takes, picture};
 use crate::files::Folder;
@@ -14,6 +15,7 @@ use macroquad::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 /// Samples per water chunk side (60 quads), so a chunk stays under the u16 index limit.
 /// Per-mesh limits below the draw-call capacity set in `main::conf`.
@@ -752,16 +754,19 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// `step` samples along a side of the ground's squares.
-    pub fn new(world: &World, install: &Path, step: usize) -> Result<Self> {
+    /// `step` samples along a side of the ground's squares. Given up soon after `stop` is set.
+    pub fn new(world: &World, install: &Path, step: usize, stop: &AtomicBool) -> Result<Self> {
         let dir = Folder::new(install, "Assets/Terrain/Textures");
         let n = tiles_per_side(world.grid);
         let [first, last] = [-1.0, 1.0].map(|k| world.to_grid([k * world.map_half(), 0.0])[0]);
         let (first, last) = (first as usize / TILE, (last.ceil() as usize).div_ceil(TILE).min(n));
         let which: Vec<usize> = (first..last).flat_map(|r| (first..last).map(move |c| r * n + c)).collect();
         let weights = terrain_mat::weights_within(world, (first * TILE, last * TILE + 1));
-        let water = crate::crew::map(&which, |&t| water_mesh(world, t));
-        let tiles: Vec<_> = tile_meshes(world, &weights, &which, step).into_iter().zip(water).collect();
+        let mut tiles = Vec::with_capacity(which.len());
+        for some in which.chunks(32) {
+            go_on(stop)?;
+            tiles.extend(tile_meshes(world, &weights, some, step).into_iter().zip(crate::crew::map(some, |&t| water_mesh(world, t))));
+        }
         let mut names: Vec<&str> = tiles.iter().flat_map(|t| &t.0).flat_map(|b| &b.0).map(|&m| MATERIALS[m as usize].1).collect();
         names.sort_unstable();
         names.dedup();

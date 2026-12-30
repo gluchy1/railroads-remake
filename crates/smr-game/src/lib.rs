@@ -9,7 +9,7 @@ pub mod bigmap;
 pub mod cities;
 pub mod clouds;
 pub mod clutter;
-mod crew;
+pub mod crew;
 pub mod cues;
 mod curve;
 pub mod dds;

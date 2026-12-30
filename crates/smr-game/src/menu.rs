@@ -242,6 +242,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
             .with_enhanced_sites(&e.folder, enhanced_sites);
         let pointer = if down.is_down() { Vec2::NEG_ONE } else { mouse };
         let ready = if let Some(t) = crate::map_preview::artwork(layout, e.thumb.as_ref()) {
+            preview.stop();
             draw_texture_ex(t, map.x, map.y, WHITE, DrawTextureParams { dest_size: Some(vec2(map.w, map.h)), ..Default::default() });
             true
         } else {

@@ -3,12 +3,14 @@
 //! from a consumer, then terrain stamps (farm fields, yards) pressed into the map.
 
 use crate::cities::Lcg;
+use crate::crew::go_on;
 use crate::network::Grid;
 use crate::producers::Owner;
 use crate::world::{RecipeDef, SPACING, World, read_xml};
 use anyhow::Result;
 use std::path::Path;
 use std::sync::LazyLock;
+use std::sync::atomic::AtomicBool;
 
 #[cfg_attr(test, derive(Default))]
 #[derive(Clone, Debug)]
@@ -745,12 +747,14 @@ pub fn apply_stamps(
 }
 
 /// Load the scenario's industry types, place them and press their stamps into `world`.
-pub fn setup(world: &mut World, install: &Path) -> Result<()> {
+pub fn setup(world: &mut World, install: &Path, stop: &AtomicBool) -> Result<()> {
     let scen = world.files.industries.clone().unwrap_or_default();
     let types = load_types(install, &scen, world.layout.exact)?;
     world.shore = shore_distance(world, world.layout.exact);
     let mut rng = Lcg(world.layout.seed);
+    go_on(stop)?;
     let mut placed = place(world, &types, &mut rng);
+    go_on(stop)?;
     // laying out the site turns ordinary rural industries square to the map: those with site
     // models before their stamp is pressed, the others (farms) only after
     let square = |t: &IndustryType| !t.in_city && !t.coastal && !t.mountainous;
@@ -767,6 +771,7 @@ pub fn setup(world: &mut World, install: &Path) -> Result<()> {
             t.bounds = [m.min[0], m.min[1], m.max[0], m.max[1]].map(|v| v * t.own_scale);
         }
     }
+    go_on(stop)?;
     apply_stamps(world, &placed, &types, &|n| assets.read(n).ok(), &mut rng)?;
     for i in placed.iter_mut().filter(|i| square(&types[i.ty])) {
         i.yaw = 0.0;
@@ -777,10 +782,12 @@ pub fn setup(world: &mut World, install: &Path) -> Result<()> {
     // roads are drawn to where the buildings are as long as all the ground counts as good
     //
     for &i in &rural {
+        go_on(stop)?;
         lay_yard(world, i, &mut [false; SITE * SITE]);
     }
     paint_roads(world);
     for &i in &rural {
+        go_on(stop)?;
         let mut ground = unfit(world, &world.source, i);
         clear_face(world, i, &ground, &mut |_, _, _| {});
         lay_yard(world, i, &mut ground);

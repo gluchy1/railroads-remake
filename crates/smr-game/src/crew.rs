@@ -3,7 +3,7 @@
 //! every thread that ever ran, which made 8 MB a second while track was planned.
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -26,6 +26,12 @@ static CREW: LazyLock<(usize, mpsc::Sender<Job>)> = LazyLock::new(|| {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     ((1..cores).filter(hire).count(), tell)
 });
+
+/// An error once `stop` is set: long work asks between its steps whether it is still wanted.
+pub fn go_on(stop: &AtomicBool) -> anyhow::Result<()> {
+    anyhow::ensure!(!stop.load(Relaxed), "no longer wanted");
+    Ok(())
+}
 
 /// `one` of each of `all`, in their order, worked out on all cores. `one` must not ask the crew for
 /// anything itself.

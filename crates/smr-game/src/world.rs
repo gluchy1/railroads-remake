@@ -1,5 +1,6 @@
 //! Static world loaded from the original game files: terrain grid and cities.
 
+use crate::crew::go_on;
 use crate::files::{Folder, file};
 use crate::landscape::Layout;
 use crate::lists::tree;
@@ -7,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use smr_data::{DecodePolicy, parse_xml};
 use std::cell::LazyCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 /// Height samples per side of the scenario grid. A larger map (ours) has more: [`World::grid`].
 pub const GRID: usize = 601;
@@ -557,6 +559,11 @@ impl World {
 
     /// The same with a game's own industries, buildings and, if chosen, land and city places.
     pub fn load_layout(install: &Path, folder: &str, layout: Layout) -> Result<Self> {
+        Self::load_until(install, folder, layout, &AtomicBool::new(false))
+    }
+
+    /// The same, given up soon after `stop` is set.
+    pub fn load_until(install: &Path, folder: &str, layout: Layout, stop: &AtomicBool) -> Result<Self> {
         let files = ScenarioFiles::find(install, folder)?;
         let scenario = read_xml(&files.xml)?;
         let name = scenario.tree.value("szMapName").unwrap_or(folder).to_string();
@@ -587,7 +594,9 @@ impl World {
         let source = channel(0, 0);
         let blend = channel(3, 0);
         let water = channel(4, 0);
+        go_on(stop)?;
         let heights = smr_map::filter_heights_single(grid, grid, &source, &blend, VERTICAL_SCALE)?;
+        go_on(stop)?;
 
         let names = Names::load(install, Some(&files));
         let cities_file = files.cities.as_ref().ok_or_else(|| anyhow::anyhow!("{folder}: no cities"))?;
@@ -655,6 +664,7 @@ impl World {
         let goods = load_goods(install, files.goods.as_deref())?;
         let car_types = load_car_types(install, files.cars.as_deref().unwrap_or(Path::new("")), &goods)?;
         measure_trains(install, &mut engines, &goods, &car_types);
+        go_on(stop)?;
         let mut world = Self {
             name,
             grid,
@@ -712,8 +722,10 @@ impl World {
         if layout.land {
             let trees: Vec<u8> = crate::clutter::ClutterSets::load(install)?.trees.iter().map(|t| t.uid).collect();
             crate::landscape::randomize_land(&mut world, &trees, &mut rng);
+            go_on(stop)?;
             world.rebuild_heights()?;
         }
+        go_on(stop)?;
         let listed = world.cities.len();
         if layout.size > 0 {
             let region = region.filter(|r| r.has_regional_towns());
@@ -723,7 +735,9 @@ impl World {
             }
             let grid = crate::bigmap::grid_of(layout.size);
             crate::bigmap::stretch(&mut world, grid);
+            go_on(stop)?;
             world.rebuild_heights()?;
+            go_on(stop)?;
             let k = world.spread();
             for c in &mut world.cities {
                 c.pos = [c.pos[0] * k, c.pos[1] * k];
@@ -732,9 +746,11 @@ impl World {
                 crate::bigmap::add_cities(&mut world, install, &mut towns);
             }
         }
+        go_on(stop)?;
         if layout.cities {
-            crate::landscape::randomize_cities(&mut world, &mut rng);
+            crate::landscape::randomize_cities(&mut world, &mut rng, stop);
         }
+        go_on(stop)?;
         if layout.exact {
             let tags: Vec<String> = world.cities[..listed].iter().map(|c| c.tag.clone()).collect();
             let order = crate::tables::order(&tags.iter().map(String::as_str).collect::<Vec<_>>());
@@ -748,8 +764,11 @@ impl World {
             Ok(s) => world.structures = s,
             Err(e) => eprintln!("structures: {e:#}"),
         }
+        go_on(stop)?;
         // industries press their stamps into the terrain, so they are part of loading the map
-        if let Err(e) = crate::industries::setup(&mut world, install) {
+        let industries = crate::industries::setup(&mut world, install, stop);
+        go_on(stop)?;
+        if let Err(e) = industries {
             eprintln!("industries: {e:#}");
         }
         // (none on a random landscape)

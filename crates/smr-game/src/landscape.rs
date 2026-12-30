@@ -4,6 +4,7 @@
 use crate::cities::Lcg;
 use crate::terrain_mat::MATERIALS;
 use crate::world::{GRID, SPACING, World};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// What sets one game's map apart from another of the same scenario.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -488,12 +489,15 @@ impl Land<'_> {
 /// the original with random places: cities in file order, each 3 000 from
 /// the others (measured outside 100 · level + 300), less the longer it takes, 900 from water and on
 /// ground neither high nor steep.
-pub fn randomize_cities(world: &mut World, rng: &mut Lcg) {
+pub fn randomize_cities(world: &mut World, rng: &mut Lcg, stop: &AtomicBool) {
     let shore = crate::industries::shore_distance(world, world.layout.exact);
     let mut done: Vec<([f32; 2], f32)> = Vec::new();
     for c in 0..world.cities.len() {
         // the original would look forever on a map without room; the city then keeps its place
         'look: for round in 0..2_000 {
+            if stop.load(Relaxed) {
+                return;
+            }
             for tries in 1..=4_000 {
                 let (x, y) = (below(rng, 301), below(rng, 301));
                 let apart = (3000.0 - (tries + round / 20) as f32 * 0.5).max(1500.0);
