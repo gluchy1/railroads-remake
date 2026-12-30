@@ -9,7 +9,7 @@ use std::path::Path;
 /// Opening bid of a patent auction (of every patent instance).
 pub const PATENT_PRICE: i64 = 50_000;
 /// Exclusive years in ticks (`0x780`; `iPatentDuration` is never read).
-const PATENT_MONTHS: u32 = 120;
+pub(crate) const PATENT_MONTHS: u32 = 120;
 /// What a paper is about; its number is the place of its alert option.
 #[derive(Clone, Copy, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Paper {
