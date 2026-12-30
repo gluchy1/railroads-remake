@@ -1038,6 +1038,12 @@ impl Taste {
             && self.earns.is_none_or(|e| self.wait(price) > PATIENCE && (self.cash >= 0.0 || e < 5_000.0 && self.cash > -1_000_000.0))
     }
 
+    /// The same for a plan: a player can owe for trains alone, so a rival owes for track and
+    /// stations only while it has nothing that earns.
+    fn owes_for(&self, x: &Plan) -> bool {
+        (matches!(x.step, Step::Train(..)) || self.earns.is_none_or(|e| e < 5_000.0)) && self.borrows(x.price)
+    }
+
     /// What it would spend of its own on something of this price, before it has a train; the rest
     /// it borrows.
     fn own(&self, price: f32) -> f32 {
@@ -1316,7 +1322,7 @@ impl Game {
             plans.extend(self.best_two_lines(p, t, &mine, &engines, taste));
         }
         let plan = plans.into_iter().max_by(|a, b| taste.likes(a).total_cmp(&taste.likes(b)));
-        Choice { borrows: plan.as_ref().is_some_and(|x| taste.borrows(x.price)), plan, found, scan }
+        Choice { borrows: plan.as_ref().is_some_and(|x| taste.owes_for(x)), plan, found, scan }
     }
 
     /// Where no line pays by itself, as from a village, which has nothing to trade: the first of two,
@@ -2118,6 +2124,10 @@ mod tests {
         assert!(!of(-1_100_000.0, Some(-5_000.0)).borrows(400_000.0));
         // nor has one without any
         assert!(of(100_000.0, None).borrows(400_000.0) && !of(500_000.0, None).borrows(400_000.0));
+        // track waits for the money once something earns, a train does not
+        let owes = |earns, step| of(100_000.0, earns).owes_for(&Plan { step, gain: 1.0, price: 400_000.0 });
+        assert!(!owes(Some(30_000.0), Step::Upgrade(0)) && owes(Some(30_000.0), Step::Train(vec![0, 1], 0)));
+        assert!(owes(Some(1_000.0), Step::Upgrade(0)) && owes(None, Step::Upgrade(0)));
     }
 
     #[test]
