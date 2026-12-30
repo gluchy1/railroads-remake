@@ -587,13 +587,15 @@ impl Game {
             let near = self.station_label(self.trains[i].stops[0]).to_uppercase();
             let sub = format!("{} sets new speed record with the {}", self.players[owner].name, t.engine.model_name());
             let (unit, shown) = if self.metric { ("KM/H", (avg.trunc() * 1.609_344 + 0.5) as i64) } else { ("MPH", avg as i64) };
+            // (the engine's own picture, the one it was announced with)
+            let image = t.engine.image.clone().or_else(|| Some("event_speedrecord.dds".into()));
             let p = self.trains[i].pose(&self.net, self.trains[i].dist).0;
             self.news_at.push((self.news.len(), [p[0], p[1]]));
             self.cues.push("AS2D_NEWSPAPER_SPEED_RECORD");
             self.post_page(Page {
                 head: format!("NEW SPEED RECORD!\n{shown} {unit} NEAR {near}"),
                 sub,
-                image: Some("event_speedrecord.dds".into()),
+                image,
                 title: "Railroader's Gazette".into(),
                 kind: Paper::Record,
             });
@@ -914,6 +916,14 @@ mod speed_tests {
             g.speed_check(0);
             assert_eq!(g.trains[0].best > 0.0, load > 40.0);
         }
+        // the page about a new record shows the engine that set it
+        let t = &mut g.trains[0];
+        (t.leg_sum, t.leg_steps) = ((record + 20.0) * 100.0, 10);
+        let shown = t.engine.image.clone();
+        g.speed_check(0);
+        assert!(g.goals.speed_record > record && shown.is_some());
+        let Some(crate::events::Link::Page(page)) = g.news_link(g.news.len() - 1) else { panic!("no page") };
+        assert_eq!(page.image, shown);
     }
 }
 
