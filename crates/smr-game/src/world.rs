@@ -1633,14 +1633,12 @@ impl ScenarioFiles {
         self.lists.iter().find(|l| l.0 == tag).map(|l| l.1.clone())
     }
 
-    /// The picture of the map the new game screen shows.
+    /// The picture of the map the new game screen shows. That of `map_mp_01.tga` is `map_mp01_thumbnail.dds`.
     pub fn thumbnail(&self) -> Option<PathBuf> {
-        let stem = self.map.as_ref()?.file_stem()?.to_str()?.to_lowercase();
+        let plain = |name: &str| name.to_lowercase().replace('_', "");
+        let stem = plain(self.map.as_ref()?.file_stem()?.to_str()?);
         let beside = |p: &Path| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .map(str::to_lowercase)
-                .is_some_and(|n| n.ends_with("_thumbnail.dds") && n.starts_with(&stem))
+            p.file_name().and_then(|n| n.to_str()).map(plain).is_some_and(|n| n.ends_with("thumbnail.dds") && n.starts_with(&stem))
         };
         std::fs::read_dir(self.map.as_ref()?.parent()?).ok()?.flatten().map(|e| e.path()).find(|p| beside(p))
     }

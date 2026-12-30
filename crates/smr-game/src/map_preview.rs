@@ -321,6 +321,16 @@ mod tests {
 
     #[test]
     #[ignore = "needs the original game"]
+    fn every_map_of_the_game_has_its_artwork() {
+        let install = smr_game::world::install_dir();
+        for (folder, _) in smr_game::world::scenarios(&install) {
+            let files = smr_game::world::ScenarioFiles::find(&install, &folder).unwrap();
+            assert!(files.thumbnail().is_some(), "{folder}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
     fn preview_matches_launch_for_both_placements_at_every_size() {
         let install = smr_game::world::install_dir();
         for size in 0..smr_game::bigmap::SIZES {
