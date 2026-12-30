@@ -58,6 +58,11 @@ impl Solid {
         Self { points, middle, reach }
     }
 
+    /// The corners of the box around it along the map's axes.
+    pub fn boxed(&self, root: Mat4) -> (Vec3, Vec3) {
+        around(self.points.iter().map(|&p| root.transform_point3(p)))
+    }
+
     /// The same as [`meets`] with the box along the map's axes, however the building is turned
     /// (houses).
     pub fn met(&self, root: Mat4, o: Vec3, d: Vec3) -> Option<f32> {
@@ -67,7 +72,7 @@ impl Solid {
         if to.cross(d).length_squared() > reach * reach * d.length_squared() {
             return None;
         }
-        let (lo, hi) = around(self.points.iter().map(|&p| root.transform_point3(p)));
+        let (lo, hi) = self.boxed(root);
         meets(Mat4::IDENTITY, [lo, hi], o, d)
     }
 }
