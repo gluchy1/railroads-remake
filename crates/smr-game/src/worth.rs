@@ -1665,7 +1665,7 @@ impl Game {
             let to: Vec<usize> = o.round.iter().map(|&k| mine[k]).collect();
             (o.gain + spent - aged - RETURN * self.transfer_cost(i, &to) as f32, to)
         });
-        let more = 0.1 * keep.abs() + 5_000.0;
+        let more = 0.03 * keep.abs() + 2_000.0;
         let best = change.as_ref().map_or(f32::NEG_INFINITY, |c| c.0).max(other.as_ref().map_or(f32::NEG_INFINITY, |c| c.0));
         if best.max(keep) < RETURN * 0.5 * back && trains.len() > 1 {
             let _ = self.sell_train(i);
