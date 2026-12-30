@@ -426,10 +426,16 @@ impl Game {
                 h != p && !self.players[h].out && (co.held[h] >= 3 || co.held[h] == 2 && 2 * co.all_price(h) < 3 * soon)
             };
             // (with none free, its own share means paying all the others off)
-            if co.free > 0 && co.buy_price(p) + 75_000 <= pl.cash && (0..self.players.len()).any(after_it) {
+            let who = (0..self.players.len()).filter(|&h| after_it(h)).max_by_key(|&h| co.held[h]);
+            if let Some(h) = who.filter(|_| co.free > 0 && co.buy_price(p) + 75_000 <= pl.cash) {
+                let why = format!("{} already holds {}% of it", self.players[h].name, 10 * co.held[h]);
                 let actor = std::mem::replace(&mut self.actor, p);
-                let _ = self.buy_share(p);
+                let bought = self.buy_share(p).is_ok();
                 self.actor = actor;
+                // the alert tells why
+                if bought && let Some(n) = self.news.last_mut() {
+                    *n = format!("{}\n{why}", n.lines().next().unwrap_or_default());
+                }
             }
         }
     }
@@ -549,6 +555,8 @@ mod tests {
                 g.ai_guard_tick();
             }
             assert_eq!(g.companies[1].held[1] > own, more, "{cash} {had} {brain}");
+            let why = format!("{} already holds {}% of it", g.players[0].name, 10 * had);
+            assert_eq!(g.news.iter().any(|n| n.ends_with(&why) && n.contains("their own stock")), more);
         }
     }
 
