@@ -33,13 +33,14 @@ impl Frustum {
     }
 }
 
-/// How far along the ray from `o` by `d` it meets the box `solid` of a model standing at `root`.
+/// How far along the ray from `o` by `d` it leaves the box `solid` of a model standing at `root`: of
+/// things one behind another the one whose far side is the nearest is taken.
 pub fn meets(root: Mat4, solid: [Vec3; 2], o: Vec3, d: Vec3) -> Option<f32> {
     let back = root.inverse();
     let (o, d) = (back.transform_point3(o), back.transform_vector3(d));
     let [a, b] = solid.map(|p| (p - o) / d);
     let (near, far) = (a.min(b).max_element().max(0.0), a.max(b).min_element());
-    (near <= far).then_some(near)
+    (near <= far).then_some(far)
 }
 
 /// The points of a building's model, for the mouse to find it on the map.
@@ -143,7 +144,7 @@ mod tests {
         assert!(f.sees_box(wall(130.0), Mat4::from_rotation_z(-1.5)));
     }
 
-    /// The box stays along the map's axes when the building is turned.
+    /// The box stays along the map's axes when the building is turned, and its far side counts.
     #[test]
     fn a_turned_building_is_found_by_its_box_on_the_map() {
         let points = [-1.0, 1.0].into_iter().flat_map(|x| [-10.0, 10.0].map(|y| vec3(x, y, 5.0))).chain([Vec3::ZERO]);
@@ -153,8 +154,8 @@ mod tests {
             plank.met(root, vec3(100.0 + x, y, 25.0), vec3(1e-6, 1e-6, -2.0))
         };
         assert_eq!(hit(0.0, 6.0, 6.0), None);
-        assert!((hit(0.0, 0.5, 9.0).unwrap() - 10.0).abs() < 0.01);
-        assert!((hit(std::f32::consts::FRAC_PI_4, 6.0, 6.0).unwrap() - 10.0).abs() < 0.01);
+        assert!((hit(0.0, 0.5, 9.0).unwrap() - 12.5).abs() < 0.01);
+        assert!((hit(std::f32::consts::FRAC_PI_4, 6.0, 6.0).unwrap() - 12.5).abs() < 0.01);
         assert_eq!(hit(std::f32::consts::FRAC_PI_4, 9.0, 0.0), None);
     }
 }

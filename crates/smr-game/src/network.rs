@@ -1037,26 +1037,28 @@ impl Network {
     }
 
     /// The track seen under the mouse: the first piece of `owner` the
-    /// ray from `o` along `d` meets, by its boxes of rails, one around each copy of the 90 units
-    /// long rail model, 45 to either side and 21 deep. Gives the piece, the arc length of the
-    /// nearest box hit (box k of n stands for k/(n - 1) of the piece, so the first and the last
-    /// for its ends) and how many times `d` away that is.
-    pub fn under_ray(&self, o: [f32; 3], d: [f32; 3], owner: usize) -> Option<(PieceId, f32, f32)> {
-        const TILE: f32 = 90.1;
-        const HALF: f32 = 45.0;
+    /// ray from `o` along `d` meets, by its boxes, one around each copy of the 90 units long rail
+    /// model ([`SLEEPERS`], [`BED`]). Gives the piece, the arc length of the box the ray leaves
+    /// first (box k of n stands for k/(n - 1) of the piece, so the first and the last for its ends)
+    /// and how many times `d` away it leaves it.
+    pub fn under_ray(&self, structures: &structures::Structures, o: [f32; 3], d: [f32; 3], owner: usize) -> Option<(PieceId, f32, f32)> {
         self.pieces.iter().enumerate().filter(|x| x.1.owner == owner).find_map(|(k, piece)| {
             let c = &piece.curve;
+            let on_bridge = |x: f32| {
+                piece.spans.iter().any(|s| s.kind == structures::Kind::Bridge && (s.start..=s.start + structures.span_len(s)).contains(&x))
+            };
             // copies stand at 0, 90.1, ... up to the length, the last one cut short
             let last = (c.length / TILE) as usize;
             let mut best: Option<(f32, usize)> = None;
             for i in 0..=last {
                 let from = i as f32 * TILE;
+                let bed = if on_bridge(from) { &[][..] } else { &BED };
                 let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-                for x in [from, from + TILE * 0.5, from + TILE] {
-                    let t = (x / c.length).min(1.0);
+                for &(along, half, low, high) in SLEEPERS.iter().chain(bed) {
+                    let t = ((from + along) / c.length).min(1.0);
                     let (p, h) = (c.point(t), c.heading(t));
-                    for side in [-HALF, HALF] {
-                        for z in [p[2] - 21.0, p[2]] {
+                    for side in [-half, half] {
+                        for z in [p[2] - low, p[2] - high] {
                             let q = [p[0] - h.sin() * side, p[1] + h.cos() * side, z];
                             for a in 0..3 {
                                 (lo[a], hi[a]) = (lo[a].min(q[a]), hi[a].max(q[a]));
@@ -1069,11 +1071,11 @@ impl Network {
                     let (x, y) = ((lo[a] - o[a]) / d[a], (hi[a] - o[a]) / d[a]);
                     (near, far) = (near.max(x.min(y)), far.min(x.max(y)));
                 }
-                if near <= far && best.is_none_or(|b| near < b.0) {
-                    best = Some((near, i));
+                if near <= far && best.is_none_or(|b| far < b.0) {
+                    best = Some((far, i));
                 }
             }
-            best.map(|(near, i)| (k, if i == 0 { 0.0 } else { c.arc_at(i as f32 / last as f32) }, near))
+            best.map(|(far, i)| (k, if i == 0 { 0.0 } else { c.arc_at(i as f32 / last as f32) }, far))
         })
     }
 
@@ -2839,6 +2841,21 @@ mod tests {
         assert_eq!(net.route(1, 0).unwrap(), vec![(2, false), (1, false), (0, false)]);
     }
 }
+
+/// Copies of the rail model lie end to end, so long each.
+const TILE: f32 = 90.0979;
+/// The corners of a copy: how far along it, how far to either side, and how deep below the curve,
+/// from and to. Rails and sleepers, all there is on a bridge (`track_no_gravel.nif`), and the bed
+/// of gravel under them elsewhere (`track.nif`).
+const SLEEPERS: [(f32, f32, f32, f32); 6] = [
+    (0.0, 26.21, 4.829, 0.0),
+    (9.19, 34.08, 8.056, 4.77),
+    (20.89, 34.08, 8.056, 4.77),
+    (70.15, 34.08, 8.056, 4.77),
+    (81.85, 34.08, 8.056, 4.77),
+    (90.1, 26.21, 4.829, 0.0),
+];
+const BED: [(f32, f32, f32, f32); 2] = [(0.03, 45.017, 21.0955, 7.2), (90.07, 45.017, 21.0955, 7.2)];
 
 /// How far the rails and their bed (`track.nif`) reach below the curve: their top lies on it.
 const RAILS: f32 = 21.1;

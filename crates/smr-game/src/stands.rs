@@ -475,7 +475,8 @@ mod tests {
         assert_eq!([0.0, 150.0, 600.0, 1000.0, 1150.0].map(down), [None, Some(0), None, None, Some(2)]);
         let along = |x: f32, by: f32| all.under_ray(vec3(x, 0.0, 530.0), vec3(by, 1e-4, 1e-4)).unwrap();
         assert_eq!((along(-500.0, 100.0).0, along(2000.0, -100.0).0), (0, 2));
-        assert!((along(-500.0, 100.0).1 - 5.47).abs() < 0.05, "{:?}", along(-500.0, 100.0));
+        // to its far wall (the near one is 5.47 away)
+        assert!((along(-500.0, 100.0).1 - 7.52).abs() < 0.05, "{:?}", along(-500.0, 100.0));
     }
 
     #[test]
