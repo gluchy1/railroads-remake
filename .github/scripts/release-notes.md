@@ -23,7 +23,7 @@ You need the original game. Please follow the [**installation guide**](@URL@/blo
 
 ### Bug fixes
 
-- Industries no longer stand outside the map. This works only in new games.
+- Industries no longer stand outside the map (#90). This works only in new games.
 - The price shown for a branch is the price you pay
 - Track under the last cars of a train can no longer be sold
 - Trains stop before the end of the track
