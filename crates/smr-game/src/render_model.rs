@@ -138,14 +138,22 @@ struct Room {
     shadows: std::rc::Rc<crate::passes::HallShadows>,
 }
 
+/// What models mirror, what engines do, and the light on them (`cube_light`: the scenario's light
+/// cube map). Any thread can read them.
+pub fn lights(install: &std::path::Path, cube_light: &str) -> Result<[Vec<u8>; 3]> {
+    let octa = |name: &str| crate::light::octahedral(&crate::files::file(install, &format!("Assets/SharedMaps/{name}")));
+    Ok([octa("RRT_Env_map_128.dds")?, octa(ENGINE_ENV)?, octa(cube_light)?])
+}
+
 impl ModelCache {
     /// `cube_light`: the scenario's light cube map.
     pub fn new(install: &std::path::Path, cube_light: &str) -> Result<Self> {
-        let octa = |name: &str| -> Result<Texture2D> {
-            let px = crate::light::octahedral(&crate::files::file(install, &format!("Assets/SharedMaps/{name}")))?;
-            Ok(crate::scene3d::upload(crate::light::SIDE, crate::light::SIDE, &px, false, true))
-        };
-        let (env, engine_env, cube) = (octa("RRT_Env_map_128.dds")?, octa(ENGINE_ENV)?, octa(cube_light)?);
+        Self::lit(&lights(install, cube_light)?)
+    }
+
+    pub fn lit(lights: &[Vec<u8>; 3]) -> Result<Self> {
+        let side = crate::light::SIDE;
+        let [env, engine_env, cube] = lights.each_ref().map(|px| crate::scene3d::upload(side, side, px, false, true));
         let program = Program::new(false)?;
         let white = Texture2D::from_rgba8(1, 1, &[255; 4]);
         let shade = |light, shadowed| Shade::new(program.clone(), light, shadowed, cube.clone(), white.clone(), None);

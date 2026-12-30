@@ -17,8 +17,10 @@ orientation and industries.
 
 Scenario Setup shows the authored picture for a fixed 1× Original map.
 For larger maps, Enhanced placement, either randomization option or a missing
-picture, the preview uses the same layout and seed as the game. Hover over a
-marker in a generated preview to see the city's localized name.
+picture, the preview uses the same layout and seed as the game. It is the ground of
+that game drawn from above, like the map of the routing screen, with the same dots for
+the cities, larger ones from the size of a City on. Hover over a dot to see the city's
+localized name.
 
 The original game maps compress distances, simplify rivers and omit some waterways.
 An atlas site is an approximation chosen for that map. The reference points were

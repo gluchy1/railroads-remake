@@ -6,10 +6,12 @@
 use crate::actors::Body;
 use crate::assets::Assets;
 use crate::cities::{self, CITY_SCALE, CityModels, CityPlan, Lcg, Placed};
+use crate::clutter::Instance;
 use crate::depots::Depot;
 use crate::earthworks::{GRAVEL, Rect, union};
 use crate::industries;
 use crate::network::{Clearance, Curve, Grid, Network, Serves, nearest_point};
+use crate::render_model::{InstGroup, InstShading};
 use crate::stands::BRIDGE_HIDDEN;
 use crate::structures::Span;
 use crate::terrain_mat::{CITY_LEFT, CITY_STONE, MATERIALS};
@@ -547,6 +549,23 @@ impl Towns {
                 Some((k, self.models.models.get(p.model)?.nif.as_str(), at, yaw))
             })
         })
+    }
+
+    /// The same by model, to be drawn.
+    pub fn groups(&self, world: &World) -> Vec<InstGroup> {
+        let mut groups: Vec<InstGroup> = Vec::new();
+        for (city, nif, p, yaw) in self.buildings(world) {
+            let z = crate::structures::surface(world, p).0;
+            let (s, c) = yaw.sin_cos();
+            let (s, c) = (s * CITY_SCALE, c * CITY_SCALE);
+            let inst =
+                Instance { rows: [[c, -s, 0.0, p[0]], [s, c, 0.0, p[1]], [0.0, 0.0, CITY_SCALE, z]], tint: [1.0, 1.0, 1.0, city as f32] };
+            match groups.iter_mut().find(|g| g.nif == nif) {
+                Some(g) => g.instances.push(inst),
+                None => groups.push(InstGroup { nif: nif.to_string(), instances: vec![inst], shading: InstShading::City }),
+            }
+        }
+        groups
     }
 
     /// Half the size of each city.

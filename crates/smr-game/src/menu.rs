@@ -245,7 +245,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
             draw_texture_ex(t, map.x, map.y, WHITE, DrawTextureParams { dest_size: Some(vec2(map.w, map.h)), ..Default::default() });
             true
         } else {
-            preview.draw(&e.place, &e.folder, layout, map, pointer)
+            preview.draw(tex, &e.place, &e.folder, layout, e.thumb.as_ref(), map, pointer)
         };
         // the controls bar
         let bar = at(0.0, 550.0, 1034.0, 121.0);

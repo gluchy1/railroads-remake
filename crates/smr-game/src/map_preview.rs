@@ -1,22 +1,33 @@
-//! Scenario Setup uses the playable square of the generated world. The stock
-//! thumbnails already contain buildings at the original sites.
-use crate::ui::{self, Face};
-use macroquad::prelude::*;
-use smr_game::landscape::Layout;
-use smr_game::world::{SPACING, World};
-use std::path::Path;
-use std::thread::JoinHandle;
+//! The map in Scenario Setup: the picture that comes with the scenario or, of any other layout, one
+//! drawn like it from straight above, with the dots of the routing screen for its cities.
 
-const SIDE: u16 = 512;
+use crate::ui::{self, Face};
+use crate::{routeui, tips};
+use macroquad::prelude::*;
+use smr_game::assets::Assets;
+use smr_game::fields::Fields;
+use smr_game::landscape::Layout;
+use smr_game::network::Network;
+use smr_game::render_model::{InstGroup, Instanced, ModelCache, lights};
+use smr_game::scene3d::{Plan, Terrain3d};
+use smr_game::towns::Towns;
+use smr_game::world::World;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::thread::JoinHandle;
+use std::time::Instant;
+
+/// Pixels along the picture, two for each it is shown with at the usual size of the window.
+const SIDE: u32 = 1034;
+/// Seconds of a frame that may go into it.
+const SHARE: f32 = 0.008;
+/// The least level of a city with a large dot.
+const LARGE: u32 = 2;
 
 /// The authored picture only describes the fixed scenario at its original size.
 pub fn artwork<T>(layout: Layout, thumb: Option<T>) -> Option<T> {
     thumb.filter(|_| layout.size == 0 && !layout.land && !layout.cities && !layout.manhattan && !layout.regional)
-}
-
-struct Picture<T> {
-    terrain: T,
-    cities: Vec<(Vec2, String)>,
 }
 
 // Use the same north-up projection as the HUD minimap.
@@ -24,43 +35,9 @@ fn project([x, y]: [f32; 2], half: f32) -> Vec2 {
     (vec2(x, -y) / half + Vec2::ONE) * 0.5
 }
 
-fn generate(world: &World) -> Picture<Vec<u8>> {
-    let half = world.map_half();
-    let cities = world.cities.iter().map(|c| (project(c.pos, half), c.name.clone())).collect();
-    let mut terrain = Vec::with_capacity(4 * usize::from(SIDE).pow(2));
-    let side = f32::from(SIDE);
-    for row in 0..SIDE {
-        for col in 0..SIDE {
-            let p = (vec2(col as f32, row as f32) + 0.5) / side;
-            let [x, y] = world.to_grid([(2. * p.x - 1.) * half, (1. - 2. * p.y) * half]).map(|v| v.round() as usize);
-            let i = world.index(x, y);
-            let depth = world.water_level(x, y) - world.heights[i];
-            let rgb = if depth >= 0. {
-                let [shallow, deep] = world.water_colors.map(|c| Vec3::from(c.map(f32::from)));
-                shallow.lerp(deep, (depth / 380.).clamp(0., 1.).sqrt())
-            } else {
-                // Relief from the filtered heights, lit from the northwest.
-                let ground = match smr_game::terrain_mat::material_of(world.material[i]) {
-                    5..=7 => vec3(224., 206., 152.),
-                    8..=10 | 18..=23 => vec3(156., 149., 131.),
-                    11..=12 => vec3(244., 245., 233.),
-                    13..=17 | 28..=37 => vec3(195., 155., 110.),
-                    24 => vec3(88., 126., 72.),
-                    _ => vec3(163., 182., 103.),
-                };
-                let h = |x, y| world.heights[world.index(x, y)];
-                let dx = h((x + 1).min(world.grid - 1), y) - h(x.saturating_sub(1), y);
-                let dy = h(x, (y + 1).min(world.grid - 1)) - h(x, y.saturating_sub(1));
-                let normal = vec3(dx, dy, 2. * SPACING).normalize();
-                let light = normal.dot(vec3(0.5, 0.5, 0.707));
-                let tint = Vec3::from(world.tint[i].map(f32::from)) / 255.;
-                ground * (0.48 + 0.78 * light.max(0.)) * (0.4 + 0.6 * tint)
-            };
-            terrain.extend(rgb.to_array().map(|v| v as u8));
-            terrain.push(255);
-        }
-    }
-    Picture { terrain, cities }
+/// Where the cities are in the picture, and their names.
+fn cities(world: &World) -> Vec<(Vec2, String)> {
+    world.cities.iter().map(|c| (project(c.pos, world.map_half()), c.name.clone())).collect()
 }
 
 fn hovered(cities: &[(Vec2, String)], r: Rect, mouse: Vec2) -> Option<usize> {
@@ -76,73 +53,231 @@ fn hovered(cities: &[(Vec2, String)], r: Rect, mouse: Vec2) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-impl Picture<Texture2D> {
-    fn draw(&self, r: Rect, mouse: Vec2) {
-        draw_texture_ex(&self.terrain, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(r.size()), ..Default::default() });
-        let at = |p: Vec2| r.point() + p * r.size();
-        let closest = hovered(&self.cities, r, mouse);
-        let ink = Color::from_rgba(40, 31, 24, 255);
-        for (p, _) in &self.cities {
-            let p = at(*p);
-            draw_circle(p.x, p.y + 1., 5., ink);
-            draw_circle(p.x, p.y, 4.5, Color::from_rgba(255, 238, 175, 255));
-            draw_circle(p.x, p.y, 3., Color::from_rgba(143, 45, 25, 255));
-        }
-        if let Some(i) = closest {
+struct Picture {
+    land: RenderTarget,
+    cities: Vec<(Vec2, String)>,
+    large: Vec<bool>,
+}
+
+impl Picture {
+    fn draw(&self, tex: &mut ui::UiTex, r: Rect, mouse: Vec2) {
+        let params = DrawTextureParams { dest_size: Some(r.size()), flip_y: true, ..Default::default() };
+        draw_texture_ex(&self.land.texture, r.x, r.y, WHITE, params);
+        let over = hovered(&self.cities, r, mouse);
+        // the large ones over the small ones, that pointed at over all
+        let mut order: Vec<usize> = (0..self.cities.len()).collect();
+        order.sort_by_key(|&i| (over == Some(i), self.large[i]));
+        for i in order {
             let (p, name) = &self.cities[i];
-            let center = at(*p);
-            draw_circle_lines(center.x, center.y, 8., 2., ink);
-            draw_circle_lines(center.x, center.y, 7., 2., YELLOW);
-            let w = ui::said(name, 16., Face::Bold) + 18.;
-            let x = (center.x - w * 0.5).clamp(r.x, (r.right() - w).max(r.x));
-            let y = if center.y < r.y + 42. { center.y + 14. } else { center.y - 41. };
-            draw_rectangle(x, y, w, 26., ink);
-            ui::say(name, x + 9., y + 18., 16., Face::Bold, WHITE);
+            let p = r.point() + *p * r.size();
+            let size = if self.large[i] { 32. } else { 24. };
+            // whole at the edge of the map too
+            let p = p.clamp(r.point() + size * 0.5, r.point() + r.size() - size * 0.5);
+            routeui::draw_dot(tex, p, size, 1, over == Some(i));
+            if over == Some(i) {
+                tips::over(Rect::new(p.x - size * 0.5, p.y - size * 0.5, size, size), mouse, tips::city(name));
+            }
         }
     }
 }
 
+/// What the light and the models are read from: the place of the scenario and its light cube map.
+type Source = (PathBuf, String);
+
+/// All of a picture that is worked out beside the menu.
+struct Survey {
+    world: World,
+    net: Network,
+    land: Plan,
+    houses: Vec<InstGroup>,
+    /// None where those at hand will do.
+    models: Option<(Source, Assets, [Vec<u8>; 3])>,
+}
+
+fn survey(install: &Path, folder: &str, layout: Layout, at_hand: Option<Source>, stop: &AtomicBool) -> anyhow::Result<Survey> {
+    let go_on = || if stop.load(Relaxed) { Err(anyhow::anyhow!("no longer wanted")) } else { Ok(()) };
+    let mut world = World::load_layout(install, folder, layout)?;
+    go_on()?;
+    // the cities as a new game has them, with the ground they stand on
+    let net = Network::default();
+    let mut houses = Vec::new();
+    match Towns::new(install, &world, &net) {
+        Ok(mut towns) => {
+            towns.tick(&mut world, &net);
+            houses = towns.groups(&world);
+        }
+        Err(e) => eprintln!("cities: {e:#}"),
+    }
+    go_on()?;
+    // every second sample of the ground is enough where there are more of them than pixels
+    let step = if world.grid > SIDE as usize * 7 / 10 && world.grid % 2 == 1 { 2 } else { 1 };
+    let source = (install.to_owned(), world.cube_light.clone());
+    let fresh = at_hand.as_ref() != Some(&source);
+    let read = || -> anyhow::Result<_> { Ok((Assets::open(install)?, lights(install, &world.cube_light)?)) };
+    let (land, models) = std::thread::scope(|s| {
+        let read = fresh.then(|| s.spawn(read));
+        (Plan::new(&world, install, step), read.map(|r| r.join().unwrap_or_else(|_| Err(anyhow::anyhow!("no models")))))
+    });
+    let models = models.transpose()?.map(|(assets, lights)| (source, assets, lights));
+    Ok(Survey { land: land?, world, net, houses, models })
+}
+
+/// A picture on its way to the card, a little in every frame.
+struct Making {
+    survey: Survey,
+    land: Option<Terrain3d>,
+    houses: Vec<Instanced>,
+}
+
+/// The models of the houses, kept from one picture to the next.
+struct Models {
+    source: Source,
+    assets: Assets,
+    cache: ModelCache,
+}
+
+impl Making {
+    /// The next step; the picture after the last.
+    fn step(&mut self, install: &Path, models: &mut Option<Models>) -> anyhow::Result<Option<Picture>> {
+        let s = &mut self.survey;
+        let Some(land) = &mut self.land else {
+            self.land = Some(Terrain3d::from_above(&s.world, install, &mut s.land)?);
+            return Ok(None);
+        };
+        if land.lay(&mut s.land)? {
+            return Ok(None);
+        }
+        if let Some((source, assets, lights)) = s.models.take() {
+            *models = Some(Models { source, assets, cache: ModelCache::lit(&lights)? });
+            return Ok(None);
+        }
+        if let (Some(group), Some(m)) = (s.houses.pop(), models) {
+            self.houses.extend(m.cache.instanced(&m.assets, &[group]));
+            return Ok(None);
+        }
+        let fields = Fields::new(install, &s.world, &s.net).map_err(|e| eprintln!("grain: {e:#}")).ok();
+        let land = smr_game::passes::ground_picture(SIDE, s.world.map_half(), |view, eye| {
+            land.draw_ground(view, eye);
+            land.draw_plain_water(view);
+            if let Some(f) = &fields {
+                f.draw(view, -Vec3::Z, 0.0, None);
+            }
+            self.houses.iter().for_each(|h| h.draw(view, Some(eye)));
+        });
+        Ok(Some(Picture {
+            land: smr_game::passes::kept(&land),
+            cities: cities(&s.world),
+            large: s.world.cities.iter().map(|c| c.level >= LARGE).collect(),
+        }))
+    }
+}
+
 type Key = (String, Layout);
-type Job = JoinHandle<anyhow::Result<Picture<Vec<u8>>>>;
+
+enum Work {
+    Beside(JoinHandle<anyhow::Result<Survey>>),
+    Here(Box<Making>),
+}
 
 #[derive(Default)]
 pub struct Preview {
-    pending: Option<(Key, Job)>,
-    cache: Vec<(Key, Option<Picture<Texture2D>>)>,
+    /// What is being made, and what tells it to stop.
+    pending: Option<(Key, Arc<AtomicBool>, Work)>,
+    cache: Vec<(Key, Option<Picture>)>,
+    /// What was shown last.
+    last: Option<Key>,
+    models: Option<Models>,
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 impl Preview {
-    /// Run just one generator at a time. A late result can populate the cache
-    /// but only a picture matching the current selection is ever displayed.
-    pub fn draw(&mut self, install: &Path, folder: &str, layout: Layout, r: Rect, mouse: Vec2) -> bool {
-        if self.pending.as_ref().is_some_and(|(_, job)| job.is_finished()) {
-            let (key, job) = self.pending.take().unwrap();
-            let picture = job
-                .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("preview worker stopped")))
-                .map_err(|e| eprintln!("Preview of {}: {e:#}", key.0))
-                .ok()
-                .map(|p| Picture { terrain: Texture2D::from_rgba8(SIDE, SIDE, &p.terrain), cities: p.cities });
-            // Three sizes with both choices of city placement.
-            if self.cache.len() == 6 {
-                self.cache.remove(0);
-            }
-            self.cache.push((key, picture));
+    fn stop(&mut self) {
+        if let Some((_, stop, _)) = self.pending.take() {
+            stop.store(true, Relaxed);
         }
-        let hit = self.cache.iter().find(|((id, l), _)| id == folder && *l == layout);
-        if let Some((_, Some(picture))) = hit {
-            picture.draw(r, mouse);
+    }
+
+    /// Go on with what is being made, for a small part of a frame.
+    fn work(&mut self, install: &Path) {
+        let Some((key, stop, mut work)) = self.pending.take() else { return };
+        let began = Instant::now();
+        let done = loop {
+            work = match work {
+                Work::Beside(job) if !job.is_finished() => break Err(Work::Beside(job)),
+                Work::Beside(job) => match job.join().unwrap_or_else(|_| Err(anyhow::anyhow!("preview worker stopped"))) {
+                    Ok(survey) => Work::Here(Box::new(Making { survey, land: None, houses: Vec::new() })),
+                    Err(e) => break Ok(Err(e)),
+                },
+                Work::Here(mut making) => match making.step(install, &mut self.models) {
+                    Ok(Some(picture)) => break Ok(Ok(picture)),
+                    Ok(None) => Work::Here(making),
+                    Err(e) => break Ok(Err(e)),
+                },
+            };
+            if began.elapsed().as_secs_f32() > SHARE {
+                break Err(work);
+            }
+        };
+        match done {
+            Err(work) => self.pending = Some((key, stop, work)),
+            Ok(made) => {
+                let picture = made.map_err(|e| eprintln!("Preview of {}: {e:#}", key.0)).ok();
+                // Three sizes with both choices of city placement.
+                if self.cache.len() == 6 {
+                    self.cache.remove(0);
+                }
+                self.cache.push((key, picture));
+            }
+        }
+    }
+
+    /// The map of `layout` in `r`; until there is one the last of this scenario, else `thumb`, the
+    /// picture that came with it. Tells whether it is the right one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        tex: &mut ui::UiTex,
+        install: &Path,
+        folder: &str,
+        layout: Layout,
+        thumb: Option<&Texture2D>,
+        r: Rect,
+        mouse: Vec2,
+    ) -> bool {
+        let wanted = |k: &Key| k.0 == folder && k.1 == layout;
+        if self.pending.as_ref().is_some_and(|p| !wanted(&p.0)) {
+            self.stop();
+        }
+        self.work(install);
+        let hit = self.cache.iter().position(|c| wanted(&c.0));
+        if let Some((key, Some(picture))) = hit.map(|k| &self.cache[k]) {
+            picture.draw(tex, r, mouse);
+            self.last = Some(key.clone());
             return true;
         }
         if hit.is_none() && self.pending.is_none() {
-            let root = install.to_owned();
-            let id = folder.to_owned();
-            let job = std::thread::spawn(move || World::load_layout(&root, &id, layout).map(|w| generate(&w)));
-            self.pending = Some(((folder.to_owned(), layout), job));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (root, id, told) = (install.to_owned(), folder.to_owned(), stop.clone());
+            let at_hand = self.models.as_ref().map(|m| m.source.clone());
+            let job = std::thread::spawn(move || survey(&root, &id, layout, at_hand, &told));
+            self.pending = Some(((folder.to_owned(), layout), stop, Work::Beside(job)));
         }
-        draw_rectangle(r.x, r.y, r.w, r.h, ui::DARK);
-        let message = if hit.is_some() { "Preview unavailable" } else { "Drawing map..." };
-        ui::bright(message, ui::middle(message, 14., Face::Bold, r.x, r.w), r.y + r.h * 0.5);
+        let last = self.last.as_ref().filter(|k| k.0 == folder && hit.is_none());
+        let last = last.and_then(|k| self.cache.iter().find(|c| c.0 == *k)?.1.as_ref());
+        if let Some(picture) = last {
+            picture.draw(tex, r, Vec2::NEG_ONE);
+        } else if let Some(t) = thumb.filter(|_| hit.is_none()) {
+            draw_texture_ex(t, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(r.size()), ..Default::default() });
+        } else {
+            draw_rectangle(r.x, r.y, r.w, r.h, ui::DARK);
+            let message = if hit.is_some() { "Preview unavailable" } else { "Drawing map..." };
+            ui::bright(message, ui::middle(message, 14., Face::Bold, r.x, r.w), r.y + r.h * 0.5);
+        }
         hit.is_some()
     }
 }
@@ -191,10 +326,10 @@ mod tests {
         for size in 0..smr_game::bigmap::SIZES {
             for enhanced in [false, true] {
                 let layout = Layout { size, seed: 2741, ..Layout::default() }.with_enhanced_sites("US_East", enhanced);
-                let preview = generate(&World::load_layout(&install, "US_East", layout).unwrap());
+                let preview = cities(&World::load_layout(&install, "US_East", layout).unwrap());
                 let launched = World::load_layout(&install, "US_East", layout).unwrap();
-                assert_eq!(preview.cities.len(), launched.cities.len());
-                for ((p, name), city) in preview.cities.iter().zip(&launched.cities) {
+                assert_eq!(preview.len(), launched.cities.len());
+                for ((p, name), city) in preview.iter().zip(&launched.cities) {
                     assert_eq!(name, &city.name);
                     let [x, y] = launched.to_grid(city.pos);
                     let grid = (launched.grid - 1) as f32;

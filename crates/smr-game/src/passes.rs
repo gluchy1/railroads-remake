@@ -59,6 +59,19 @@ pub fn ground_picture(side: u32, half: f32, what: impl FnOnce(Mat4, Vec3)) -> Re
     to
 }
 
+/// The same without what only the drawing of it needs, to be kept.
+pub fn kept(picture: &RenderTarget) -> RenderTarget {
+    let to = target(picture.texture.width() as u32, false);
+    let corner = |x: f32, y: f32| Vertex::new(x, y, 0.0, (x + 1.0) * 0.5, (y + 1.0) * 0.5, WHITE);
+    let quad = Mesh {
+        vertices: vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        texture: Some(picture.texture.clone()),
+    };
+    onto(&to, || draw_mesh(&quad));
+    to
+}
+
 /// Square `at` of that picture cut into `cut` by `cut`.
 fn ground_square(to: &RenderTarget, at: [usize; 2], cut: usize, half: f32, what: impl FnOnce(Mat4, Vec3)) {
     let eye = vec3(0.0, 0.0, 20_000.0);

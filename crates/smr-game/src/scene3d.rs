@@ -578,6 +578,14 @@ struct Water {
 
 impl Water {
     fn new(world: &World, dir: &Folder, fragment: &str) -> Result<Self> {
+        let side = crate::light::SIDE;
+        let tiles = (0..tiles_per_side(world.grid).pow(2)).map(|t| water_mesh(world, t).map(|m| Still::new(&m, 0.0))).collect();
+        let frames = (1..=32).map(|k| load_dds(&dir.join(format!("water_{k:03}.dds")), true)).collect::<Result<_>>()?;
+        let sky = upload(side, side, &crate::light::octahedral(&dir.join("water_env_5.dds"))?, false, false);
+        Self::of(tiles, frames, sky, load_dds(&dir.join("SimpleWater.dds"), true)?, fragment)
+    }
+
+    fn of(tiles: Vec<Option<Still>>, frames: Vec<Texture2D>, sky: Texture2D, plain: Texture2D, fragment: &str) -> Result<Self> {
         use UniformType as T;
         let uniforms = [
             ("Projection", T::Mat4),
@@ -590,7 +598,6 @@ impl Water {
         ];
         // the simple water lets the ground through
         let blend = BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
-        let side = crate::light::SIDE;
         Ok(Self {
             line: pipeline(
                 WATER_VS,
@@ -608,10 +615,10 @@ impl Water {
                 drift: [0.0; 2],
                 plain: 0.0,
             },
-            tiles: (0..tiles_per_side(world.grid).pow(2)).map(|t| water_mesh(world, t).map(|m| Still::new(&m, 0.0))).collect(),
-            frames: (1..=32).map(|k| load_dds(&dir.join(format!("water_{k:03}.dds")), true)).collect::<Result<_>>()?,
-            sky: upload(side, side, &crate::light::octahedral(&dir.join("water_env_5.dds"))?, false, false),
-            plain: load_dds(&dir.join("SimpleWater.dds"), true)?,
+            tiles,
+            frames,
+            sky,
+            plain,
             clouds: None,
             mirror: None,
             bed: None,
@@ -702,7 +709,117 @@ fn solid() -> PipelineParams {
 /// The background beyond the terrain, also the final colour of the haze.
 pub const HAZE: Color = Color::from_rgba(176, 195, 198, 255);
 
+/// The colours of the ground, with the light cube to their right: a material takes 12 textures at most.
+fn tint(world: &World, install: &Path) -> Result<Vec<u8>> {
+    let side = crate::light::SIDE;
+    let cube = crate::light::octahedral(&crate::files::file(install, &format!("Assets/SharedMaps/{}", world.cube_light)))?;
+    let mut tint = Vec::with_capacity(world.grid * (world.grid + side) * 4);
+    for (r, row) in world.tint.chunks(world.grid).enumerate() {
+        tint.extend(row.iter().flat_map(|t| [t[0], t[1], t[2], 255]));
+        tint.extend(cube.chunks(side * 4).nth(r).map_or_else(|| vec![0; side * 4], <[u8]>::to_vec));
+    }
+    Ok(tint)
+}
+
+/// A shader of the land with all it needs before its `main`.
+fn shader(world: &World, quality: u8, main: &str) -> String {
+    let [start, end] = world.haze_bounds();
+    let level = format!(
+        "#define QUALITY {quality}\n
+            vec3 landscape(vec3 rgb, vec2 p) {{
+                vec2 f = smoothstep(vec2({start:.3}), vec2({end:.3}), abs(p));
+                return mix(rgb, vec3({:.8}, {:.8}, {:.8}), 1.0 - (1.0-f.x)*(1.0-f.y));
+            }}
+        ",
+        HAZE.r, HAZE.g, HAZE.b
+    );
+    [crate::light::FS_HEAD, &level, crate::light::GLSL_OCTA, crate::light::GLSL_LINEAR, crate::passes::GLSL_SHADOW, main].concat()
+}
+
+fn water_colors(world: &World) -> [Vec3; 2] {
+    world.water_colors.map(|c| Vec3::from(c.map(|v| v as f32 / 255.0)))
+}
+
+/// The land of a map for a picture of it from straight above: all that any thread can work out,
+/// to be put on the card piece by piece.
+pub struct Plan {
+    tint: Vec<u8>,
+    /// The simple water and the pictures on the ground, as in their files.
+    simple: Vec<u8>,
+    pictures: Vec<(String, Vec<u8>)>,
+    /// The tiles between the edges of the map, with their water.
+    tiles: Vec<(TileMeshes, Option<Mesh>)>,
+}
+
+impl Plan {
+    /// `step` samples along a side of the ground's squares.
+    pub fn new(world: &World, install: &Path, step: usize) -> Result<Self> {
+        let dir = Folder::new(install, "Assets/Terrain/Textures");
+        let n = tiles_per_side(world.grid);
+        let [first, last] = [-1.0, 1.0].map(|k| world.to_grid([k * world.map_half(), 0.0])[0]);
+        let (first, last) = (first as usize / TILE, (last.ceil() as usize).div_ceil(TILE).min(n));
+        let which: Vec<usize> = (first..last).flat_map(|r| (first..last).map(move |c| r * n + c)).collect();
+        let weights = terrain_mat::weights_within(world, (first * TILE, last * TILE + 1));
+        let water = crate::crew::map(&which, |&t| water_mesh(world, t));
+        let tiles: Vec<_> = tile_meshes(world, &weights, &which, step).into_iter().zip(water).collect();
+        let mut names: Vec<&str> = tiles.iter().flat_map(|t| &t.0).flat_map(|b| &b.0).map(|&m| MATERIALS[m as usize].1).collect();
+        names.sort_unstable();
+        names.dedup();
+        let read = |path: std::path::PathBuf| std::fs::read(&path).with_context(|| path.display().to_string());
+        Ok(Self {
+            tint: tint(world, install)?,
+            simple: read(Folder::new(install, "Assets/Terrain/Water").join("SimpleWater.dds"))?,
+            pictures: names.into_iter().map(|name| Ok((name.to_string(), read(dir.join(name))?))).collect::<Result<_>>()?,
+            tiles,
+        })
+    }
+}
+
 impl Terrain3d {
+    /// The land of a plan, for `draw_ground` and `draw_plain_water` alone. There is nothing of it yet:
+    /// `lay` brings it. Bumps would not be seen from so high up, and the plainest ground has other colours.
+    pub fn from_above(world: &World, install: &Path, plan: &mut Plan) -> Result<Self> {
+        let quality = 1;
+        let shader = |main: &str| shader(world, quality, main);
+        let side = crate::light::SIDE;
+        let tint = upload(world.grid + side, world.grid, &std::mem::take(&mut plan.tint), false, false);
+        let ground = Ground::new(
+            &sized(TERRAIN_VS, world.grid, side),
+            &shader(&sized(TERRAIN_FS, world.grid, side)),
+            false,
+            &tint,
+            water_colors(world),
+        )?;
+        let still = ground.unshaded.clone();
+        Ok(Self {
+            quality,
+            tiles: Vec::new(),
+            far: Vec::new(),
+            replaced: Retired(Default::default()),
+            mats: Vec::new(),
+            weights: terrain_mat::Weights { per_sample: Vec::new() },
+            by_name: HashMap::new(),
+            tex_dir: Folder::new(install, "Assets/Terrain/Textures"),
+            ground,
+            water: Water::of(Vec::new(), vec![still.clone()], still, upload_dds(&plan.simple, true)?, &shader(WATER_FS))?,
+            waves: None,
+            hide: pipeline(TERRAIN_VS, &shader(HIDE_FS), solid(), &[], &[("Projection", UniformType::Mat4)])?,
+            shadow: None,
+            _tint: tint,
+        })
+    }
+
+    /// Put the next picture or tile of the plan on the card; false when all are there.
+    pub fn lay(&mut self, plan: &mut Plan) -> Result<bool> {
+        if let Some((name, bytes)) = plan.pictures.pop() {
+            self.by_name.insert(name, upload_dds(&bytes, true)?);
+        } else if let Some((land, water)) = plan.tiles.pop() {
+            self.tiles.push(build_tile(land, &mut self.by_name, &self.tex_dir, false)?);
+            self.water.tiles.push(water.map(|m| Still::new(&m, 0.0)));
+        }
+        Ok(!plan.pictures.is_empty() || !plan.tiles.is_empty())
+    }
+
     pub fn new(world: &World, install: &Path, quality: u8) -> Result<Self> {
         let tex_dir = Folder::new(install, "Assets/Terrain/Textures");
         let mats = terrain_mat::sample_materials(world, &|c, r| world.slope(c, r));
@@ -715,30 +832,11 @@ impl Terrain3d {
             tiles.push(build_tile(data, &mut by_name, &tex_dir, bumps)?);
         }
 
-        // a material takes 12 textures at most, so the light cube shares one with the tint
         let side = crate::light::SIDE;
-        let cube = crate::light::octahedral(&crate::files::file(install, &format!("Assets/SharedMaps/{}", world.cube_light)))?;
-        let mut tint = Vec::with_capacity(world.grid * (world.grid + side) * 4);
-        for (r, row) in world.tint.chunks(world.grid).enumerate() {
-            tint.extend(row.iter().flat_map(|t| [t[0], t[1], t[2], 255]));
-            tint.extend(cube.chunks(side * 4).nth(r).map_or_else(|| vec![0; side * 4], <[u8]>::to_vec));
-        }
-        let tint = upload(world.grid + side, world.grid, &tint, false, false);
-        let [start, end] = world.haze_bounds();
-        let level = format!(
-            "#define QUALITY {quality}\n
-            vec3 landscape(vec3 rgb, vec2 p) {{
-                vec2 f = smoothstep(vec2({start:.3}), vec2({end:.3}), abs(p));
-                return mix(rgb, vec3({:.8}, {:.8}, {:.8}), 1.0 - (1.0-f.x)*(1.0-f.y));
-            }}
-        ",
-            HAZE.r, HAZE.g, HAZE.b
-        );
-        let shader = |main: &str| {
-            [crate::light::FS_HEAD, &level, crate::light::GLSL_OCTA, crate::light::GLSL_LINEAR, crate::passes::GLSL_SHADOW, main].concat()
-        };
+        let tint = upload(world.grid + side, world.grid, &tint(world, install)?, false, false);
+        let shader = |main: &str| shader(world, quality, main);
         let water_dir = Folder::new(install, "Assets/Terrain/Water");
-        let colors = world.water_colors.map(|c| Vec3::from(c.map(|v| v as f32 / 255.0)));
+        let colors = water_colors(world);
         Ok(Self {
             quality,
             tiles,

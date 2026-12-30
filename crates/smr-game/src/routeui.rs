@@ -484,6 +484,23 @@ fn stamp(t: &Texture2D, p: Vec2, w: f32, h: f32) {
     );
 }
 
+/// The dot of a city or, `size` 24 and not 32, of a smaller place at `p`: on the route (0), to be
+/// had (1), out of reach (2) or chosen (3); `lit` with the light the original has around it.
+pub fn draw_dot(tex: &mut ui::UiTex, p: Vec2, size: f32, col: usize, lit: bool) {
+    let Some(t) = tex.tga(if size > 24.0 { "routing/CityDotLG_Atlas.tga" } else { "routing/CityDotSM_Atlas.tga" }) else {
+        // without the files of 1.1
+        let old =
+            ["depot_onroute_foreground.tga", "depot_foreground.tga", "depot_inaccessible_foreground.tga", "depot_selected_foreground.tga"];
+        for t in ["depot_background.tga", old[col]].map(|name| tex.get(name)).into_iter().flatten() {
+            stamp(&t, p, size * 0.75, size * 0.75);
+        }
+        return;
+    };
+    let from = Rect::new(col as f32 * size, if lit { size } else { 0.0 }, size, size);
+    let at = (p - size * 0.5).round();
+    draw_texture_ex(&t, at.x, at.y, WHITE, DrawTextureParams { source: Some(from), ..Default::default() });
+}
+
 fn draw_map(game: &Game, d: &BuyDialog, tex: &mut ui::UiTex, map: Option<&Texture2D>) {
     let r = frame();
     if let Some(t) = tex.tga("routing/mapbackground.tga") {
@@ -505,26 +522,17 @@ fn draw_map(game: &Game, d: &BuyDialog, tex: &mut ui::UiTex, map: Option<&Textur
     let left = game.undelivered(&d.stops, &d.plan);
     let can_add = can_add(game, d);
     for s in (0..game.net.stations.len()).filter(|&s| game.net.stations[s].owner == 0) {
-        let (p, at) = (station_at(game, s), dot_rect(game, s));
-        let size = at.w;
-        let (col, old) = if d.popup && d.stops.get(d.edit) == Some(&s) {
-            (3, "depot_selected_foreground.tga")
+        let p = station_at(game, s);
+        let col = if d.popup && d.stops.get(d.edit) == Some(&s) {
+            3
         } else if d.stops.contains(&s) {
-            (0, "depot_onroute_foreground.tga")
+            0
         } else if can_add(s) {
-            (1, "depot_foreground.tga")
+            1
         } else {
-            (2, "depot_inaccessible_foreground.tga")
+            2
         };
-        let Some(t) = tex.tga(if size > 24.0 { "routing/CityDotLG_Atlas.tga" } else { "routing/CityDotSM_Atlas.tga" }) else {
-            // without the files of 1.1
-            for t in ["depot_background.tga", old].map(|name| tex.get(name)).into_iter().flatten() {
-                stamp(&t, p, size * 0.75, size * 0.75);
-            }
-            continue;
-        };
-        let from = Rect::new(col as f32 * size, 0.0, size, size);
-        draw_texture_ex(&t, at.x, at.y, WHITE, DrawTextureParams { source: Some(from), ..Default::default() });
+        draw_dot(tex, p, 2.0 * dot(game, s), col, false);
         if col != 1 {
             continue;
         }

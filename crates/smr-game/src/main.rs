@@ -5040,14 +5040,11 @@ impl Models {
         if self.buildings.as_ref().is_some_and(|b| b.0 == towns.version) {
             return;
         }
-        let mut groups: Vec<InstGroup> = Vec::new();
         self.houses.clear();
         self.houses.resize_with(game.world.cities.len(), Vec::new);
         for (city, nif, p, yaw) in towns.buildings(&game.world) {
             let scale = smr_game::cities::CITY_SCALE;
             let z = smr_game::structures::surface(&game.world, p).0;
-            let (s, c) = yaw.sin_cos();
-            let (s, c) = (s * scale, c * scale);
             if !self.house_solids.contains_key(nif) {
                 self.house_solids.insert(nif.to_string(), self.cache.points(&self.assets, nif).map(|v| Rc::new(Solid::new(v))));
             }
@@ -5055,15 +5052,8 @@ impl Models {
                 let root = Mat4::from_translation(vec3(p[0], p[1], z)) * Mat4::from_rotation_z(yaw) * Mat4::from_scale(Vec3::splat(scale));
                 self.houses[city].push((solid.clone(), root));
             }
-            let inst = smr_game::clutter::Instance {
-                rows: [[c, -s, 0.0, p[0]], [s, c, 0.0, p[1]], [0.0, 0.0, scale, z]],
-                tint: [1.0, 1.0, 1.0, city as f32],
-            };
-            match groups.iter_mut().find(|g| g.nif == nif) {
-                Some(g) => g.instances.push(inst),
-                None => groups.push(InstGroup { nif: nif.to_string(), instances: vec![inst], shading: InstShading::City }),
-            }
         }
+        let groups = towns.groups(&game.world);
         self.city_half = towns.halves();
         let around = |all: &Vec<(Rc<Solid>, Mat4)>| {
             let all = all.iter().map(|(s, at)| s.boxed(*at)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));

@@ -241,6 +241,10 @@ pub const HALL: [Tip; 5] = [
 ];
 
 /// The scenario setup.
+pub fn city(name: &str) -> Tip {
+    made(String::new(), name.to_string())
+}
+
 pub const PREVIOUS: Tip = says("Previous scenario");
 pub const NEXT: Tip = says("Next scenario");
 pub const START_YEAR: Tip = says("Determines the date you'd like this scenario to begin.");

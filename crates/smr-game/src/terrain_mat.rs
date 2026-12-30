@@ -168,6 +168,26 @@ pub fn weights(mats: &[u8]) -> Weights {
     Weights { per_sample }
 }
 
+/// Only those of samples in columns and rows `a..b` and of the two around them that the kernel
+/// reaches, worked out on all cores; the others have none.
+pub fn weights_within(world: &World, (a, b): (usize, usize)) -> Weights {
+    let n = world.grid;
+    let rows = |more: usize| (a.saturating_sub(more)..(b + more).min(n)).collect::<Vec<_>>();
+    let mut mats = vec![0u8; n * n];
+    let wide = rows(4);
+    let one = |&r: &usize| wide.iter().map(|&c| flip_cliff(material_of(world.material[r * n + c]), world.slope(c, r))).collect::<Vec<_>>();
+    for (r, row) in wide.iter().zip(crate::crew::map(&wide, one)) {
+        mats[r * n + wide[0]..][..row.len()].copy_from_slice(&row);
+    }
+    let mut per_sample = vec![Vec::new(); n * n];
+    let near = rows(2);
+    let blends = crate::crew::map(&near, |&r| near.iter().map(|&c| sample_weights(&mats, c, r)).collect::<Vec<_>>());
+    for (r, row) in near.iter().zip(blends) {
+        near.iter().zip(row).for_each(|(c, w)| per_sample[r * n + c] = w);
+    }
+    Weights { per_sample }
+}
+
 /// 5×5 kernel blend of the materials around sample (c, r).
 fn sample_weights(mats: &[u8], c: usize, r: usize) -> Vec<(u8, u8)> {
     let n = mats.len().isqrt();
@@ -301,6 +321,17 @@ fn merge_subsets(mut list: Vec<(u64, Vec<[usize; 3]>)>) -> Vec<(u64, Vec<[usize;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_part_of_the_map_is_blended_like_all_of_it() {
+        let world = World::load_layout(&crate::world::install_dir(), "Germany", Default::default()).unwrap();
+        let all = weights(&sample_materials(&world, &|c, r| world.slope(c, r)));
+        for (a, b) in [(60, 541), (0, 100), (550, 601)] {
+            let part = weights_within(&world, (a, b));
+            assert!((a..b).all(|r| (a..b).all(|c| part.per_sample[world.index(c, r)] == all.per_sample[world.index(c, r)])));
+        }
+    }
 
     #[test]
     fn palette_and_projection() {
