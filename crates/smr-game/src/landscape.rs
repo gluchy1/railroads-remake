@@ -565,6 +565,38 @@ mod tests {
 
     #[test]
     #[ignore = "needs the original game"]
+    fn only_saves_with_other_city_sites_are_closed_to_older_versions() {
+        use crate::game::Game;
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("smr-city-sites-{}.json", std::process::id()));
+        let plain = Layout::default();
+        let enhanced = plain.with_enhanced_sites("US_East", true);
+        // the two flags apart are those of games between the first correction and the audit
+        for (layout, version) in [(plain, 2), (enhanced, 3), (Layout { manhattan: true, ..plain }, 3)] {
+            let world = World::load_layout(&install, "US_East", layout).unwrap();
+            Game::new(world.clone()).save_game(&path).unwrap();
+            let mut save: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(save["version"], version);
+            // saved as version 2 before it was told apart: opens too
+            for version in [version, 2] {
+                save["version"] = version.into();
+                std::fs::write(&path, save.to_string()).unwrap();
+                assert_eq!(Game::bad_save(&path), None);
+                assert_eq!(Game::saved_map(&install, &path).unwrap().1, layout);
+                assert_eq!(Game::load_game(world.clone(), &path).unwrap().world.layout, layout);
+            }
+            save["version"] = 4.into();
+            std::fs::write(&path, save.to_string()).unwrap();
+            assert_eq!(Game::bad_save(&path), Some("The file version is invalid."));
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
     fn every_scenario_takes_a_random_map_and_saves_it() {
         let install = install_dir();
         if !install.exists() {

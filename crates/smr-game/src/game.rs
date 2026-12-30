@@ -318,6 +318,13 @@ fn world_start(world: &World) -> Calendar {
 pub const TABLE_CASH: i64 = 99_999_999;
 
 const SAVE_VERSION: u32 = 2;
+/// Of a game with other city sites than the scenario's. Up to 0.2.0-next.5 the game does not know
+/// them and would open such a save on the wrong map, but it refuses another version.
+const SITES_VERSION: u32 = 3;
+
+fn save_version(layout: &Layout) -> u32 {
+    if layout.manhattan || layout.regional { SITES_VERSION } else { SAVE_VERSION }
+}
 
 /// Auction length in world ticks (30 s) and the minimum left after a bid.
 pub const AUCTION_TICKS: i32 = 120;
@@ -572,7 +579,7 @@ impl Game {
 
     fn save_file(&self) -> SaveFile {
         SaveFile {
-            version: SAVE_VERSION,
+            version: save_version(&self.world.layout),
             scenario: self.world.name.clone(),
             folder: self.world.files.folder.clone(),
             layout: self.world.layout,
@@ -647,7 +654,7 @@ impl Game {
         let bytes = std::fs::read(path).unwrap_or_default();
         match serde_json::from_slice::<Head>(&bytes) {
             Err(_) => Some("The file type is incorrect."),
-            Ok(h) if h.version != SAVE_VERSION => Some("The file version is invalid."),
+            Ok(h) if !(SAVE_VERSION..=SITES_VERSION).contains(&h.version) => Some("The file version is invalid."),
             Ok(_) => serde_json::from_slice::<SaveFile>(&bytes).is_err().then_some("File version may be incorrect."),
         }
     }
@@ -655,7 +662,7 @@ impl Game {
     /// Load a game saved by [`Game::save_game`] onto freshly loaded scenario data.
     pub fn load_game(mut world: World, path: &std::path::Path) -> Result<Self> {
         let mut f: SaveFile = serde_json::from_slice(&std::fs::read(path)?)?;
-        ensure!(f.version == SAVE_VERSION, "Save version {} is not supported", f.version);
+        ensure!((SAVE_VERSION..=SITES_VERSION).contains(&f.version), "Save version {} is not supported", f.version);
         ensure!(f.scenario == world.name, "Save is for {}, not {}", f.scenario, world.name);
         ensure!(f.layout == world.layout, "Save is for another map of {}", world.name);
         ensure!(f.producers.len() == world.cities.len() + f.industries.len(), "Save does not match the map");
