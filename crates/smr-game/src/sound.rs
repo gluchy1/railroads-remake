@@ -138,13 +138,12 @@ fn speed(clip: &Clip, shift: f32) -> f32 {
 const HELD: Tone = Tone { sides: [0.0; 2], speed: 0.0, echo: 0.0 };
 
 /// Where the player listens from: the spot looked at, the lower the farther the camera is
-/// (`fListenerDistance` when it is as far as it gets), facing level the way the camera looks. The original hands over the up axis its library does not expect, which swaps the
-/// speakers; here what stands on the right is heard on the right.
+/// (`fListenerDistance` when it is as far as it gets), and with
+/// the top of the head the way the camera looks: the original faces it up.
 #[derive(Clone, Copy)]
 pub struct Ears {
     pub at: Vec3,
     right: Vec3,
-    ahead: Vec3,
     /// Volumes of the kinds of sounds (options).
     pub gains: [f32; 4],
     /// Time stands still.
@@ -155,7 +154,7 @@ impl Ears {
     pub fn new(eye: Vec3, target: Vec3, gains: [f32; 4], held: bool) -> Self {
         let look = target - eye;
         let ahead = vec3(look.x, look.y, 0.0).normalize_or_zero();
-        Self { at: target - Vec3::Z * look.length() * (1000.0 / 8250.0), right: ahead.cross(Vec3::Z), ahead, gains, held }
+        Self { at: target - Vec3::Z * look.length() * (1000.0 / 8250.0), right: ahead.cross(Vec3::Z), gains, held }
     }
 
     /// How much there is here of a sound at `from`: all up to `near`, then by the inverse of the
@@ -165,19 +164,27 @@ impl Ears {
         if d >= far { 0.0 } else { near / d.max(near) }
     }
 
+    /// What the game itself takes off the volume of a sound at `from`, besides what [`Self::reach`]
+    /// leaves of it: from nothing at `near` to all at `far`, by the squares of the distances.
+    fn lost(&self, from: Vec3, near: f32, far: f32) -> f32 {
+        let [d, near, far] = [from.distance(self.at), near, far].map(|x| x * x);
+        if far > near { ((d - near) / (far - near)).max(0.0) } else { 0.0 }
+    }
+
     /// Shares of the left and the right speaker in a sound at `from`.
     fn sides(&self, from: Vec3) -> [f32; 2] {
         let way = from - self.at;
-        spread(vec3(way.dot(self.right), way.dot(self.ahead), way.z) / way.length().max(1e-3))
+        let far = way.length();
+        if far < 1e-3 { [std::f32::consts::FRAC_1_SQRT_2; 2] } else { spread(way.dot(self.right) / far, way.z / far) }
     }
 }
 
-/// Shares of the left and the right speaker in a sound from `way` (to the right, ahead, up): they
-/// stand 45° to either side ahead, and of what one right behind would get each takes a sixth.
-fn spread(way: Vec3) -> [f32; 2] {
+/// Shares of the left and the right speaker in a sound from so far to the right and so far up: the
+/// listener faces up, so the speakers stand 45° to either side of that, and of what one right below
+/// would get each takes a sixth.
+fn spread(right: f32, up: f32) -> [f32; 2] {
     const S: f32 = std::f32::consts::FRAC_1_SQRT_2;
-    let turned =
-        [vec3(-S, S, 0.0), vec3(S, S, 0.0), vec3(0.0, -1.0, 0.0)].map(|s| std::f32::consts::PI - way.dot(s).clamp(-1.0, 1.0).acos());
+    let turned = [(up - right) * S, (up + right) * S, -up].map(|s| std::f32::consts::PI - s.clamp(-1.0, 1.0).acos());
     let all: f32 = turned.iter().sum();
     let [left, right, behind] = turned.map(|a| (a / all).sqrt());
     [left, right].map(|s| (s + behind / 6.0).min(1.0))
@@ -191,6 +198,10 @@ pub struct Playing {
     /// Hz added to the recording's rate.
     pub shift: f32,
     volume: f32,
+    /// For a sound of an ambience: how loud that is.
+    within: Option<f32>,
+    /// Played in the middle, as loud as the game wants it wherever it is, and without an echo.
+    middle: bool,
     near: f32,
     far: f32,
     wet: f32,
@@ -231,6 +242,8 @@ impl Playing {
             kind: rule.kind,
             shift: roll(rule.pitch),
             volume: roll(rule.volume),
+            within: None,
+            middle: false,
             near: roll(rule.near),
             far: roll(rule.far),
             wet: roll(rule.wet),
@@ -244,9 +257,18 @@ impl Playing {
         }
     }
 
-    /// `k` times as loud.
-    fn times(self, k: f32) -> Self {
-        Self { volume: self.volume * k, ..self }
+    /// As a part of an ambience as loud as `k`.
+    fn within(self, k: f32) -> Self {
+        Self { within: Some(k), ..self }
+    }
+
+    /// How loud it is with `lost` of its volume gone on the way. The sounds of an ambience count their
+    /// own volume twice.
+    fn level(&self, lost: f32, muffle: f32) -> f32 {
+        match self.within {
+            Some(k) => (self.volume - lost).max(0.0) * self.volume * k * self.fade,
+            None => (self.volume * self.fade * muffle - lost).max(0.0),
+        }
     }
 
     pub fn over(&self) -> bool {
@@ -267,6 +289,12 @@ impl Playing {
         }
     }
 
+    /// The original starts the sounds of an ambience that come again without their place.
+    fn in_the_middle(mut self) -> Self {
+        self.middle = true;
+        self
+    }
+
     /// Silent and still until the next [`Self::tick`].
     pub fn hold(&mut self) {
         self.send(HELD);
@@ -280,7 +308,11 @@ impl Playing {
         let speed = speed(&self.clip, self.shift);
         self.fade = (self.fade + self.change * dt).clamp(0.0, 1.0);
         self.age += dt * speed;
-        let k = loud(self.volume * self.fade * muffle * ears.gains[self.kind]) * ears.reach(self.at, self.near, self.far);
+        let k = loud(self.level(ears.lost(self.at, self.near, self.far), muffle) * ears.gains[self.kind]);
+        if self.middle {
+            return self.send(Tone { sides: [k; 2], speed, echo: 0.0 });
+        }
+        let k = k * ears.reach(self.at, self.near, self.far);
         self.send(Tone { sides: ears.sides(self.at).map(|s| s * k), speed, echo: k * self.wet * ECHO });
     }
 
@@ -534,11 +566,18 @@ pub struct Ambience {
     /// Industry type name → its soundscape.
     industries: HashMap<String, String>,
     now: Option<(String, Option<[f32; 3]>)>,
-    /// Scripts that go on, and those that come now and then with the time of their next start.
+    /// Scripts that go on or are heard once, and those that come now and then.
     loops: Vec<Playing>,
-    others: Vec<(String, f64)>,
+    others: Vec<(String, Turn)>,
     /// Sounds left to themselves.
     loose: Vec<Playing>,
+}
+
+/// A sound that comes now and then.
+enum Turn {
+    /// Starts at this time.
+    Waits(f64),
+    Plays(Playing),
 }
 
 impl Ambience {
@@ -581,13 +620,16 @@ impl Ambience {
         self.scapes.values().flat_map(|s| &s.scripts).cloned()
     }
 
-    /// What is heard at `ear`, and where it comes from (none: all around).
-    fn choose(&self, game: &Game, ear: [f32; 3]) -> (String, Option<[f32; 3]>) {
+    /// What is heard at `ear`, and where it comes from (none: all around); `sizes` are half those of
+    /// the cities.
+    fn choose(&self, game: &Game, ear: [f32; 3], sizes: &[f32]) -> (String, Option<[f32; 3]>) {
         let cities = game.world.cities.len();
         let flat = |p: [f32; 3]| (p[0] - ear[0]).hypot(p[1] - ear[1]);
-        let near = (0..game.producers.len()).min_by(|&a, &b| game.away_from(a, ear).total_cmp(&game.away_from(b, ear)));
-        if let Some((k, p)) = near.map(|k| (k, game.seen_at(k))) {
-            if flat(p).hypot(p[2] - ear[2]) < 2000.0 {
+        let near = (0..game.producers.len()).map(|q| (game.away_from(q, ear, sizes.get(q).copied().unwrap_or(0.0)), q));
+        let near = near.min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((k, p)) = near.map(|(_, k)| (k, game.seen_at(k))) {
+            // 2000, by a table of roots that rounds down
+            if flat(p).powi(2) + (p[2] - ear[2]).powi(2) < 4_014_080.0 {
                 let scape = if k < cities {
                     let age = ["EARLY", "MIDDLE", "LATE"][game.world.age(game.calendar.year).min(2)];
                     Some(format!("ASSS_CITY_{age}_{}_AMB", if game.producers[k].level < 2 { "SMALL" } else { "LARGE" }))
@@ -601,9 +643,9 @@ impl Ambience {
             }
         }
         let at = [ear[0], ear[1]];
-        let ground = match game.world.water_surface_at(at) {
+        let ground = match game.world.depth_at(at) {
             // more than 20 steps of 12 deep is the sea
-            Some(top) if top - game.world.height_at(at) > 240.0 => "ASSS_TERRAIN_OCEAN",
+            Some(deep) if deep > 240.0 => "ASSS_TERRAIN_OCEAN",
             Some(_) => "ASSS_TERRAIN_LAKE",
             None => match game.world.material_at(at) {
                 5..=7 => "ASSS_TERRAIN_BEACH",
@@ -617,41 +659,62 @@ impl Ambience {
     }
 
     /// Once a frame; `on`: no screen hides the world.
-    pub fn tick(&mut self, sfx: &Sfx, game: &Game, ears: &Ears, on: bool, dt: f32) {
+    pub fn tick(&mut self, sfx: &Sfx, game: &Game, ears: &Ears, on: bool, dt: f32, sizes: &[f32]) {
         let now = macroquad::time::get_time();
-        let (scape, from) = self.choose(game, ears.at.to_array());
+        let (scape, from) = self.choose(game, ears.at.to_array(), sizes);
         if !on || self.now.as_ref().is_none_or(|(s, _)| *s != scape) {
             for p in self.loops.drain(..) {
                 p.leave(SCAPE_FADE, &mut self.loose);
             }
-            self.others.clear();
+            for (_, turn) in self.others.drain(..) {
+                if let Turn::Plays(p) = turn {
+                    p.leave(SCAPE_FADE, &mut self.loose);
+                }
+            }
             self.now = None;
         }
         if on && self.now.is_none() {
             self.volume = self.scapes.get(&scape).map_or(1.0, |s| roll(s.volume));
             for script in self.scapes.get(&scape).into_iter().flat_map(|s| &s.scripts) {
-                match self.pauses.get(script) {
-                    Some(&(a, _)) => self.others.push((script.clone(), now + gen_range(0.0, a))),
-                    None => self.loops.extend(Playing::start(sfx, script, ears.at, SCAPE_FADE * 0.5).map(|p| p.times(self.volume))),
+                // it waits for the first time as well; one that does not go round is heard once, at once
+                match self.pauses.get(script).filter(|_| sfx.scripts.get(script).is_some_and(|s| s.0.looped)) {
+                    Some(&pause) => self.others.push((script.clone(), Turn::Waits(now + between(pause)))),
+                    None => self.loops.extend(Playing::start(sfx, script, ears.at, SCAPE_FADE * 0.5).map(|p| p.within(self.volume))),
                 }
             }
             self.now = Some((scape.clone(), from));
         }
         let at = from.map_or(ears.at, Vec3::from);
-        for (script, next) in &mut self.others {
-            if now >= *next {
-                let (a, b) = self.pauses[script];
-                *next = now + gen_range(a, b.max(a + 0.01));
-                let at = self.ahead.get(script).map_or(at, |&(a, b)| ears.at + Vec3::Y * gen_range(a, b));
-                self.loose.extend(Playing::once(sfx, script, at).map(|p| p.times(self.volume)));
+        for (script, turn) in &mut self.others {
+            match turn {
+                Turn::Waits(next) if now >= *next => {
+                    let at = self.ahead.get(script).map_or(at, |&(a, b)| ears.at + Vec3::Y * gen_range(a, b));
+                    *turn = Playing::once(sfx, script, at)
+                        .map_or(Turn::Waits(f64::MAX), |p| Turn::Plays(p.within(self.volume).in_the_middle()));
+                }
+                Turn::Waits(_) => {}
+                Turn::Plays(p) => {
+                    p.tick(ears, dt, 1.0);
+                    // the pause begins when it is over
+                    if p.over() {
+                        p.hold();
+                        *turn = Turn::Waits(now + between(self.pauses[script]));
+                    }
+                }
             }
         }
         for p in &mut self.loops {
             p.at = at;
             p.tick(ears, dt, 1.0);
         }
+        self.loops.retain(|p| !p.over());
         tick_loose(&mut self.loose, ears, dt);
     }
+}
+
+/// A pause of between so many seconds and so many.
+fn between((a, b): (f64, f64)) -> f64 {
+    gen_range(a, b.max(a + 0.01))
 }
 
 /// Seconds a city's song takes to come up and to die away (`fSoundscapeFadeoutTime`).
@@ -880,9 +943,16 @@ mod tests {
         let g = smr_game::game::Game::new(smr_game::world::World::load_us_east(&install).unwrap());
         let city = g.producers[0].pos;
         let size = if g.producers[0].level < 2 { "SMALL" } else { "LARGE" };
-        assert_eq!(a.choose(&g, city), (format!("ASSS_CITY_EARLY_{size}_AMB"), Some(city)));
-        assert!(a.choose(&g, [city[0], city[1], city[2] + 2500.0]).0.starts_with("ASSS_"), "too high above the city: the ground");
-        assert_eq!(a.choose(&g, [city[0], city[1], city[2] + 2500.0]).1, None);
+        assert_eq!(a.choose(&g, city, &[500.0; 50]), (format!("ASSS_CITY_EARLY_{size}_AMB"), Some(city)));
+        assert!(a.choose(&g, [city[0], city[1], city[2] + 2500.0], &[]).0.starts_with("ASSS_"), "too high above the city: the ground");
+        assert_eq!(a.choose(&g, [city[0], city[1], city[2] + 2500.0], &[]).1, None);
+        // near the edge of a big city it is heard before a smaller one whose middle is as far
+        let two = |k: usize| g.world.cities[k].pos;
+        let (p, q) = (two(0), two(1));
+        let between = [(p[0] + q[0]) * 0.5, (p[1] + q[1]) * 0.5, 700.0];
+        let edge = |k: usize, s: f32| g.away_from(k, between, s);
+        assert!((edge(0, 0.0) - edge(1, 0.0)).abs() < 100.0);
+        assert!(edge(0, 1200.0) < edge(1, 300.0) && edge(0, 300.0) > edge(1, 1200.0));
     }
 
     #[test]
@@ -905,11 +975,28 @@ mod tests {
         let ears = Ears::new(vec3(100.0, -5000.0, 5000.0), vec3(100.0, 0.0, 0.0), [1.0; 4], false);
         assert!(ears.at.distance(vec3(100.0, 0.0, -857.1)) < 0.1, "{}", ears.at);
         let side = |way: Vec3| ears.sides(ears.at + way).map(|s| (s * ears.reach(ears.at + way, 500.0, 7000.0) * 1000.0).round());
-        assert_eq!(side(Vec3::Y * 500.0), [707.0, 707.0]);
+        assert_eq!(side(Vec3::Z * 500.0), [707.0, 707.0]);
+        assert_eq!(side(Vec3::ZERO), [707.0, 707.0]);
+        assert_eq!(side(Vec3::Y * 500.0), [674.0, 674.0]);
         assert_eq!(side(Vec3::X * 500.0), [504.0, 803.0]);
-        assert_eq!(side(Vec3::Y * -500.0), [544.0, 544.0]);
-        assert_eq!(side(Vec3::Y * 1000.0), [354.0, 354.0]);
+        assert_eq!(side(Vec3::Y * -500.0), [674.0, 674.0]);
+        assert_eq!(side(Vec3::Z * -500.0), [544.0, 544.0]);
+        assert_eq!(side(Vec3::Y * 1000.0), [337.0, 337.0]);
         assert_eq!(side(Vec3::Y * 7000.0), [0.0, 0.0]);
+        // as the original hands them to its library: bells of a city 715.576 from the ears
+        let from = ears.at + Vec3::Y * 715.576;
+        let rule = |v: f32| Rule { volume: [v; 2], ..Rule::default() };
+        let heard = |v: f32, near: f32| {
+            let p = Playing::through(&rule(v), Clip::new(vec![0; 441], 1, 44100).unwrap(), from).within(0.8);
+            (p.level(ears.lost(from, near, 7000.0), 1.0) * 1e5).round()
+        };
+        assert_eq!([heard(0.39, 852.0), heard(0.26, 752.0), heard(0.42, 481.0), heard(0.33, 497.0)], [12168.0, 5408.0, 13919.0, 8568.0]);
+        // one far away is silent before the end of its reach
+        let far = ears.at + Vec3::Y * 6000.0;
+        assert_eq!(
+            Playing::through(&rule(0.7), Clip::new(vec![0; 441], 1, 44100).unwrap(), far).level(ears.lost(far, 300.0, 7000.0), 1.0),
+            0.0
+        );
     }
 
     #[test]

@@ -768,6 +768,14 @@ impl World {
         crate::terrain_mat::material_of(self.material[Self::index(c, r)])
     }
 
+    /// How deep the water is at the nearest sample, by the map's own bytes; None where it is dry.
+    pub fn depth_at(&self, p: [f32; 2]) -> Option<f32> {
+        let [c, r] = world_to_grid(p).map(|x| x.round_ties_even().clamp(0.0, (GRID - 1) as f32) as usize);
+        let i = Self::index(c, r);
+        let deep = (self.water[i] as f32 + 0.95 - self.source[i] as f32) * VERTICAL_SCALE;
+        (deep > 0.0).then_some(deep)
+    }
+
     /// Water surface `(water + 0.95)·12` at the nearest sample, when it is wet.
     pub fn water_surface_at(&self, p: [f32; 2]) -> Option<f32> {
         let g = world_to_grid(p);

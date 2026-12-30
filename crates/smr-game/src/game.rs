@@ -851,9 +851,10 @@ impl Game {
 
     /// How far city or industry `q` is from a place, its own size taken off: the squares of the
     /// distance over the ground and of half the diagonal of its box.
-    pub fn away_from(&self, q: usize, at: [f32; 3]) -> f32 {
+    /// `city` is half the size of `q` if it is a city.
+    pub fn away_from(&self, q: usize, at: [f32; 3], city: f32) -> f32 {
         let reach = match q.checked_sub(self.world.cities.len()) {
-            None => 300.0 + 100.0 * self.world.cities[q].level as f32,
+            None => city,
             Some(i) => self.world.industry_types[self.world.industries[i].ty].half_diag,
         };
         let p = self.seen_at(q);
@@ -869,8 +870,9 @@ impl Game {
         let makes = if p >= n && !self.producers[p].in_city { self.producers[p].recipes.iter().find_map(|r| r.output) } else { None };
         let mut out = vec![Partner { place: p, good: makes, deal: Deal::Itself }];
         let from = self.seen_at(p);
+        // (a city counts from its middle here)
         let mut others: Vec<(f32, usize)> =
-            (0..self.producers.len()).filter(|q| !own.contains(q)).map(|q| (self.away_from(q, from), q)).collect();
+            (0..self.producers.len()).filter(|q| !own.contains(q)).map(|q| (self.away_from(q, from, 0.0), q)).collect();
         others.sort_by(|a, b| a.0.total_cmp(&b.0));
         let here = |g: usize| own.iter().map(|&q| self.producers[q].available(g)).sum::<f32>();
         for (_, q) in others {

@@ -2533,7 +2533,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             // these, the reports and the routes leave no sound of the places behind them
             let world = reports.open.is_none() && buy.is_none() && !game.goals.over;
             music.tick(&game, &ears, world, get_frame_time());
-            ambience.tick(sfx, &game, &ears, world, get_frame_time());
+            ambience.tick(sfx, &game, &ears, world, get_frame_time(), models.as_ref().map_or(&[], |m| &m.city_reach));
             ears.held = held;
             // bells, whistles, machines at work: what the animations started
             for (script, at) in models.iter_mut().flat_map(|m| m.fx.heard.drain(..)) {
@@ -4100,6 +4100,8 @@ struct Models {
     planned: (u64, f64),
     /// Half the size of each city.
     city_half: Vec<f32>,
+    /// Half the diagonal of the box around each city's houses, their heights included.
+    city_reach: Vec<f32>,
     /// City buildings and trees are see-through while track is being laid.
     faded: bool,
     /// Light added to each piece of track, and to the planned one.
@@ -4163,6 +4165,7 @@ impl Models {
             faded: false,
             planned: Default::default(),
             city_half: Vec::new(),
+            city_reach: Vec::new(),
             tint: Vec::new(),
             ghost_tint: Vec3::ZERO,
             stops: Vec::new(),
@@ -4731,6 +4734,11 @@ impl Models {
             }
         }
         self.city_half = towns.halves();
+        let around = |all: &Vec<(Rc<Solid>, Mat4)>| {
+            let all = all.iter().map(|(s, at)| s.boxed(*at)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+            all.map_or(0.0, |(lo, hi)| hi.distance(lo) * 0.5)
+        };
+        self.city_reach = self.houses.iter().map(around).collect();
         self.buildings = None; // free the old buffers first
         self.buildings = Some((towns.version, self.cache.instanced(&self.assets, &groups)));
     }
