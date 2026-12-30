@@ -189,7 +189,12 @@ mod tests {
         let install = install_dir();
         let ny = |w: &World| w.cities.iter().find(|c| c.tag == "TAG_US_NORTHEAST_NAME_NEW_YORK").unwrap().pos;
         for size in 0..SIZES {
-            let w = World::load_layout(&install, "US_East", Layout { size, ..Layout::default() }).unwrap();
+            let layout = Layout { size, ..Layout::default() };
+            let w = World::load_layout(&install, "US_East", layout.with_original_sites("US_East", false)).unwrap();
+            let original = World::load_layout(&install, "US_East", layout.with_original_sites("US_East", true)).unwrap();
+            let [x, y] = original.to_grid(ny(&original));
+            assert!((x - 419.2 * original.spread()).abs() < 0.001);
+            assert!((y - 216.0 * original.spread()).abs() < 0.001);
             let k = w.spread();
             let pos = ny(&w);
             assert_eq!(w.to_grid(pos), [448.0 * k, 156.0 * k]);
