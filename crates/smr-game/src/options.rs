@@ -70,7 +70,8 @@ pub struct Options {
     pub last_land: bool,
     pub last_cities: bool,
     pub last_size: u8,
-    pub last_original_sites: bool,
+    // The old last_original_sites=false was also written by default. Only remember explicit opt-ins.
+    pub last_enhanced_sites: bool,
     /// The rules of the game begun last (ours).
     pub last_rules: smr_game::rules::Rules,
     /// What the list of engines shows (ours).
@@ -123,7 +124,7 @@ impl Default for Options {
             last_land: false,
             last_cities: false,
             last_size: 0,
-            last_original_sites: false,
+            last_enhanced_sites: false,
             last_rules: Default::default(),
             engines: Default::default(),
             mods_turned: Vec::new(),
@@ -1183,6 +1184,15 @@ pub fn draw(opts: &Options, tex: &mut ui::UiTex, mouse: Vec2) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enhanced_placement_needs_an_explicit_opt_in() {
+        for json in [r#"{}"#, r#"{"last_original_sites":false}"#, r#"{"last_original_sites":true}"#] {
+            assert!(!Options::read(json.as_bytes()).unwrap().last_enhanced_sites);
+        }
+        let opts = Options { last_enhanced_sites: true, ..Options::default() };
+        assert!(Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().last_enhanced_sites);
+    }
 
     /// Whether there are mods or not, their page has its place among the others, and what stands on it
     /// has room.

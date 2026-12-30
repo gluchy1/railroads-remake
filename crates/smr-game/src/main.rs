@@ -1089,7 +1089,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let layout = saved.map(|(_, layout)| layout).or_else(|| setup.as_ref().map(|s| s.layout)).unwrap_or_else(|| {
         let size = args.iter().position(|a| a == "--map-size").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
         Layout { seed: map_seed.unwrap_or(Layout::default().seed), land: has("--land"), cities: has("--cities"), size, ..Layout::default() }
-            .with_original_sites(&folder, has("--original-city-placement"))
+            .with_enhanced_sites(&folder, has("--enhanced-city-placement") && !has("--original-city-placement"))
     });
     loading.step(&mut uitex, 0).await;
     let w = match World::load_layout(install, &folder, layout) {
@@ -5461,12 +5461,12 @@ fn build_clutter(
     world: &smr_game::world::World,
     density: u8,
 ) -> Option<smr_game::render_model::Instanced> {
-    use smr_game::clutter::{ClutterSets, place};
+    use smr_game::clutter::{ClutterSets, place_visible};
     let sets = ClutterSets::load(install).map_err(|e| eprintln!("clutter: {e:#}")).ok()?;
     // none beside an industry in the country
     let keep_out: Vec<([f32; 2], f32)> =
         world.industries.iter().filter(|i| i.city.is_none()).map(|i| (i.at(), world.industry_types[i.ty].half_diag)).collect();
-    let groups: Vec<InstGroup> = place(world, &sets, density.into(), &keep_out)
+    let groups: Vec<InstGroup> = place_visible(world, &sets, density.into(), &keep_out)
         .into_iter()
         .map(|((kind, k), instances)| {
             let list = match kind {
