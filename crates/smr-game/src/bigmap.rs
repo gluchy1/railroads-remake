@@ -177,6 +177,19 @@ mod tests {
     use crate::world::install_dir;
 
     #[test]
+    fn city_placement_only_changes_fixed_scenario_sites() {
+        let current = Layout::default();
+        let original = current.with_original_sites("US_East", true);
+        assert_eq!(original, Layout { manhattan: false, regional: false, ..current });
+        assert_eq!(current.with_original_sites("US_East", false), current);
+        assert_eq!(current.with_original_sites("Santa", true), current);
+        for layout in [Layout { cities: true, ..current }, Layout { land: true, ..current }] {
+            assert_eq!(layout.with_original_sites("US_East", true), layout);
+        }
+        assert_eq!(serde_json::from_value::<Layout>(serde_json::to_value(original).unwrap()).unwrap(), original);
+    }
+
+    #[test]
     fn saves_before_manhattan_keep_the_original_site() {
         let old: Layout = serde_json::from_str(r#"{"seed":1830,"land":false,"cities":false,"size":2}"#).unwrap();
         assert!(!old.manhattan && !Layout::old().manhattan);
