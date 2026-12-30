@@ -2550,7 +2550,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
         let hit = pointed_ground(&game.world, (ro, rd), size);
         let cursor = hit.map(|h| [h.x, h.y]);
         // your track seen under the mouse: on a bridge or a bank the ground there lies elsewhere
-        let seen = game.net.under_ray(ro.to_array(), rd.to_array(), 0);
+        let seen = game.net.under_ray(&game.world.structures, ro.to_array(), rd.to_array(), 0);
         if era_open.is_some() {
             let (r, ok) = era_intro_rects();
             hold::drag(ERA, r, mouse);
@@ -2879,7 +2879,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool) -> bool {
             (sel_train, lock_train) = (None, false);
             // the nearest under the mouse, as in 1.1: rails, a station's building,
             // an industry or a house of a city
-            let rails = seen.or_else(|| (1..game.players.len()).find_map(|o| game.net.under_ray(ro.to_array(), rd.to_array(), o)));
+            let rails = seen.or_else(|| {
+                (1..game.players.len()).find_map(|o| game.net.under_ray(&game.world.structures, ro.to_array(), rd.to_array(), o))
+            });
             let built = models.as_ref().and_then(|m| m.stands.under_ray(ro, rd));
             let far = [rails.map(|r| r.2), built.map(|b| b.1), works.map(|w| w.1), city.map(|c| c.1)].map(|d| d.unwrap_or(f32::INFINITY));
             let first = (0..far.len()).filter(|&k| far[k].is_finite()).min_by(|&a, &b| far[a].total_cmp(&far[b]));
