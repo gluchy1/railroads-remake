@@ -31,7 +31,6 @@ pub fn list(mac: bool) -> Vec<Line> {
         ("R / F", "Tilt toward overhead / horizon"),
         ("Z / X", "Zoom out / in"),
         ("N", "Face north"),
-        ("Click compass", "Face north with the pointer"),
         ("Home, End, Page Up / Down", "Scroll slantwise"),
         (k("Option + Left / Right", "Ctrl + Left / Right"), "Rotate"),
         (k("Scroll (two fingers), Shift + X / Z", "Mouse wheel, Shift + X / Z"), "Zoom"),

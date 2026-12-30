@@ -98,7 +98,7 @@ impl Default for Options {
             skip_era: false,
             copy_consists: true,
             no_clouds: false,
-            compass: true,
+            compass: false,
             reflections: true,
             window: (1280, 900),
             samples: 4,
@@ -1209,12 +1209,12 @@ mod tests {
     }
 
     #[test]
-    fn the_compass_shows_until_it_is_hidden() {
-        assert!(Options::default().compass);
+    fn the_compass_is_hidden_until_it_is_asked_for() {
+        assert!(!Options::default().compass);
         let mut opts = Options::read(br#"{"no_clouds":true}"#).unwrap();
-        assert!(opts.compass);
-        opts.compass = false;
-        assert!(!Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().compass);
+        assert!(!opts.compass);
+        opts.compass = true;
+        assert!(Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().compass);
     }
 
     #[test]
