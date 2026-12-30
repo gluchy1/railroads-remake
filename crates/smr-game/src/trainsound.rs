@@ -89,7 +89,7 @@ struct Heard {
     was: [bool; 2],
     known: bool,
     seen: bool,
-    /// Between pulling out and braking the loops play.
+    /// Between pulling out and braking the loops play; what a train does off the screen does not count.
     loops: bool,
     start: Option<Playing>,
     stop: Option<Playing>,
@@ -106,7 +106,15 @@ impl Heard {
         for p in [self.start.take(), self.stop.take(), self.engine.take()].into_iter().flatten() {
             p.leave(LEAVE, loose);
         }
-        self.step = None;
+    }
+
+    /// It pulls out (`loops`) or brakes. Only a loop that plays forgets its step: one lost off the
+    /// screen comes back when the speed reaches another.
+    fn begin(&mut self, loops: bool) {
+        if self.engine.is_some() {
+            self.step = None;
+        }
+        self.loops = loops;
     }
 }
 
@@ -254,9 +262,6 @@ impl TrainSounds {
                 let running = t.under_way();
                 let now = [running, running && t.braking];
                 let begins = [0, 1].map(|k| h.known && now[k] && !h.was[k]);
-                if !h.known {
-                    h.loops = running && !t.braking;
-                }
                 (h.known, h.was) = (true, now);
                 let clip = view * place.extend(1.0);
                 let seen = clip.w > 0.0 && clip.x.abs() <= clip.w && clip.y.abs() <= clip.w;
@@ -267,8 +272,6 @@ impl TrainSounds {
                         h.squeals.clear();
                         h.squeal = 0.0;
                     }
-                    // (the original brings no loop back until the speed reaches another step)
-                    h.loops = (h.loops || begins[0]) && !begins[1];
                     h.seen = false;
                     continue;
                 }
@@ -351,17 +354,18 @@ impl TrainSounds {
                     }
                 }
                 if begins[1] && h.stop.is_none() {
+                    h.begin(false);
                     for p in [h.start.take(), h.engine.take()].into_iter().flatten() {
                         p.leave(0.0, &mut self.loose);
                     }
-                    (h.step, h.loops, h.called) = (None, false, false);
+                    h.called = false;
                     h.stop = own.stop.as_ref().and_then(|s| Playing::start(sfx, s, place, 0.0));
                 }
                 if begins[0] {
+                    h.begin(true);
                     for p in [h.stop.take(), h.engine.take(), h.start.take()].into_iter().flatten() {
                         p.leave(0.0, &mut self.loose);
                     }
-                    (h.step, h.loops) = (None, true);
                     h.start = own.start.as_ref().and_then(|s| Playing::start(sfx, s, place, 0.0));
                 }
                 for p in [&mut h.start, &mut h.stop, &mut h.engine].into_iter().flatten() {
@@ -406,6 +410,18 @@ mod tests {
     #[test]
     fn curves_squeal_by_their_sharpness() {
         assert_eq!([0.0, 4.0, 5.0, 7.5, 12.0, 41.0].map(squeal), [None, None, Some(0), Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn a_loop_lost_off_the_screen_waits_for_another_step() {
+        let mut h = Heard { step: Some(2), loops: true, ..Default::default() };
+        h.hush(&mut Vec::new());
+        assert_eq!((h.step, h.loops), (Some(2), true));
+        // braking and pulling out with no loop playing leave the step too
+        h.begin(false);
+        assert_eq!((h.step, h.loops), (Some(2), false));
+        h.begin(true);
+        assert_eq!((h.step, h.loops), (Some(2), true));
     }
 
     #[test]
