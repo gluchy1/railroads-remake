@@ -1577,6 +1577,8 @@ pub struct ScenarioFiles {
     pub names: Option<PathBuf>,
     /// All of them by the tag that names them.
     lists: Vec<(String, PathBuf)>,
+    /// The files of its folder, those of a patch and of the game.
+    beside: Vec<PathBuf>,
 }
 
 /// A folder of a scenario.
@@ -1643,6 +1645,7 @@ impl ScenarioFiles {
             quayle: listed("QuayleXMLFile"),
             eras: listed("EraXMLFile"),
             lists,
+            beside: dir.list(),
             xml,
         })
     }
@@ -1653,13 +1656,15 @@ impl ScenarioFiles {
     }
 
     /// The picture of the map the new game screen shows. That of `map_mp_01.tga` is `map_mp01_thumbnail.dds`.
+    /// A patch may bring a map without it: the game's own is shown then.
     pub fn thumbnail(&self) -> Option<PathBuf> {
         let plain = |name: &str| name.to_lowercase().replace('_', "");
         let stem = plain(self.map.as_ref()?.file_stem()?.to_str()?);
-        let beside = |p: &Path| {
+        let its = |p: &PathBuf| {
             p.file_name().and_then(|n| n.to_str()).map(plain).is_some_and(|n| n.ends_with("thumbnail.dds") && n.starts_with(&stem))
         };
-        std::fs::read_dir(self.map.as_ref()?.parent()?).ok()?.flatten().map(|e| e.path()).find(|p| beside(p))
+        let near = std::fs::read_dir(self.map.as_ref()?.parent()?).into_iter().flatten().flatten().map(|e| e.path());
+        near.chain(self.beside.iter().cloned()).find(its)
     }
 }
 
