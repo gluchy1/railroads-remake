@@ -156,7 +156,8 @@ pub fn paused() {
 }
 
 /// An alert's row: its icon (a column of Int_Alert_Icons.tga) at (21, `y`), the headline and the
-/// line under it. The names of railroads in the headline are in their colours. Returns the row.
+/// line under it. The names of railroads in the headline are in their colours. Under a message of
+/// our own, which has no icon, stand as many lines as it needs beside the railroads. Returns the row.
 pub fn alert(game: &Game, tex: &mut UiTex, icon: Option<usize>, line: &str, y: f32, mouse: Vec2) -> Rect {
     let kind = icon.unwrap_or(5);
     let (head, sub) = if icon.is_some() {
@@ -168,8 +169,31 @@ pub fn alert(game: &Game, tex: &mut UiTex, icon: Option<usize>, line: &str, y: f
         alert_icon(tex, kind, vec2(21.0, y), mouse);
     }
     let end = headline(game, kind, &head, 54.0, y + 14.0);
-    ui::bright(&sub, 54.0, y + 32.0);
-    Rect::new(21.0, y, (end - 21.0).max(33.0 + said(&sub, 14.0, Face::Bold)), 36.0)
+    let long = |s: &str| said(s, 14.0, Face::Bold);
+    let under = if icon.is_some() { vec![sub.as_str()] } else { cut(&sub, |s| long(s) <= screen_width() - 254.0) };
+    let mut r = Rect::new(21.0, y, end - 21.0, 18.0 + 18.0 * under.len().max(1) as f32);
+    for (k, s) in under.into_iter().enumerate() {
+        ui::bright(s, 54.0, y + 32.0 + 18.0 * k as f32);
+        r.w = r.w.max(33.0 + long(s));
+    }
+    r
+}
+
+/// The lines of `s`; one longer than `fits` allows goes on in the next, after a space or a folder of
+/// a path where it has one.
+fn cut(s: &str, fits: impl Fn(&str) -> bool) -> Vec<&str> {
+    let mut out = Vec::new();
+    for mut line in s.lines() {
+        while !fits(line) {
+            let ends = line.char_indices().map(|(i, c)| i + c.len_utf8());
+            let Some(most) = ends.take_while(|&i| i < line.len() && fits(&line[..i])).last() else { break };
+            let at = line[..most].rfind([' ', '/', '\\']).map_or(most, |i| i + 1);
+            out.push(line[..at].trim_end());
+            line = &line[at..];
+        }
+        out.push(line);
+    }
+    out
 }
 
 /// An alert's headline, a newspaper's in capitals, and the line under it.
@@ -232,4 +256,21 @@ pub fn rising(text: &str, at: Vec2, gain: bool, age: f64) {
     let left = (1.0 - age / RISE).clamp(0.0, 1.0) as f32;
     let color = if gain { Color::new(0.0, 1.0, 0.0, left) } else { Color::new(1.0, 0.0, 0.0, left) };
     city(text, at.x, at.y - (30.0 * (1.0 - left)).floor(), 16.0, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cut;
+
+    #[test]
+    fn a_long_message_goes_on_in_the_next_line() {
+        let to = |n: usize| move |s: &str| s.chars().count() <= n;
+        assert_eq!(cut("", to(9)), [""; 0]);
+        assert_eq!(cut("one\ntwo", to(9)), ["one", "two"]);
+        assert_eq!(cut(r"D:\Games\Trains\reports\17", to(17)), [r"D:\Games\Trains\", r"reports\17"]);
+        assert_eq!(cut("/games/trains/reports", to(15)), ["/games/trains/", "reports"]);
+        assert_eq!(cut("some words here", to(11)), ["some words", "here"]);
+        assert_eq!(cut("éèêëí", to(2)), ["éè", "êë", "í"]);
+        assert_eq!(cut("wide", to(0)), ["wide"]);
+    }
 }

@@ -1,6 +1,6 @@
 //! New game screen: scenario (with its map thumbnail), difficulty and rivals.
 
-use crate::{focus, is_mouse_button_pressed, mouse_position, popmenu};
+use crate::{enter_pressed, focus, is_key_pressed, is_mouse_button_pressed, mouse_position, popmenu};
 use macroquad::prelude::*;
 
 use crate::droplist::{self, DropList};
@@ -334,14 +334,14 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
                 (first, last, rolled) = (0, list[pick].eras.len().saturating_sub(1), [0; 2]);
             }
             let cancelled = clicked(cancel) || is_key_pressed(KeyCode::Escape);
-            if cancelled || clicked(ok) || is_key_pressed(KeyCode::Enter) {
+            if cancelled || clicked(ok) || enter_pressed() {
                 (opts.last_start, opts.last_end) = (first, last);
             }
             if cancelled {
                 opts.save();
                 return None;
             }
-            if clicked(ok) || is_key_pressed(KeyCode::Enter) {
+            if clicked(ok) || enter_pressed() {
                 let e = &list[pick];
                 opts.last_scenario = e.folder.clone();
                 (opts.last_difficulty, opts.last_routing, opts.last_ai) = (difficulty, routing, rivals);
