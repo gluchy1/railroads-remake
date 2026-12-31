@@ -45,19 +45,17 @@ fn ours() -> bool {
 pub(crate) struct Known {
     cards: Vec<[u64; 3]>,
     listed: Vec<bool>,
-    worked: std::collections::HashMap<(usize, usize), u64>,
+    worked: std::collections::HashMap<(usize, usize), (u64, u64)>,
 }
 
 /// What connections are scored by, looked up once for a whole list: the goods' worth, the goods
 /// each place makes and takes (a bit for each), those a city works up into others (its industries
-/// or itself; nothing for an industry on its own), the last two places of the list and those with
-/// a human's station.
+/// or itself; nothing for an industry on its own) and the places with a human's station.
 struct Scale {
     w: Vec<f32>,
     makes: Vec<u64>,
     takes: Vec<u64>,
     works: Vec<u64>,
-    last: [Option<usize>; 2],
     human: Vec<usize>,
 }
 
@@ -67,12 +65,11 @@ impl Scale {
         (self.makes[a] & self.takes[b], self.makes[b] & self.takes[a])
     }
 
-    /// The goods worth three times as much from `a` to `b`:
-    /// those a city there works up. The original marks a city's own only after going through all
-    /// places, so on its way to the last one alone.
-    fn worked_up(&self, a: usize, b: usize) -> u64 {
-        let last = self.last.into_iter().flatten().find(|&q| q != a);
-        self.works[b] | if last == Some(b) { self.works[a] } else { 0 }
+    /// The goods worth three times as much from `a` to `b`, and back: those that the city they go
+    /// to works up. (The original marks what a city at `a` works up only after going through all
+    /// places, so for the last one alone.)
+    fn worked_up(&self, a: usize, b: usize) -> (u64, u64) {
+        (self.works[b], self.works[a])
     }
 }
 
@@ -765,11 +762,8 @@ impl Game {
             let mut open = None;
             for &g in &m.chain[from..] {
                 let places = self.ai_source(g).map_or(Vec::new(), |r| r.1);
-                // the original asks by mistake for another station of the same stage
-                let earlier = match before {
-                    Some(b) if ours() => self.ai_source(b).map_or(Vec::new(), |r| r.1),
-                    _ => places.clone(),
-                };
+                // (the original asks by mistake for another station of the same stage)
+                let earlier = before.and_then(|b| self.ai_source(b)).map_or(Vec::new(), |r| r.1);
                 let own = |&q: &usize| self.ai_station_at(p, q);
                 let joined = |s: usize| {
                     earlier.iter().filter_map(own).any(|x| x != s && self.net.route(x, s).is_some() && self.net.route(s, x).is_some())
@@ -825,12 +819,11 @@ impl Game {
             if m.places.contains(&b) {
                 let w = m.weight * 0.001;
                 bonus = bonus.max(w);
-                // twice as much when the good is carried from here to there; the other way round the
-                // original asks by mistake whether mail is made there, or passengers when the good is
-                // not taken here, so to a city it is always twice (1.1)
-                let there = s.ways(a, b).0 >> m.good & 1 == 1;
-                let asked = usize::from(m.good != 0 && s.takes[a] >> m.good & 1 == 1);
-                if there || s.makes[b] >> asked & 1 == 1 {
+                // twice as much when the good is carried between them, whichever way (for the way back
+                // the original asks by mistake whether mail or passengers are made there, so to a city
+                // it is always twice)
+                let (there, back) = s.ways(a, b);
+                if (there | back) >> m.good & 1 == 1 {
                     bonus += w;
                 }
             }
@@ -844,9 +837,7 @@ impl Game {
         let (n, k) = (self.world.cities.len(), self.producers.len());
         let human =
             (0..self.net.stations.len()).filter(|&s| !self.players[self.net.stations[s].owner].ai).map(|s| self.place_of(s)).collect();
-        let mut places = self.ai_places().into_iter().rev();
-        let last = [places.next(), places.next()];
-        let mut s = Scale { w: self.ai_weights(), makes: vec![0; k], takes: vec![0; k], works: vec![0; k], last, human };
+        let mut s = Scale { w: self.ai_weights(), makes: vec![0; k], takes: vec![0; k], works: vec![0; k], human };
         for (q, pr) in self.producers.iter().enumerate() {
             // (an industry in a city counts for the city too)
             let city = q.checked_sub(n).and_then(|i| self.world.industries[i].city);
@@ -887,7 +878,8 @@ impl Game {
             return;
         }
         for b in self.ai_places().into_iter().filter(|&b| b != a) {
-            *self.known.worked.entry((a, b)).or_default() |= s.worked_up(a, b);
+            let (known, now) = (self.known.worked.entry((a, b)).or_default(), s.worked_up(a, b));
+            *known = (known.0 | now.0, known.1 | now.1);
         }
     }
 
@@ -1715,7 +1707,7 @@ impl Game {
 
     /// Stops of train `i` with a visit to `s` and back put in where it first comes to the partner of
     /// `s`: the best of the runs from `s` to its stations and of the best one there is
-    /// to `s`. By the same mistake as above that one may come from a station the train does not
+    /// to `s`. That one may come from a station the train does not
     /// visit: then its stops stay as they are. From one too far down the list it does
     /// not count, and the next best is not looked for.
     fn ai_detour(&self, p: usize, w: &[f32], i: usize, s: usize) -> Option<Vec<usize>> {
@@ -1783,7 +1775,7 @@ impl Game {
     }
 
     /// Value of a connection from place `a` to place `b` for player `p`: the best good of w·0.001 per direction it can go, ×3 for one that the city
-    /// at `b` works up, ×0.2 for Mail/Passengers after 3 years, × the distance factor; less the
+    /// it goes to works up, ×0.2 for Mail/Passengers after 3 years, × the distance factor; less the
     /// human's hold on it.
     fn route_value(&self, p: usize, s: &Scale, a: usize, b: usize) -> f32 {
         let late = self.calendar.year.saturating_sub(self.calendar.start) > 3;
@@ -1797,7 +1789,7 @@ impl Game {
                 continue;
             }
             let mut v = dirs as f32 * w * 0.001;
-            if worked >> g & 1 == 1 {
+            if (there & worked.0 | back & worked.1) >> g & 1 == 1 {
                 v *= 3.0;
             }
             if late && self.world.goods[g].class <= 1 {
@@ -2784,8 +2776,8 @@ mod tests {
         assert!(g.ai_source(passengers).unwrap().1.contains(&c));
     }
 
-    /// What a city works up counts three times on the way there, and on the way out only to the
-    /// last place of the list; an industry on its own never does that.
+    /// What a city works up counts three times on the way there and on the way back to it; an
+    /// industry on its own never does that.
     #[test]
     #[ignore = "needs the original game"]
     fn a_good_worked_up_in_a_city_is_worth_three_times() {
@@ -2809,11 +2801,11 @@ mod tests {
         assert_eq!(times(&g), [1, 1, 1, 1]);
         // its own, then that of an industry in it
         g.producers[city].recipes = vec![r(Some(coal), Some(steel))];
-        assert_eq!(times(&g), [3, 3, 1, 3]);
+        assert_eq!(times(&g), [3, 3, 3, 3]);
         g.producers[city].recipes.clear();
         let i = (0..g.world.industries.len()).find(|&i| g.world.industries[i].city == Some(city)).unwrap();
         g.producers[n + i].recipes = vec![r(Some(coal), Some(steel))];
-        assert_eq!(times(&g), [3, 3, 1, 3]);
+        assert_eq!(times(&g), [3, 3, 3, 3]);
         g.producers[n + i].recipes.clear();
         // the mill out in the country
         g.producers[city].recipes = vec![r(None, Some(coal))];
@@ -3013,14 +3005,17 @@ mod tests {
             assert!(g.ai_score(1, &w, home, q, false) > g.route_value(1, &w, home, q));
         }
         assert!(g.ai_places().into_iter().any(|q| q != home && !m.places.contains(&q) && g.ai_score(1, &w, home, q, false) > 0.0));
-        // twice as much towards a place that makes mail and passengers, whatever the mission is about
+        // twice as much when the good comes from there and is taken here, whatever else is made there
         let mine = m.places[0];
         let mut w = w;
         let bonus = |w: &super::Scale| g.ai_mission_terms(1, w, home, mine).1;
-        w.makes[mine] = 1 << coal;
+        let about = g.players[1].ai_state.missions[0].good;
+        (w.makes[mine], w.takes[home]) = (0b11, 0);
         let once = bonus(&w);
-        w.makes[mine] |= 0b11;
-        assert!(once > 0.0 && bonus(&w) == 2.0 * once);
+        w.makes[mine] |= 1 << about;
+        assert!(once > 0.0 && bonus(&w) == once);
+        w.takes[home] = 1 << about;
+        assert_eq!(bonus(&w), 2.0 * once);
 
         // a city makes what it and its industries have in stock, and takes all they take
         let n = g.world.cities.len();
@@ -3052,17 +3047,18 @@ mod tests {
         assert_eq!((m.stage, m.done), (Some(steel), false));
     }
 
-    /// A slip of both versions: a further stage of a mission wants two joined stations
-    /// at producers of its own good, not one there and one at the stage before.
+    /// A further stage of a mission wants a station joined to one at the stage before (the original
+    /// asks by mistake for two at producers of its own good).
     #[test]
     #[ignore = "needs the original game"]
-    fn a_further_stage_wants_two_joined_stations_of_its_own() {
+    fn a_further_stage_wants_a_station_joined_to_the_stage_before() {
         let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
         g.add_ai(1);
         g.actor = 1;
         g.players[1].cash = 5_000_000;
         g.demo("Wilmington", "Dover").unwrap();
         let (a, b) = (g.place_of(0), g.place_of(1));
+        let far = g.ai_places().into_iter().find(|q| ![a, b].contains(q)).unwrap();
         let good = |n: &str| g.world.goods.iter().position(|x| x.name == n).unwrap();
         let (coal, steel) = (good("Coal"), good("Steel"));
         let r =
@@ -3079,9 +3075,9 @@ mod tests {
             let m = &g.players[1].ai_state.missions[0];
             (m.stage, m.done)
         };
-        // the mine at one end of the line and the mill at the other are not enough
-        assert_eq!(stage(&[b]), (Some(steel), false));
-        assert!(stage(&[a, b]).1);
+        // the mill out of reach, then at the other end of the line
+        assert_eq!(stage(&[far]), (Some(steel), false));
+        assert!(stage(&[b]).1);
     }
 
     /// As in 1.1: the nearest mission weighs by the plain price, a new station is set against the
