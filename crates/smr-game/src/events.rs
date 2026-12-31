@@ -359,11 +359,11 @@ impl Game {
             None => self.mayor_wait(),
         };
         left = left.saturating_sub(1);
-        if left == 0 {
+        if left <= 0 {
             left = self.mayor_wait();
-            // with no industry left to ask for the original's count goes below zero for good
-            if self.events.mayor.is_none() && !self.offer_mayor() {
-                left = -1;
+            // (with no industry to ask for, another time: the original never asked again)
+            if self.events.mayor.is_none() {
+                self.offer_mayor();
             }
         }
         self.events.mayor_in = Some(left);
@@ -630,6 +630,28 @@ mod tests {
         assert!(g.events.mayor.is_none(), "partial loads must sum up to finish offer");
         assert!(g.players[1].ai_state.look && !g.players[0].ai_state.look);
         assert_eq!(g.players[0].cash, cash + MAYOR_REWARD);
+    }
+
+    /// A mayor who finds nothing to ask for tries again later.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn mayors_do_not_give_up() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        let cities: Vec<bool> = g.producers.iter_mut().map(|p| std::mem::take(&mut p.in_city)).collect();
+        g.events.mayor_in = Some(1);
+        g.mayor_tick();
+        assert!(g.events.mayor.is_none() && g.events.mayor_in.is_some_and(|n| n > 0));
+        for (p, city) in g.producers.iter_mut().zip(cities) {
+            p.in_city = city;
+        }
+        // (a game saved when they had given up)
+        g.events.mayor_in = Some(-1);
+        g.mayor_tick();
+        assert!(g.events.mayor.is_some());
     }
 
     #[test]
