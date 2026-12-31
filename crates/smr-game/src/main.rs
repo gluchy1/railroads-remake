@@ -4564,7 +4564,7 @@ impl Models {
     }
 
     /// The cars of ours that the trains of a loaded game have: those that are kept are read behind the
-    /// loading screen. The others are made while the game goes on with its own cars.
+    /// loading screen, for a few seconds at most. The others come while the game goes on with its own.
     async fn read_cars(&mut self, game: &Game, loading: &loading::Loading, tex: &mut ui::UiTex) {
         if same_each_time() {
             return;
@@ -4578,11 +4578,16 @@ impl Models {
             }
         }
         (kinds, self.later) = kinds.into_iter().partition(|(kfm, size)| self.cache.is_kept(&self.assets, kfm, *size));
-        let all = kinds.len();
+        let (all, start) = (kinds.len(), std::time::Instant::now());
         loop {
             self.cache.while_loading();
             kinds.retain(|(kfm, size)| !self.cache.wagon_ready(&self.assets, kfm, Some(*size), false));
             if kinds.is_empty() {
+                return;
+            }
+            // other programs may leave our threads no time at all: the rest comes while the game goes on
+            if start.elapsed().as_secs_f32() > 3.0 {
+                self.later.extend(kinds);
                 return;
             }
             loading.progress(tex, all - kinds.len(), all).await;
