@@ -858,16 +858,16 @@ impl Network {
         let v1 = (t * v as f32) as i64;
         self.pieces[p].value = v1;
         self.pieces.push(Piece { a: m, b, curve: c2, spans: Vec::new(), owner, overlap, value: ((1.0 - t) * v as f32) as i64 });
-        // stations stay where they stand and keep the half they stop on; one on the first half
-        // keeps its share of the way too, so trains stop as much sooner as it is shorter
+        // stations stay where they stand and keep the half they stop on, and trains go on stopping by
+        // them (in the original one on the first half kept its share of the way, and they stopped short)
         let beside = self.stations_on(p);
         for &st in &beside {
             self.settle(st);
             let (m, over) = (self.station_centre(st), self.stand(st, p).t > t);
             let st = &mut self.stations[st];
             st.moved = Some(m);
+            st.stands.retain(|x| x.piece != p);
             if over {
-                st.stands.retain(|x| x.piece != p);
                 for x in std::iter::once(&mut st.piece).chain(&mut st.extra).filter(|x| **x == p) {
                     *x = q;
                 }
@@ -2499,8 +2499,8 @@ mod tests {
         assert!(off < 0.5 && (c.t_at(cut) * c.length - 102.2 - 750.0).abs() < 1.0);
         net.split(&world, 0, cut, 1900).unwrap();
         let [first, second] = &net.stations[..] else { panic!() };
-        assert_eq!((first.piece, first.stands[0].piece, first.stands[0].t), (0, 0, 0.025));
-        assert!((net.stop_on_way(0, 0) - 19.3).abs() < 0.1);
+        assert_eq!((first.piece, first.stands.len(), first.stands[0].piece), (0, 1, 0));
+        assert!((net.stop_on_way(0, 0) - 102.2).abs() < 10.0, "trains stop where they did: {}", net.stop_on_way(0, 0));
         assert_eq!((second.piece, second.stands.len(), second.stands[0].piece), (1, 1, 1));
         let (at, to) = (second.stands[0].at, c.point(0.5));
         assert!((at[0] - to[0]).hypot(at[1] - to[1]) < 30.0);
