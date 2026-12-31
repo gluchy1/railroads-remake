@@ -556,6 +556,33 @@ fn key_named(s: &str) -> Option<KeyCode> {
     }
 }
 
+/// A pull of the right button by so many pixels to a side turns the view; less is a click.
+const PULL: f32 = 5.0;
+
+/// The right button held on the map: a click until it is pulled aside, a turn of the view from then on.
+#[derive(Clone, Copy)]
+struct RightHold {
+    /// Where it went down, and once it turns the view, where it was a frame ago.
+    x: f32,
+    turns: bool,
+}
+
+impl RightHold {
+    /// The pixels to turn the view by with the mouse at `x`. The first turn is what goes past the
+    /// [`PULL`], so the view does not jump.
+    fn turn(&mut self, x: f32) -> f32 {
+        let mut by = x - self.x;
+        if !self.turns {
+            if by.abs() <= PULL {
+                return 0.0;
+            }
+            by -= PULL.copysign(by);
+        }
+        *self = Self { x, turns: true };
+        by
+    }
+}
+
 /// The mouse button while laying track.
 #[derive(Default, Clone, Copy)]
 struct Lay {
@@ -1478,6 +1505,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     let mut tool = Tool::Look;
     // where the left and the right button went down on the map, until they come up
     let mut held_from = [None::<Vec2>; 2];
+    let mut right_hold: Option<RightHold> = None;
     // height chosen for the free end of the track being laid, and when a held key repeats
     let mut raised: Option<f32> = None;
     let mut raise_again = 0.0f64;
@@ -1791,18 +1819,24 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         let ride_out = RIDE_DIST[1] * out / DIST[1];
         ride.goal.1 = ride.goal.1.min(ride_out);
-        // dragging with the wheel held turns the view half a degree a pixel (the right button too: ours)
+        // dragging with the wheel held turns the view half a degree a pixel; the right button too (ours),
+        // but only pulled away from where it went down, or a click would turn it as well
         let on_alert = alert_rows.iter().any(|r| r.0.contains(mouse));
-        if orbit
-            && (!(on_log || on_alert) || drag.is_some())
-            && (is_mouse_button_down(MouseButton::Right) || is_mouse_button_down(MouseButton::Middle))
-        {
-            if let Some(prev) = drag {
-                if riding { &mut ride } else { &mut cam }.turn((mouse.x - prev.x) * 0.5f32.to_radians());
-            }
+        let on_message = on_log || on_alert;
+        if !orbit {
+            right_hold = None;
+        } else if is_mouse_button_pressed(MouseButton::Right) {
+            right_hold = (!on_message).then_some(RightHold { x: mouse.x, turns: false });
+        }
+        let mut turn = right_hold.as_mut().filter(|_| is_mouse_button_down(MouseButton::Right)).map_or(0.0, |h| h.turn(mouse.x));
+        if orbit && (!on_message || drag.is_some()) && is_mouse_button_down(MouseButton::Middle) {
+            turn = drag.map_or(0.0, |from| mouse.x - from.x);
             drag = Some(mouse);
         } else if flying.is_none() {
             drag = None;
+        }
+        if turn != 0.0 {
+            if riding { &mut ride } else { &mut cam }.turn(turn * 0.5f32.to_radians());
         }
         // on a Mac, Command does what Ctrl does (`keys.rs`)
         let cmd = keys::MAC && (is_key_down(KeyCode::LeftSuper) || is_key_down(KeyCode::RightSuper));
@@ -3096,8 +3130,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         let up = |from: &mut Option<Vec2>, b| from.take_if(|_| !is_mouse_button_down(b)).filter(|_| !on_window);
         let let_go = up(&mut held_from[0], MouseButton::Left).is_some();
-        // pulled away it has turned the view
-        let right_click = up(&mut held_from[1], MouseButton::Right).is_some_and(|p| p.distance(mouse) < 5.0);
+        // pulled away it has turned the view; else it is a click, wherever on the map's screen it comes up
+        let right_click =
+            held_from[1].take_if(|_| !is_mouse_button_down(MouseButton::Right)).is_some() && on_map && !right_hold.is_some_and(|h| h.turns);
         // look tool: click a train, a station, a place or rails to inspect it; a train comes
         // before the place it stands at
         let near_train = models.as_mut().filter(|_| on_ground && !hud.covers(mouse)).and_then(|m| m.train_under(&game, ro, rd));
@@ -6749,6 +6784,23 @@ fn sell_track(game: &mut Game, p: usize, texts: &mut Vec<(Vec3, String, bool, f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Moves of the right button: where it goes frame by frame, how far the view turns and whether it was a click.
+    #[test]
+    fn the_right_button_turns_the_view_or_clicks_never_both() {
+        let hold = |to: &[f32]| {
+            let mut h = RightHold { x: 100.0, turns: false };
+            let by: Vec<f32> = to.iter().map(|x| h.turn(*x)).collect();
+            (by, !h.turns)
+        };
+        // a shaky click, there and back
+        assert_eq!(hold(&[100.0, 103.0, 105.0, 95.0, 100.0]), (vec![0.0; 5], true));
+        // a slow pull begins with no jump, and is no click even back where it began
+        assert_eq!(hold(&[104.0, 106.0, 107.0, 100.0]), (vec![0.0, 1.0, 1.0, -7.0], false));
+        assert_eq!(hold(&[94.0, 93.0]), (vec![-1.0, -1.0], false));
+        // a quick one turns by all but the first pixels
+        assert_eq!(hold(&[140.0, 140.0]), (vec![35.0, 0.0], false));
+    }
 
     /// Wherever the mouse is, also far beside its window, it points at land that is drawn or at nothing;
     /// in a minimised window, one dot large, always at nothing.
