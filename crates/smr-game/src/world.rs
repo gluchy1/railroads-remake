@@ -623,13 +623,20 @@ impl World {
             crate::landscape::randomize_land(&mut world, &trees, &mut rng);
             world.rebuild_heights()?;
         }
-        if layout.cities {
-            crate::landscape::randomize_cities(&mut world, &mut rng);
-        }
-        if layout.exact {
+        let in_table_order = |world: &mut World| {
             let tags: Vec<String> = world.cities.iter().map(|c| c.tag.clone()).collect();
             let order = crate::tables::order(&tags.iter().map(String::as_str).collect::<Vec<_>>());
             world.cities.sort_by_key(|c| order.iter().position(|o| o.eq_ignore_ascii_case(&c.tag)));
+        };
+        // (before they get random places: that is the order in which the original gives them out)
+        if layout.exact && layout.matched {
+            in_table_order(&mut world);
+        }
+        if layout.cities {
+            crate::landscape::randomize_cities(&mut world, &mut rng);
+        }
+        if layout.exact && !layout.matched {
+            in_table_order(&mut world);
         }
         world.eras = crate::goals::parse_eras(&scenario.tree, &world.cities);
         world.events = crate::events::load_events(install, files.events.as_deref(), &world.goods);
