@@ -2,7 +2,7 @@
 //! generators, run on the scenario's own map before industries are placed.
 
 use crate::cities::Lcg;
-use crate::terrain_mat::MATERIALS;
+use crate::terrain_mat::{MATERIALS, material_of};
 use crate::world::{GRID, SPACING, World};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -32,6 +32,10 @@ pub struct Layout {
     /// may stand beyond its edge, where the camera does not go.
     #[serde(default)]
     pub on_map: bool,
+    /// The random land and cities come out number for number as the original's for the same seed.
+    /// Older saves stand on a map of our first generators, which strayed from the rivers on.
+    #[serde(default)]
+    pub matched: bool,
     /// Older saves rebuild their stations and industries around the original New Jersey site.
     #[serde(default)]
     pub manhattan: bool,
@@ -56,7 +60,16 @@ impl Layout {
 
     /// What a save that does not say was played on.
     pub fn old() -> Self {
-        Self { exact: false, apart: false, last_try: false, on_map: false, manhattan: false, regional: false, ..Self::default() }
+        Self {
+            exact: false,
+            apart: false,
+            last_try: false,
+            on_map: false,
+            matched: false,
+            manhattan: false,
+            regional: false,
+            ..Self::default()
+        }
     }
 }
 
@@ -71,6 +84,7 @@ impl Default for Layout {
             apart: true,
             last_try: true,
             on_map: true,
+            matched: true,
             manhattan: false,
             regional: false,
         }
@@ -94,6 +108,8 @@ fn below(rng: &mut Lcg, n: i32) -> i32 {
 
 struct Land<'a> {
     rng: &'a mut Lcg,
+    /// [`Layout::matched`].
+    matched: bool,
     /// Samples per side.
     n: i32,
     height: Vec<u8>,
@@ -109,11 +125,14 @@ struct Land<'a> {
 /// sea only comes in where its own ground was low.
 pub fn randomize_land(world: &mut World, trees: &[u8], rng: &mut Lcg) {
     let (size, n) = (world.grid * world.grid, world.grid as i32);
+    // a pond keeps the ground the scenario has there
+    let material = if world.layout.matched { world.material.iter().map(|&m| material_of(m)).collect() } else { vec![0; size] };
     let mut l = Land {
         rng,
+        matched: world.layout.matched,
         n,
         height: std::mem::take(&mut world.source),
-        material: vec![0; size],
+        material,
         known: vec![OPEN; size],
         mark: vec![0; size],
         tree: vec![0; size],
@@ -286,31 +305,37 @@ impl Land<'_> {
     fn fill_one(&mut self, x: i32, y: i32, reach: i32, level: u8) {
         let (x0, x1, y0, y1) = ((x - reach).max(0), (x + reach).min(self.n), (y - reach).max(0), (y + reach).min(self.n));
         let far = (((x - x0).pow(2) + (y - y0).pow(2)) as f32).sqrt();
-        let weight = |xx: i32, yy: i32| (far - (((xx - x).pow(2) + (yy - y).pow(2)) as f32).sqrt()).powi(2);
+        let nearness = |xx: i32, yy: i32| far - (((xx - x).pow(2) + (yy - y).pow(2)) as f32).sqrt();
+        // the square is a double, all the rest single
+        let matched = self.matched;
+        let weight = |xx: i32, yy: i32| if matched { (nearness(xx, yy) as f64).powi(2) } else { nearness(xx, yy).powi(2) as f64 };
+        let add = |to: &mut f32, w: f64| *to = (*to as f64 + w) as f32;
         let (mut total, mut sum, mut mats) = (0.0f32, 0.0f32, [0.0f32; 38]);
         for yy in y0..y1 {
             for xx in x0..x1 {
                 let i = self.at(xx, yy);
                 if self.known[i] < level && (xx, yy) != (x, y) {
                     let w = weight(xx, yy);
-                    total += w;
-                    sum += self.height[i] as f32 * w;
-                    mats[self.material[i] as usize] += w;
+                    add(&mut total, w);
+                    sum += (self.height[i] as f64 * w) as f32;
+                    add(&mut mats[self.material[i] as usize], w);
                 }
             }
         }
-        let mean = sum / total;
+        let part = 1.0 / total;
+        let mean = if matched { sum * part } else { sum / total };
         let mut off = 0.0f32;
         for yy in y0..y1 {
             for xx in x0..x1 {
                 let i = self.at(xx, yy);
                 if self.known[i] < level && (xx, yy) != (x, y) {
                     let w = weight(xx, yy);
-                    off += (self.height[i] as f32 - mean).powi(2) * w;
+                    let d = self.height[i] as f32 - mean;
+                    off += if matched { (w * d as f64) as f32 * d } else { d.powi(2) * w as f32 };
                 }
             }
         }
-        let rough = (off / total).sqrt() * 1.25;
+        let rough = if matched { off * part } else { off / total }.sqrt() * 1.25;
         let h = (mean as i32 + below(self.rng, rough as i32 + 1) - (rough * 0.5) as i32).clamp(0, 255);
         let i = self.at(x, y);
         self.height[i] = h as u8;
@@ -362,7 +387,10 @@ impl Land<'_> {
     /// Two rivers across and two down, then their banks.
     fn rivers(&mut self) {
         for id in 20..24 {
-            let (a, b) = (below(self.rng, self.n), below(self.rng, self.n));
+            // the original draws twice and takes the second number for both ends
+            let a = below(self.rng, self.n);
+            let b = below(self.rng, self.n);
+            let a = if self.matched { b } else { a };
             let (from, to) = if id < 22 { ((0, a), (self.n - 1, b)) } else { ((a, 0), (b, self.n - 1)) };
             self.river(from, to, id);
         }
@@ -399,7 +427,7 @@ impl Land<'_> {
         loop {
             let (ax, ay) = ((to.0 - x).abs(), (to.1 - y).abs());
             let mut moved = false;
-            for _ in 0..100 {
+            for tried in 1..=100 {
                 left -= 1;
                 if left < 0 {
                     return;
@@ -414,10 +442,11 @@ impl Land<'_> {
                     v.1 += towards.1 as f32;
                 }
                 if below(self.rng, 26) == 0 {
-                    v.0 += self.rng.next() as f32 * 60.0 / 32768.0 + 0.1;
-                    v.1 += self.rng.next() as f32 * 60.0 / 32768.0 + 0.1;
+                    let (dx, dy) = (self.rng.next() as f32 * 60.0 / 32768.0, self.rng.next() as f32 * 60.0 / 32768.0);
+                    v = if self.matched { (v.0 + dx + 0.1, v.1 + dy + 0.1) } else { (v.0 + (dx + 0.1), v.1 + (dy + 0.1)) };
                 }
-                let s = 30.0 / (v.0 * v.0 + v.1 * v.1).sqrt();
+                let speed = (v.0 * v.0 + v.1 * v.1).sqrt();
+                let s = if self.matched { 1.0 / (speed * (1.0 / 30.0)) } else { 30.0 / speed };
                 v = (v.0 * s, v.1 * s);
                 let c = v.0.abs() * self.rng.next() as f32 / 32768.0 / (self.rng.next() as f32 * v.1.abs() / 32768.0 + 1.0);
                 let dir = (if v.0 > 0.0 { 1 } else { -1 }, if v.1 > 0.0 { 1 } else { -1 });
@@ -440,7 +469,8 @@ impl Land<'_> {
                     self.mark[i] = id;
                     self.material[i] = 5;
                     (x, y) = (nx, ny);
-                    moved = true;
+                    // (a step taken at the last try ends the original's river as well)
+                    moved = tried < 100 || !self.matched;
                     break;
                 }
                 if self.height[self.at(x + dir.0, y)] > 95 {
@@ -486,7 +516,7 @@ impl Land<'_> {
     }
 }
 
-/// the original with random places: cities in file order, each 3 000 from
+/// the original with random places: cities in the order of its table, each 3 000 from
 /// the others (measured outside 100 · level + 300), less the longer it takes, 900 from water and on
 /// ground neither high nor steep.
 pub fn randomize_cities(world: &mut World, rng: &mut Lcg, stop: &AtomicBool) {
@@ -509,8 +539,10 @@ pub fn randomize_cities(world: &mut World, rng: &mut Lcg, stop: &AtomicBool) {
                 let (col, row) = (g[0].round() as i32, g[1].round() as i32);
                 let n = world.grid as i32;
                 let at = |x: i32, y: i32| (y.clamp(0, n - 1) * n + x.clamp(0, n - 1)) as usize;
+                // (the way to the water is asked of the cell, the ground of the nearest sample)
+                let near = if world.layout.matched { at(g[0] as i32, g[1] as i32) } else { at(col, row) };
                 let close = done.iter().any(|(q, r)| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) - r * r < apart * apart);
-                if close || !(0..n).contains(&col) || !(0..n).contains(&row) || 900.0 / SPACING >= shore[at(col, row)] as f32 {
+                if close || !(0..n).contains(&col) || !(0..n).contains(&row) || 900.0 / SPACING >= shore[near] as f32 {
                     continue;
                 }
                 let spots = || (row - 8..row + 8).flat_map(|y| (col - 8..col + 8).map(move |x| at(x, y)));
@@ -592,11 +624,52 @@ mod tests {
                 assert_eq!(Game::saved_map(&install, &path).unwrap().1, layout);
                 assert_eq!(Game::load_game(world.clone(), &path).unwrap().world.layout, layout);
             }
-            save["version"] = 4.into();
+            save["version"] = 5.into();
             std::fs::write(&path, save.to_string()).unwrap();
             assert_eq!(Game::bad_save(&path), Some("The file version is invalid."));
         }
         std::fs::remove_file(path).ok();
+    }
+
+    /// Ground, materials, woods and the cities' places as one number.
+    fn print_of(w: &World) -> u64 {
+        let cities = w.cities.iter().flat_map(|c| c.pos).flat_map(|v| v.to_bits().to_le_bytes());
+        let all = w.source.iter().copied().chain(w.material.iter().flatten().copied()).chain(w.clutter_tree.iter().copied()).chain(cities);
+        all.fold(0xCBF2_9CE4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01B3))
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn an_older_save_keeps_its_random_map() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        for (folder, seed, print) in [("US_East", 7, 0x3216_268E_6A9B_8622), ("Germany", 1234, 0x8761_602C_FE56_6F83)] {
+            let layout = Layout { seed, land: true, cities: true, matched: false, ..Layout::default() };
+            let w = World::load_layout(&install, folder, layout).unwrap();
+            assert_eq!(print_of(&w), print, "{folder}: {:#x}", print_of(&w));
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn random_maps_are_those_of_the_original() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        // (the numbers before and after the land and the places of the first cities, from the original running)
+        let mut w = World::load_us_east(&install).unwrap();
+        w.layout = Layout::default();
+        let trees: Vec<u8> = crate::clutter::ClutterSets::load(&install).unwrap().trees.iter().map(|t| t.uid).collect();
+        let mut rng = Lcg(0x70A4_FA4B);
+        randomize_land(&mut w, &trees, &mut rng);
+        assert_eq!(rng.0, 0x4FD5_93B5);
+        w.rebuild_heights().unwrap();
+        randomize_cities(&mut w, &mut rng, &AtomicBool::new(false));
+        let at: Vec<[i32; 2]> = w.cities[..3].iter().map(|c| c.pos.map(|v| v as i32)).collect();
+        assert_eq!(at, [[-5683, -2406], [-1792, 4249], [-3840, 6604]]);
     }
 
     #[test]
@@ -617,6 +690,10 @@ mod tests {
         let g = crate::game::Game::new(World::load_layout(&install, "US_East", layout).unwrap());
         let path = std::env::temp_dir().join(format!("smr-random-map-{}.json", std::process::id()));
         g.save_game(&path).unwrap();
+        let version =
+            |path: &std::path::Path| serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()).unwrap()["version"].clone();
+        assert_eq!(version(&path), 4, "closed to games that would build another map");
+        assert_eq!(crate::game::Game::bad_save(&path), None);
         assert_eq!(crate::game::Game::saved_map(&install, &path).unwrap(), (g.world.files.folder.clone(), layout));
         assert!(crate::game::Game::load_game(World::load_us_east(&install).unwrap(), &path).is_err(), "another map");
         let h = crate::game::Game::load_game(World::load_layout(&install, "US_East", layout).unwrap(), &path).unwrap();
