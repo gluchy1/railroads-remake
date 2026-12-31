@@ -627,7 +627,7 @@ fn draw_place(game: &Game, what: Subject, tex: &mut UiTex, mouse: Vec2) {
                 let yearly = money(pr.yearly(month));
                 let about = match pr.holder {
                     None if !game.level().train_table && !game.auction_waits(i) => {
-                        format!("Buy: {}, YRev: {yearly}", money(game.industry_value(i)))
+                        format!("Buy: {}, YRev: {yearly}", money(game.asking_price(i)))
                     }
                     _ => format!("Profit: {}, YRev: {yearly}", money(pr.share[2] - pr.price)),
                 };

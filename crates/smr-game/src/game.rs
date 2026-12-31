@@ -3030,8 +3030,14 @@ impl Game {
         (p.growth.trunc() as i64 * 1000 + 6 * mean as i64) * (p.level + 1) as i64
     }
 
+    /// What an auction of industry `i` opens at. One long left alone may be worth less than nothing; it
+    /// is given away then (the original paid whoever took it, and nobody could outbid them).
+    pub fn asking_price(&self, i: usize) -> i64 {
+        self.industry_value(i).max(0)
+    }
+
     /// Put industry `i` up for auction (INDUSTRYAUCTION): the opening
-    /// price is reserved from cash at once. For one run down it is below zero: cash goes up.
+    /// price is reserved from cash at once.
     pub fn start_auction(&mut self, i: usize) -> Result<i64> {
         let p = self.world.cities.len() + i;
         ensure!(i < self.world.industries.len(), "No such industry");
@@ -3039,7 +3045,7 @@ impl Game {
         ensure!(self.producers[p].holder.is_none(), "{} is already owned", self.producers[p].name);
         let busy = self.auction.iter().chain(&self.auction_queue).any(|a| a.patent.is_none() && a.industry == i);
         ensure!(!busy, "{} is already up for auction", self.producers[p].name);
-        let price = self.industry_value(i);
+        let price = self.asking_price(i);
         ensure!(self.players[self.actor].cash >= price, "Not enough cash ({} needed)", money(price));
         self.players[self.actor].cash -= price;
         self.auction_queue.push(Auction {
@@ -3070,8 +3076,7 @@ impl Game {
         let least = if self.world.name == "Tutorial" { AUCTION_EXTEND / 2 } else { AUCTION_EXTEND };
         let Some(a) = self.auction.as_mut() else { anyhow::bail!("No auction running") };
         let bid = if a.led || step > 10_000 { a.bid + step } else { a.bid };
-        // compared without a sign: from below zero no bid goes to zero or past it
-        ensure!(bid as u32 > a.bid as u32 || (!a.led && bid == a.bid), "Bid must raise the price");
+        ensure!(bid > a.bid || (!a.led && bid == a.bid), "Bid must raise the price");
         let own = if a.led && a.leader == me { a.bid } else { 0 };
         ensure!(self.players[me].cash + own >= bid, "Not enough cash");
         if a.led {
@@ -5624,7 +5629,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs the original game"]
-    fn who_auctions_an_industry_run_down_is_paid() {
+    fn an_industry_run_down_costs_nothing_and_can_be_outbid() {
         let install = install_dir();
         if !install.exists() {
             return;
@@ -5635,16 +5640,18 @@ mod tests {
         let i = (0..g.world.industries.len()).find(|&i| g.producers[n + i].in_city).unwrap();
         g.producers[n + i].growth = -1000.0;
         let cash = g.players[0].cash;
-        let price = g.start_auction(i).unwrap();
-        assert!(price < -10_000);
-        assert_eq!(g.players[0].cash, cash - price);
+        assert!(g.industry_value(i) < -10_000);
+        assert_eq!(g.start_auction(i).unwrap(), 0);
+        assert_eq!(g.players[0].cash, cash);
         while g.auction.is_none() {
             g.step();
         }
         g.actor = 1;
-        while g.raise_bid(10_000).is_ok() {}
-        assert!((-10_000..0).contains(&g.auction.as_ref().unwrap().bid));
-        assert_eq!(g.players[0].cash, cash);
+        let theirs = g.players[1].cash;
+        g.raise_bid(10_000).unwrap();
+        let a = g.auction.as_ref().unwrap();
+        assert_eq!((a.bid, a.leader), (10_000, 1));
+        assert_eq!((g.players[0].cash, g.players[1].cash), (cash, theirs - 10_000));
     }
 
     /// Track longer than a third of the map is laid in pieces that go on from each other.
