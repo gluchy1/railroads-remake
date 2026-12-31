@@ -686,7 +686,7 @@ impl Train {
 
     /// The piece after the one its engine is on, on the way to the stop ahead.
     pub fn next_piece(&self, net: &Network) -> Option<PieceId> {
-        let k = self.route_index((self.dist - self.engine.front).max(0.0)) + 1;
+        let k = self.engine_index() + 1;
         (!self.turned && k <= self.at_stop(net)).then(|| self.route[k].0)
     }
 
@@ -695,7 +695,7 @@ impl Train {
     pub fn ends_loop_over(&self, net: &Network, p: PieceId) -> bool {
         self.leg == 0
             && !self.at_first_stop()
-            && self.route_index((self.dist - self.engine.front).max(0.0)) == self.at_stop(net)
+            && self.engine_index() == self.at_stop(net)
             && (self.ran.contains(&p) || self.route.iter().any(|r| r.0 == p))
     }
 
@@ -1766,9 +1766,15 @@ impl Train {
         self.plan_loop_by(net, leg, at, &[], any).is_some()
     }
 
-    /// Index in the route of the piece at route distance `d`.
+    /// Index in the route of the piece at route distance `d`; where two meet it is the one ahead.
     pub fn route_index(&self, d: f32) -> usize {
-        self.bounds.partition_point(|&b| b < d).min(self.route.len() - 1)
+        self.bounds.partition_point(|&b| b <= d).min(self.route.len() - 1)
+    }
+
+    /// The same for the engine's origin. It stands exactly where two pieces meet at a station placed there, so a
+    /// rounding error must not put it on the one behind.
+    pub fn engine_index(&self) -> usize {
+        self.route_index((self.dist - self.engine.front).max(0.0) + 0.01)
     }
 
     /// How far the head may go when the way is not free: the engine's origin 1.5
@@ -1823,7 +1829,7 @@ impl Train {
 
     /// The piece after the one under its engine, or the last one at the stop.
     fn beyond_engine(&self, net: &Network) -> usize {
-        let next = self.route_index((self.dist - self.engine.front).max(0.0)) + 1;
+        let next = self.engine_index() + 1;
         next.min(self.at_stop(net)).max(self.route_index(self.dist))
     }
 
@@ -2035,7 +2041,7 @@ impl Train {
         let path = if past || !gone && !later {
             self.route[i..].iter().map(|r| (renum(r.0), r.1)).collect()
         } else {
-            let next = (self.route_index((self.dist - self.engine.front).max(0.0)) + 1).min(self.route.len() - 1).max(i);
+            let next = (self.engine_index() + 1).min(self.route.len() - 1).max(i);
             let next = if self.route[i..=next].iter().any(|r| r.0 == removed) { i } else { next };
             let mut path: Vec<_> = self.route[i..=next].iter().map(|r| (renum(r.0), r.1)).collect();
             let all = self.platforms_to_run_on(net, stop);
