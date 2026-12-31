@@ -1,12 +1,16 @@
 # Installation guide
 
 1. Install the original game. On Windows, use the Steam, GOG or disc version. Patch 1.1 is optional. On a Mac, install the Mac
-   version from Steam.
+   version from Steam. On Linux, see [below](#linux).
 2. Download railroads-re and unpack it to any folder.
-3. Run it. It finds the original game by itself. If it does not, select the folder of the original game. On Windows this folder
-   contains `Assets` and `Resource`, on a Mac it contains `SMRailroadsData`.
+3. Run it. It finds the original game by itself. If it does not, select the folder of the original game. On Windows and Linux this
+   folder contains `Assets` and `Resource`, on a Mac it contains `SMRailroadsData`.
 
-railroads-re needs Windows 10 or later (64-bit) or macOS 11 or later.
+railroads-re needs one of these:
+
+- Windows 10 or later (64-bit)
+- macOS 11 or later
+- 64-bit Linux (x86-64 or ARM64) with glibc 2.35 or later, for example Ubuntu 22.04, and X11 or Xwayland
 
 Saves and options are stored in `Documents/railroads-re` (Classic) and `Documents/railroads-re-experimental` (Extended). You can
 have both versions at the same time.
@@ -28,6 +32,21 @@ Smart App Control in Windows 11 can block the game without this option. It has n
 3. Confirm with your password.
 
 You may need to do this again after an update.
+
+### Linux
+
+1. In Steam, open the properties of Sid Meier's Railroads! and turn on Steam Play under *Compatibility*. Then install the game. You
+   don't have to start it.
+2. Unpack railroads-re and run it:
+
+```sh
+tar -xzf Railroads-RE-linux.tar.gz
+./Railroads-RE
+```
+
+On an ARM computer the file is `Railroads-RE-linux-arm64.tar.gz`. For Extended, use `Railroads-RE-Extended` in both names.
+
+If you have the GOG version, unpack its installer with [innoextract](https://constexpr.org/innoextract/) and select that folder.
 
 ## Windows version on a Mac
 

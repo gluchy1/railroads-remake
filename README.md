@@ -7,8 +7,8 @@
 
 > This is the `next` branch with Extended. Classic is on [`main`](../../tree/main).
 
-**railroads-re** is an open-source remake of Sid Meier's Railroads! (2006) by Firaxis Games, written in Rust. It runs on Windows
-and macOS and needs the files of the original game.
+**railroads-re** is an open-source remake of Sid Meier's Railroads! (2006) by Firaxis Games, written in Rust. It runs on Windows,
+macOS and Linux and needs the files of the original game.
 
 There are two versions:
 
@@ -19,13 +19,15 @@ There are two versions:
 ## Download
 
 You need the original game. On Windows, use the Steam, GOG or disc version. On a Mac, install the Mac version from Steam.
+On Linux, install the Windows version with Steam Play.
 
-| | Windows | macOS |
-|---|---|---|
-| **Classic** | [Download](../../releases/latest/download/Railroads-RE-windows.zip) | [Download](../../releases/latest/download/Railroads-RE-macos.zip) |
-| **Extended** | [Download](../../releases/latest/download/Railroads-RE-Extended-windows.zip) | [Download](../../releases/latest/download/Railroads-RE-Extended-macos.zip) |
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| **Classic** | [Download](../../releases/latest/download/Railroads-RE-windows.zip) | [Download](../../releases/latest/download/Railroads-RE-macos.zip) | [x86-64](../../releases/latest/download/Railroads-RE-linux.tar.gz), [ARM64](../../releases/latest/download/Railroads-RE-linux-arm64.tar.gz) |
+| **Extended** | [Download](../../releases/latest/download/Railroads-RE-Extended-windows.zip) | [Download](../../releases/latest/download/Railroads-RE-Extended-macos.zip) | [x86-64](../../releases/latest/download/Railroads-RE-Extended-linux.tar.gz), [ARM64](../../releases/latest/download/Railroads-RE-Extended-linux-arm64.tar.gz) |
 
 If you are not sure which one to get, start with Classic. Extended is experimental and less tested. You can have both.
+The Linux version is new. Please [report](../../issues/new/choose) what does not work.
 
 The downloads are not signed, so Windows and macOS block them the first time. The
 [**installation guide**](docs/getting-the-game-data.md) shows what to click. The keys are listed in
@@ -58,7 +60,7 @@ that file, so you don't have to install it.
 | System | Mods folder |
 |---|---|
 | Windows | `C:\Users\<name>\Documents\railroads-re-experimental\mods` |
-| macOS | `~/Documents/railroads-re-experimental/mods` |
+| macOS, Linux | `~/Documents/railroads-re-experimental/mods` |
 
 It should look like this:
 
