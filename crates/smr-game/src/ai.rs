@@ -2064,9 +2064,11 @@ impl Game {
         ensure!(std::iter::once(s).chain(there).all(|o| self.net.takes_track(o)), "station is full");
         let xy = |g: &Self, n: NodeId| [g.net.nodes[n].pos[0], g.net.nodes[n].pos[1]];
         let ahead = |g: &Self, n: NodeId| (g.net.nodes[n].pos, g.net.nodes[n].out);
+        // (all of it is planned before any is laid: track of the new depot that passes the station is no platform to leave from)
+        let tracks = self.net.station_tracks(s);
         let (start, end, new) = if side == 1 {
             let Some((b, e, first)) = ends.take() else { bail!("no second try") };
-            let start = self.ai_start(s, !b, first)?;
+            let start = self.ai_start(s, &tracks, !b, first)?;
             let (track, o) = self.ai_depot(ahead(self, start.0), c.to, cash)?;
             let from = End { node: start.0, out: self.net.nodes[start.0].out, links: 0 };
             ensure!(self.ai_bend(from, track[e as usize]) <= MOST, "turns too much");
@@ -2094,12 +2096,13 @@ impl Game {
             }
             let Some((_, b, e)) = best else { bail!("turns too much") };
             let far_end = track[e as usize].node;
-            let start = self.ai_start(s, b, xy(self, far_end))?;
-            if there.is_none() {
+            let theirs = there.map(|o| self.net.station_tracks(o));
+            let start = self.ai_start(s, &tracks, b, xy(self, far_end))?;
+            if let Some(theirs) = theirs {
+                (start, self.ai_start(o, &theirs, e, xy(self, start.0))?, o)
+            } else {
                 *ends = Some((b, e, xy(self, far_end)));
                 (start, (far_end, self.net.stations[o].piece), o)
-            } else {
-                (start, self.ai_start(o, e, xy(self, start.0))?, o)
             }
         };
         Ok((s, new, start, end))
@@ -2124,18 +2127,17 @@ impl Game {
     /// Where a line leaves station `s`: the end of its track while
     /// nothing is joined to its platforms, else that of a new one beside them, on the side of the
     /// line already there that the aim is on, as long as the first one and 97.5 from the outermost
-    /// (the original's may come to lie on another one). None where 3 lines meet that end already,
+    /// (the original's may come to lie on another one). `tracks` are its platforms from before the plan. None where 3 lines meet that end already,
     /// nor with its `b` end on the shore. Returns the platform too.
-    fn ai_start(&mut self, s: usize, b_end: bool, aim: [f32; 2]) -> Result<(NodeId, usize)> {
+    fn ai_start(&mut self, s: usize, tracks: &[usize], b_end: bool, aim: [f32; 2]) -> Result<(NodeId, usize)> {
         let end = self.ai_ends(s)[b_end as usize].node;
-        let tracks = self.net.station_tracks(s);
         let joined =
             |b: bool| tracks.iter().map(|&q| self.net.nodes[self.ai_platform_ends(s, q)[b as usize]].pieces.len() - 1).sum::<usize>();
         ensure!(joined(b_end) < 3, "no room at that end");
         if joined(false) + joined(true) == 0 {
             return Ok((end, tracks[0]));
         }
-        ensure!(self.net.takes_track(s), "station is full");
+        ensure!(tracks.len() < self.net.stations[s].def.tracks(), "station is full");
         // to the last digit by the building's own angle
         let turned = self.net.stations[s].turned.unwrap_or_else(|| self.net.building_turned(tracks[0], self.net.stations[s].flip)) as f64;
         let left = [turned.cos() as f32, turned.sin() as f32].map(|x| if self.net.stations[s].flip { x } else { -x });
@@ -2146,7 +2148,7 @@ impl Game {
         };
         // which side of the line already there the aim lies on; on the building's where that leads there too
         let to = unit([aim[0] - e[0], aim[1] - e[1]]);
-        let line = self.ai_line_to(s, b_end).map_or([0.0; 2], |l| unit([l[0] - e[0], l[1] - e[1]]));
+        let line = self.ai_line_to(s, tracks, b_end).map_or([0.0; 2], |l| unit([l[0] - e[0], l[1] - e[1]]));
         let across = (to[0] - line[0]) * left[0] + (to[1] - line[1]) * left[1];
         let side = if across < 0.0 || across == 0.0 && !self.net.stations[s].flip { -1.0 } else { 1.0 };
         let off = |q: usize| {
@@ -2165,9 +2167,8 @@ impl Game {
 
     /// Where the line that leaves the platforms of station `s` at that end leads: the far end of its
     /// piece 2000 along.
-    fn ai_line_to(&self, s: usize, b_end: bool) -> Option<[f32; 3]> {
-        let at =
-            self.net.station_tracks(s).into_iter().find_map(|q| self.ai_along(q, self.ai_platform_ends(s, q)[b_end as usize], 2000.0))?.0;
+    fn ai_line_to(&self, s: usize, tracks: &[usize], b_end: bool) -> Option<[f32; 3]> {
+        let at = tracks.iter().find_map(|&q| self.ai_along(q, self.ai_platform_ends(s, q)[b_end as usize], 2000.0))?.0;
         let k = &self.net.pieces[at.0];
         Some(self.net.nodes[if at.1 { k.b } else { k.a }].pos)
     }
@@ -3910,7 +3911,7 @@ mod tests {
             let laid = g.net.clone();
             for aside in [-0.1f32, 0.1] {
                 g.net = laid.clone();
-                let Ok((from, _)) = g.ai_start(s, b, to(e.out + turn + aside, 9000.0)) else { continue };
+                let Ok((from, _)) = g.ai_start(s, &g.net.station_tracks(s), b, to(e.out + turn + aside, 9000.0)) else { continue };
                 let f = g.net.nodes[from].pos;
                 let left = e.out.cos() * (f[1] - p[1]) - e.out.sin() * (f[0] - p[0]);
                 assert!((left.abs() - super::CLEAR).abs() < 1.0 && (left > 0.0) == (aside > 0.0), "{b} {turn} {aside}: {left}");
@@ -4037,14 +4038,14 @@ mod tests {
         g.demo("Wilmington", "Dover").unwrap();
         let first = g.net.station_tracks(0)[0];
         let b_end = g.net.nodes[g.ai_platform_ends(0, first)[1]].pieces.len() > 1;
-        let far = g.ai_line_to(0, b_end).unwrap();
+        let far = g.ai_line_to(0, &g.net.station_tracks(0), b_end).unwrap();
         let h = g.net.pieces[first].curve.heading(0.0);
         let a = g.net.pieces[first].curve.point(0.5);
         let net = g.net.clone();
         for (flip, side) in [(false, -super::CLEAR), (true, super::CLEAR)] {
             g.net = net.clone();
             g.net.stations[0].flip = flip;
-            let (_, new) = g.ai_start(0, b_end, [far[0], far[1]]).unwrap();
+            let (_, new) = g.ai_start(0, &g.net.station_tracks(0), b_end, [far[0], far[1]]).unwrap();
             let b = g.net.pieces[new].curve.point(0.5);
             let left = (b[1] - a[1]) * h.cos() - (b[0] - a[0]) * h.sin();
             assert!((left - side).abs() < 1.0, "{left}");
@@ -4072,11 +4073,34 @@ mod tests {
         let stands = g.net.building_turned(first, flip) + 0.1;
         g.net.stations[0].turned = Some(stands);
         let b_end = g.net.nodes[g.ai_platform_ends(0, first)[1]].pieces.len() > 1;
-        let far = g.ai_line_to(0, b_end).unwrap();
-        let (_, new) = g.ai_start(0, b_end, [far[0], far[1]]).unwrap();
+        let far = g.ai_line_to(0, &g.net.station_tracks(0), b_end).unwrap();
+        let (_, new) = g.ai_start(0, &g.net.station_tracks(0), b_end, [far[0], far[1]]).unwrap();
         let [a, b] = [first, new].map(|q| g.net.pieces[q].curve.point(0.5));
         let aside = crate::network::heading_of(b[0] - a[0], b[1] - a[1]);
         assert!((aside - stands).cos() > 0.999_999, "{aside} {stands}");
+    }
+
+    /// The whole line is planned before any of it is laid: track of its new depot that comes to lie at the
+    /// station is no platform to leave from.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_line_leaves_from_the_platforms_there_were_before_it() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.demo("Wilmington", "Dover").unwrap();
+        let tracks = g.net.station_tracks(0);
+        let b_end = g.net.nodes[g.ai_platform_ends(0, tracks[0])[1]].pieces.len() > 1;
+        let far = g.ai_line_to(0, &tracks, b_end).unwrap();
+        let net = g.net.clone();
+        let (_, q) = g.ai_start(0, &tracks, b_end, [far[0], far[1]]).unwrap();
+        let first = g.net.pieces[q].curve.point(0.5);
+        // the same track again, as if a new depot had just been laid there
+        let k = g.net.pieces[q].curve.clone();
+        g.net = net;
+        let ends = [0.0, 1.0].map(|t| g.net.add_node(k.point(t), k.heading(t) + if t == 0.0 { std::f32::consts::PI } else { 0.0 }));
+        let depot = g.net.add_piece(ends[0], ends[1], k);
+        g.net.stations[0].extra.push(depot);
+        let (_, q) = g.ai_start(0, &tracks, b_end, [far[0], far[1]]).unwrap();
+        assert_eq!(g.net.pieces[q].curve.point(0.5)[..2], first[..2]);
     }
 
     /// Of a line shorter than 750 the first joint goes on to its far end. The second one then starts
