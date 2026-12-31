@@ -113,8 +113,9 @@ pub struct Game {
     pub terrain_dirty: Option<crate::earthworks::Rect>,
     /// Index into `world.difficulties` (1 = Investor).
     pub difficulty: usize,
-    /// Routing Difficulty of the setup screen: 0 Easy, 1 Medium (default). Easy keeps every
-    /// train in the lenient block mode 0, Medium starts each leg strict (mode 1).
+    /// Routing Difficulty of the setup screen: 0 Easy, 1 Medium (default), 2 Hard. Easy keeps
+    /// every train in the lenient block mode 0, the others start each leg strict (mode 1, 2). After a
+    /// long wait Medium lets a train through, Hard never does.
     pub routing: u8,
     /// Random events, patents and the newspaper.
     pub events: crate::events::Events,
@@ -2740,9 +2741,11 @@ impl Game {
     }
 
     /// Immobility counter (per world tick): after 151 ticks at the block
-    /// limit a train turns lenient; if it already was, the player is told once and it counts on.
+    /// limit a train turns lenient, unless on Hard; if it does not, the player is told once and it
+    /// counts on.
     fn stuck_tick(&mut self) {
         let slot = self.calendar.slot();
+        let gives_in = self.routing < 2;
         let mut through = vec![0usize; self.net.stations.len()];
         for t in &self.trains {
             let mut seen = Vec::new();
@@ -2770,7 +2773,7 @@ impl Game {
                 anew.push(t.owner);
             }
             if t.stuck == crate::train::STUCK_TICKS {
-                if t.strict {
+                if t.strict && gives_in {
                     t.stuck = 0;
                     t.strict = false;
                 } else {
@@ -3675,6 +3678,38 @@ mod tests {
         assert_eq!((t.dist, t.limit), (net.stop_on_way(0, 0), net.stop_on_way(0, 0)));
     }
 
+    /// A train unloaded at the end of its loop, whose way on is taken by another that never leaves.
+    fn held_up(install: &std::path::Path, routing: u8) -> Game {
+        let mut g = Game::new(World::load_us_east(install).unwrap());
+        g.routing = routing;
+        g.players[0].cash = 10_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        let pass = g.world.goods.iter().position(|x| x.name == "Passengers").unwrap();
+        g.buy_train(0, 1, &[pass]).unwrap();
+        steps_until(&mut g, |t| t.arrivals == 2);
+        // the next block begins 40 behind it, where it will go, and another train stands in there
+        let (t, long) = (&g.trains[0], |p: usize| g.net.pieces[p].curve.length);
+        let mut at = t.dist - t.length() - 40.0;
+        let &(p, fwd) = t
+            .route()
+            .iter()
+            .find(|r| {
+                at -= long(r.0);
+                at < 0.0
+            })
+            .unwrap();
+        let s = if fwd { long(p) + at } else { -at };
+        g.place_signal(p, s).unwrap();
+        g.buy_train(0, 1, &[]).unwrap();
+        let (ahead, other) = (g.trains[0].length() + 240.0, &mut g.trains[1]);
+        (other.dist, other.serving, other.state) = (other.dist + ahead, None, TrainState::Stopped(u32::MAX));
+        other.unlisted = false;
+        steps_until(&mut g, |t| t.begun && t.state == TrainState::Running);
+        let t = &g.trains[0];
+        assert!(t.cars.iter().all(|c| c.amount == 0.0) && t.dist >= t.block_limit && !t.under_way(), "unloaded, waits: {t:?}");
+        g
+    }
+
     /// Steps until `done` says so of the first train.
     fn steps_until(g: &mut Game, done: impl Fn(&Train) -> bool) -> usize {
         for steps in 0..20_000 {
@@ -3991,35 +4026,26 @@ mod tests {
         if !install.exists() {
             return;
         }
-        let mut g = Game::new(World::load_us_east(&install).unwrap());
-        g.players[0].cash = 10_000_000;
-        g.demo("Wilmington", "Dover").unwrap();
-        let pass = g.world.goods.iter().position(|x| x.name == "Passengers").unwrap();
-        g.buy_train(0, 1, &[pass]).unwrap();
-        steps_until(&mut g, |t| t.arrivals == 2);
-        // the next block begins 40 behind it, where it will go, and another train stands in there
-        let (t, long) = (&g.trains[0], |p: usize| g.net.pieces[p].curve.length);
-        let mut at = t.dist - t.length() - 40.0;
-        let &(p, fwd) = t
-            .route()
-            .iter()
-            .find(|r| {
-                at -= long(r.0);
-                at < 0.0
-            })
-            .unwrap();
-        let s = if fwd { long(p) + at } else { -at };
-        g.place_signal(p, s).unwrap();
-        g.buy_train(0, 1, &[]).unwrap();
-        let (ahead, other) = (g.trains[0].length() + 240.0, &mut g.trains[1]);
-        (other.dist, other.serving, other.state) = (other.dist + ahead, None, TrainState::Stopped(u32::MAX));
-        other.unlisted = false;
-        steps_until(&mut g, |t| t.begun && t.state == TrainState::Running);
-        let t = &g.trains[0];
-        assert!(t.cars.iter().all(|c| c.amount == 0.0) && t.dist >= t.block_limit && !t.under_way(), "unloaded, waits: {t:?}");
+        let mut g = held_up(&install, 1);
         let waits = steps_until(&mut g, |t| t.serving.is_some());
         assert!((150..160).contains(&waits) && !g.trains[0].strict, "{waits}: {:?}", g.trains[0]);
         assert_eq!(g.trains[0].arrivals, 2, "no second arrival");
+    }
+
+    /// On Hard no train passes through another, however long it waits; the player is told.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn on_hard_no_train_gets_through() {
+        let mut g = held_up(&install_dir(), 2);
+        let news = g.news.len();
+        (0..400).for_each(|_| g.step());
+        assert!(g.trains[0].strict && g.trains[0].serving.is_none(), "{:?}", g.trains[0]);
+        assert_eq!(g.news[news..].iter().filter(|n| n.starts_with("This train has been immobile")).count(), 1);
+        let save = std::env::temp_dir().join(format!("smr-hard-{}.json", std::process::id()));
+        g.save_game(&save).unwrap();
+        let h = Game::load_game(World::load_us_east(&install_dir()).unwrap(), &save);
+        std::fs::remove_file(&save).unwrap();
+        assert_eq!(h.unwrap().routing, 2);
     }
 
     /// Track taken away behind a train leaves its way alone (since 1.1), here the longer branch.

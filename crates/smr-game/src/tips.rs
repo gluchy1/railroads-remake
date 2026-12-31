@@ -249,14 +249,15 @@ pub const RANDOM_LAND: Tip = says("If enabled, the terrain will be randomly gene
 pub const RANDOM_CITIES: Tip = says("If enabled, the cities will be randomly distributed.");
 pub const LAUNCH: Tip = says("Launch scenario.");
 pub const TO_MAIN_MENU: Tip = says("Cancel and return to main menu.");
-/// Easy and Medium (`Text.ini`, `ROUTINGDIFFICULTYDESC`).
-pub const ROUTING: [Tip; 2] = [
+/// Easy, Medium and Hard (`Text.ini`, `ROUTINGDIFFICULTYDESC`).
+pub const ROUTING: [Tip; 3] = [
     says(
         "Trains will keep moving.  If another train is blocking the way, the train with the highest priority will move unheeded.  The train with the lower priority will slow down and allow the other trains to pass through them.",
     ),
     says(
         "Trains will stop if there are any other trains blocking the way to their destination.  If they wait for too long, the trains will pass through each other.",
     ),
+    says("Trains will stop if there are any other trains blocking the way to their destination."),
 ];
 
 pub fn difficulty(d: &Difficulty) -> Tip {

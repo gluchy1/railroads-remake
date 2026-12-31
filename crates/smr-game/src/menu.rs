@@ -17,7 +17,7 @@ use std::path::Path;
 pub struct Setup {
     pub folder: String,
     pub difficulty: usize,
-    /// Routing Difficulty Level: 0 Easy, 1 Medium.
+    /// Routing Difficulty Level: 0 Easy, 1 Medium, 2 Hard.
     pub routing: u8,
     pub rivals: usize,
     /// Start (month, year) and End Year, from the eras.
@@ -115,7 +115,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
     let mut opts = crate::options::Options::load();
     let mut pick = list.iter().position(|e| e.folder == opts.last_scenario).unwrap_or(0);
     let mut difficulty = opts.last_difficulty.min(levels.len().saturating_sub(1));
-    let mut routing = opts.last_routing.min(1);
+    let mut routing = opts.last_routing.min(2);
     let mut rivals = opts.last_ai.min(3);
     let mut random = [opts.last_land, opts.last_cities];
     let mut unlimited = false;
@@ -237,7 +237,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex) -> Option<Setup> {
         }
         let start_years: Vec<String> = e.eras.iter().map(|x| x.begin.1.to_string()).collect();
         let end_years: Vec<String> = e.eras.iter().map(|x| x.end.1.to_string()).collect();
-        let routes = vec!["Easy".to_string(), "Medium".to_string()];
+        let routes = ["Easy", "Medium", "Hard"].map(String::from).to_vec();
         let ais: Vec<String> = (0..=3).map(|i| i.to_string()).collect();
         let combos = [
             (Combo::Start, at(77.0, 579.0, 84.0, ui::COMBO), start_years, first),
