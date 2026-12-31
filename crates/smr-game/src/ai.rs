@@ -3577,6 +3577,7 @@ mod tests {
     /// A station a rival has decided to enlarge is enlarged a turn later even if the money has
     /// gone elsewhere in between; to decide on it takes twice the price.
     #[test]
+    #[ignore = "needs the original game"]
     fn a_rival_enlarges_a_station_it_has_decided_on() {
         let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
         g.add_ai(1);
