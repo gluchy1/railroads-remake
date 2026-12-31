@@ -2327,7 +2327,7 @@ mod tests {
     fn steel_cars_need_both_years_and_a_matching_engine_and_car() {
         let mut game = steel_game();
         let mut e = game.world.engines[0].clone();
-        for model in ["EMD_F3_A.kfm", "emd_gp38_2.KFM", "4_8_4_GS_2.kfm"] {
+        for model in ["EMD_F3_A.kfm", "emd_gp38_2.KFM", "4_8_4_GS_2.kfm", "santafe_superchief_red.kfm", "EMD_GP7.kfm"] {
             e.kfm = model.into();
             for good in [0, 1] {
                 assert_eq!(game.new_car(&e, good).body.unwrap().style, "_steel");

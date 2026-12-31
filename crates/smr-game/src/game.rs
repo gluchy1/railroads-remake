@@ -7639,6 +7639,11 @@ pub(crate) mod tests {
             .map(|e| e.name.as_str())
             .collect();
         assert!(short.is_empty(), "couplings: {short:?}");
+        // those with the game's cars pull ours, those with cars of their own keep them
+        let silver = |e: &crate::world::Engine| crate::steel::Family::behind(e, 1950) == Some(crate::steel::Family::Silver);
+        let added = &g.world.engines[plain.engines.len()..];
+        let of = |car: &str| added.iter().filter(|e| e.car == car).map(silver).collect::<Vec<_>>();
+        assert_eq!((of("_v2"), of("_bnsf").contains(&true)), (vec![true; 6], false));
         let assets = crate::assets::Assets::open(&install).unwrap();
         for e in &g.world.engines {
             let acts = crate::actors::Body::load(&assets, &e.kfm, &crate::gait::EVENTS).unwrap().acts;
