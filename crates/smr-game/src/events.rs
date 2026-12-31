@@ -315,8 +315,8 @@ impl Game {
         let ok: Vec<usize> = (0..self.world.events.len())
             .filter(|&k| {
                 let e = &self.world.events[k];
-                // the boundary-year month tests are inverted in the original
-                e.earliest.1 <= y && y <= e.latest.1 && (y != e.earliest.1 || m <= e.earliest.0) && (y != e.latest.1 || m >= e.latest.0)
+                // (the original turned the months of the first and the last year round)
+                (e.earliest.1, e.earliest.0) <= (y, m) && (y, m) <= (e.latest.1, e.latest.0)
             })
             .collect();
         if ok.is_empty() {
@@ -552,6 +552,27 @@ fn is_good_news(effects: &[Effect]) -> bool {
 mod tests {
     use super::*;
     use crate::world::{World, install_dir};
+
+    /// An event may happen from the month it begins in to the month it ends in.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn events_keep_to_their_dates() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        g.world.events.truncate(1);
+        (g.world.events[0].earliest, g.world.events[0].latest) = ((4, 1940), (9, 1970));
+        let dates =
+            [(3, 1940, false), (4, 1940, true), (12, 1940, true), (1, 1950, true), (1, 1970, true), (9, 1970, true), (10, 1970, false)];
+        for (month, year, due) in dates {
+            (g.calendar.month, g.calendar.year) = (month, year);
+            let before = g.news.len();
+            g.fire_event();
+            assert_eq!(g.news.len() > before, due, "{month}/{year}");
+        }
+    }
 
     #[test]
     #[ignore = "needs the original game"]
