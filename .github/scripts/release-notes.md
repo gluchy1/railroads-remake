@@ -7,7 +7,7 @@ You need the original game. Please follow the [**installation guide**](@URL@/blo
 ### New
 
 - Linux version for x86-64 and ARM64. So far it has only been tested in a container, so please report what does not work.
-- Extended: new passenger, mail and freight cars from 1828 on, modelled on real ones. *Original Cars* in the graphics options brings the old ones back.
+- Extended: new passenger, mail and freight cars from 1828 on, modelled on real ones. In an older save only new trains and cars get them. *Original Cars* in the graphics options brings the old ones back.
 - Extended: seven colors for the cars of each train, in *Customize Train*
 - Extended: the setup screen shows the map you will play, with its cities (by @khallmark in #120)
 - Extended: Free Camera (`Ctrl`+`F`)
