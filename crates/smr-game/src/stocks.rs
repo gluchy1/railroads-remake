@@ -242,7 +242,11 @@ impl Game {
             )
         };
         self.cues.push(cue);
-        self.post_page(Page { head, sub, image: None, title: mast.to_string(), kind: Paper::Buyout });
+        // the sad face of the one the human buys out, or else the glad one of the buyer
+        let shown = if buyer == 0 { &v } else { &b };
+        let face = self.world.moods.iter().find(|x| x.0 == *shown).or(self.world.moods.first());
+        let image = face.map(|x| if buyer == 0 { x.2.clone() } else { x.1.clone() });
+        self.post_page(Page { head, sub, image, title: mast.to_string(), kind: Paper::Buyout });
     }
 
     pub fn take_over(&mut self, buyer: usize, victim: usize) {
@@ -440,6 +444,28 @@ impl Game {
 mod tests {
     use super::*;
     use crate::world::{World, install_dir};
+
+    /// The page about a company taken over shows who won, or whom the human has beaten.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_takeover_shows_a_face() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        g.add_ai(3);
+        for (k, name) in ["Sidney Bruce", "Jim Hill", "Jay Gould", "Baron Rothschild"].into_iter().enumerate() {
+            g.players[k].name = name.into();
+        }
+        let files = |n: &str| g.world.moods.iter().find(|x| x.0 == n).cloned().unwrap();
+        let (hill, gould) = (files("Jim Hill"), files("Jay Gould"));
+        for (buyer, victim, face) in [(1, 3, &hill.1), (0, 2, &gould.2), (1, 0, &hill.1)] {
+            g.take_over(buyer, victim);
+            let Some(crate::events::Link::Page(page)) = g.news_link(g.news.len() - 1) else { panic!("no page") };
+            assert_eq!(page.image.as_ref(), Some(face));
+        }
+    }
 
     #[test]
     #[ignore = "needs the original game"]

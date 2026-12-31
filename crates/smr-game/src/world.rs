@@ -248,6 +248,8 @@ pub struct World {
     /// Characters with their sheets of faces (`szAvatarExpressionsFilename`) and pictures with a
     /// bidding paddle (`szAvatarBiddingFileName`), the human's first.
     pub portraits: Vec<(String, String, String)>,
+    /// The same characters with their glad and their sad face, for the page about a company taken over.
+    pub moods: Vec<(String, String, String)>,
     /// Scenario eras with victory conditions.
     pub eras: Vec<crate::goals::Era>,
     /// Retirement ranks (RRT_Quayle.xml): name, iMinScore.
@@ -600,7 +602,8 @@ impl World {
             decor: Default::default(),
             block: crate::cities::block(install, files.cities.as_deref()),
             ai_characters: load_ai_characters(install, &scenario.tree),
-            portraits: load_portraits(install),
+            portraits: load_portraits(install, "szAvatarExpressionsFilename", "szAvatarBiddingFileName"),
+            moods: load_portraits(install, "szAvatarHappyFileName", "szAvatarSadFileName"),
             eras: Vec::new(),
             ranks: load_ranks(files.quayle.as_deref().unwrap_or(&quayle)),
             rank_images: load_rank_images(files.quayle.as_deref().unwrap_or(&quayle)),
@@ -1185,7 +1188,7 @@ mod tests {
     }
 }
 
-fn load_portraits(install: &Path) -> Vec<(String, String, String)> {
+fn load_portraits(install: &Path, one: &str, other: &str) -> Vec<(String, String, String)> {
     let Ok(chars) = read_xml(&file(install, "Assets/XML/RRT_Characters.xml")) else { return Vec::new() };
     let mut all = Vec::new();
     chars.tree.descendants("Character", &mut all);
@@ -1193,11 +1196,7 @@ fn load_portraits(install: &Path) -> Vec<(String, String, String)> {
         .iter()
         .filter_map(|c| {
             let file = |tag: &str| c.value(tag).map(|v| v.trim().to_string());
-            Some((
-                c.value("szName")?.to_string(),
-                file("szAvatarExpressionsFilename")?,
-                file("szAvatarBiddingFileName").unwrap_or_default(),
-            ))
+            Some((c.value("szName")?.to_string(), file(one)?, file(other).unwrap_or_default()))
         })
         .collect();
     v.sort_by_key(|c| c.0 != "Sidney Bruce");
