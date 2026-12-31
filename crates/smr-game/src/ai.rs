@@ -2004,10 +2004,11 @@ impl Game {
             let l = v[0].hypot(v[1]).max(1e-6);
             [v[0] / l, v[1] / l]
         };
-        // which side of the line already there the aim lies on; on the left where that leads there too
+        // which side of the line already there the aim lies on; on the building's where that leads there too
         let to = unit([aim[0] - e[0], aim[1] - e[1]]);
         let line = self.ai_line_to(s, b_end).map_or([0.0; 2], |l| unit([l[0] - e[0], l[1] - e[1]]));
-        let side = if (to[0] - line[0]) * left[0] + (to[1] - line[1]) * left[1] < 0.0 { -1.0 } else { 1.0 };
+        let across = (to[0] - line[0]) * left[0] + (to[1] - line[1]) * left[1];
+        let side = if across < 0.0 || across == 0.0 && !self.net.stations[s].flip { -1.0 } else { 1.0 };
         let off = |q: usize| {
             let x = self.net.pieces[q].curve.point_at(self.net.stop_arc(s, q));
             (x[0] * left[0] + x[1] * left[1]) * side
@@ -3741,20 +3742,26 @@ mod tests {
         assert_eq!(g.ai_build(1), Some(false));
     }
 
-    /// A second line to the station that the first one leads to starts on its left.
+    /// A second line to the station that the first one leads to starts on the side of the building.
     #[test]
     #[ignore = "needs the original game"]
-    fn a_second_line_to_the_same_station_goes_on_the_left() {
+    fn a_second_line_to_the_same_station_goes_on_the_building_s_side() {
         let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
         g.demo("Wilmington", "Dover").unwrap();
         let first = g.net.station_tracks(0)[0];
         let b_end = g.net.nodes[g.ai_platform_ends(0, first)[1]].pieces.len() > 1;
         let far = g.ai_line_to(0, b_end).unwrap();
-        let (_, new) = g.ai_start(0, b_end, [far[0], far[1]]).unwrap();
-        let [a, b] = [first, new].map(|q| g.net.pieces[q].curve.point(0.5));
         let h = g.net.pieces[first].curve.heading(0.0);
-        let left = (b[1] - a[1]) * h.cos() - (b[0] - a[0]) * h.sin();
-        assert!((left - super::CLEAR).abs() < 1.0, "{left}");
+        let a = g.net.pieces[first].curve.point(0.5);
+        let net = g.net.clone();
+        for (flip, side) in [(false, -super::CLEAR), (true, super::CLEAR)] {
+            g.net = net.clone();
+            g.net.stations[0].flip = flip;
+            let (_, new) = g.ai_start(0, b_end, [far[0], far[1]]).unwrap();
+            let b = g.net.pieces[new].curve.point(0.5);
+            let left = (b[1] - a[1]) * h.cos() - (b[0] - a[0]) * h.sin();
+            assert!((left - side).abs() < 1.0, "{left}");
+        }
         // other track across the place for a third is no hindrance
         let [from, to] = [1.5, 12.0].map(|k| [a[0] - h.sin() * super::CLEAR * k, a[1] + h.cos() * super::CLEAR * k, a[2]]);
         let out = h + std::f32::consts::FRAC_PI_2;
@@ -3781,9 +3788,8 @@ mod tests {
         let far = g.ai_line_to(0, b_end).unwrap();
         let (_, new) = g.ai_start(0, b_end, [far[0], far[1]]).unwrap();
         let [a, b] = [first, new].map(|q| g.net.pieces[q].curve.point(0.5));
-        let left = if flip { stands } else { stands + std::f32::consts::PI };
         let aside = crate::network::heading_of(b[0] - a[0], b[1] - a[1]);
-        assert!((aside - left).cos() > 0.999_999, "{aside} {left}");
+        assert!((aside - stands).cos() > 0.999_999, "{aside} {stands}");
     }
 
     /// Of a line shorter than 750 the first joint goes on to its far end. The second one then starts
