@@ -12,7 +12,7 @@ use smr_game::producers::Owner;
 const LINE: f32 = 40.0;
 const LEVELS: [&str; 4] = ["Village", "Town", "City", "Metropolis"];
 const SIZES: [&str; 3] = ["Small", "Medium", "Large"];
-const ROUTING: [&str; 2] = ["Easy", "Medium"];
+const ROUTING: [&str; 3] = ["Easy", "Medium", "Hard"];
 /// World ticks a frame of skipping may take, in seconds.
 const WORK: f64 = 0.03;
 
@@ -160,7 +160,7 @@ impl Now {
             tex,
             Rect::new(p.x + 110.0, row(8), 116.0, ui::COMBO),
             ROUTING.map(String::from).to_vec(),
-            usize::from(g.routing > 0),
+            usize::from(g.routing).min(2),
             !busy,
             mouse,
         );

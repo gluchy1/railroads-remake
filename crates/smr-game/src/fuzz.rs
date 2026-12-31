@@ -37,6 +37,8 @@ fn play(world: World, seed: u64, moves: usize) -> Result<[usize; 8], String> {
     let land = world.clone();
     let mut g = Game::new(world);
     g.players[0].cash = 1_000_000_000;
+    // Easy, Medium and Hard in turn
+    g.routing = (seed % 3) as u8;
     // the first line joins two cities near each other
     let at: Vec<[f32; 2]> = g.world.cities.iter().map(|c| c.pos).collect();
     let mut pairs: Vec<(f32, usize, usize)> = (0..at.len())

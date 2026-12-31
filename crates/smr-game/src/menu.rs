@@ -19,7 +19,7 @@ pub struct Setup {
     /// A folder of the game's scenarios, or a player's map (`maps::PREFIX`).
     pub folder: String,
     pub difficulty: usize,
-    /// Routing Difficulty Level: 0 Easy, 1 Medium.
+    /// Routing Difficulty Level: 0 Easy, 1 Medium, 2 Hard.
     pub routing: u8,
     pub rivals: usize,
     /// The exact layout shown in Scenario Setup, including the generation seed.
@@ -133,7 +133,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
     let mut place = list[pick].place.clone();
     let mut levels = world::load_difficulties(&place);
     let mut chosen = opts.last_difficulty;
-    let mut routing = opts.last_routing.min(1);
+    let mut routing = opts.last_routing.min(2);
     let mut rivals = opts.last_ai.min(smr_game::players::MAX_RIVALS);
     let mut size = (opts.last_size as usize).min(2);
     let mut enhanced_sites = opts.last_enhanced_sites;
@@ -272,7 +272,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
         }
         let start_years: Vec<String> = e.eras.iter().map(|x| x.begin.1.to_string()).collect();
         let end_years: Vec<String> = e.eras.iter().map(|x| x.end.1.to_string()).collect();
-        let routes = vec!["Easy".to_string(), "Medium".to_string()];
+        let routes = ["Easy", "Medium", "Hard"].map(String::from).to_vec();
         let ais: Vec<String> = (0..=smr_game::players::MAX_RIVALS).map(|i| i.to_string()).collect();
         let sizes: Vec<String> =
             ["Original", "Large (1.5x)", "Huge (2x)"].into_iter().take(if own { 1 } else { 3 }).map(String::from).collect();
