@@ -787,7 +787,7 @@ fn paint_boxcar(p: &mut Canvas, c: &Car) {
     for (k, text) in ["CAPY 20000", "LT WT 16500"].into_iter().enumerate() {
         p.write(&w, [left, c.foot + 5.4 - k as f32 * 2.0], 1.3, 0.95, text, WHITE);
     }
-    p.write(&w, [c.body - 17.0, c.foot + 4.4], 1.0, 0.9, "BUILT 5-84", WHITE);
+    p.write(&w, [c.body - 17.0, c.foot + 4.4], 1.0, 0.9, "BUILT 5-28", WHITE);
     p.runs(&w, [[-c.body, c.body], [c.foot + 6.0, c.rim]], GRIME, 0.4, 5.0);
     p.runs(&w, [[-c.body, c.body], [c.foot, c.foot + 7.0]], RUST, 0.14, 25.0);
     let e = p.lay(&[END]);

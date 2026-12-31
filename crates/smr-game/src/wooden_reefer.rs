@@ -257,7 +257,7 @@ fn walls(p: &mut Canvas, c: &Boxcar) {
     // a black patch with the date of the last repair, a board for the waybill
     let patch = around(if left { c.door + 21.0 } else { 26.0 - c.x }, FLOOR + 4.4, 8.8, 2.2);
     p.over(&w, patch, |d, _, a, b| d.mix([40, 39, 40], 0.94 * cover(patch, a, b, 0.1)));
-    p.write(&w, [patch[0][0] + 0.6, patch[1][0] + 0.55], 1.1, 0.72, "RPKD 5-11-29", LETTERS);
+    p.write(&w, [patch[0][0] + 0.6, patch[1][0] + 0.55], 1.1, 0.72, "RPKD 5-11-99", LETTERS);
     let board = around(if left { c.door + 23.4 } else { 26.0 - c.x }, 21.2, 4.2, 4.4);
     p.over(&w, board, |d, s, a, b| {
         if cover(board, a, b, 0.1) > 0.5 {
@@ -277,7 +277,7 @@ fn ends(p: &mut Canvas, c: &Boxcar) {
     }
     p.runs(&e, [[-c.y, c.y], [c.eave - 17.0, c.eave - 2.0]], SOOT, 0.4, 9.0);
     p.write(&e, [2.6, c.eave - 8.6], 3.0, 0.9, "31642", LETTERS);
-    for (k, text) in ["NEW 4-26", "K BRAKE"].iter().enumerate() {
+    for (k, text) in ["NEW 4-99", "K BRAKE"].iter().enumerate() {
         p.write(&e, [2.8, FLOOR + 7.0 - k as f32 * 2.0], 1.2, 0.9, text, LETTERS);
     }
 }

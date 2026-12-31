@@ -288,7 +288,7 @@ fn walls(p: &mut Canvas, c: &Boxcar) {
     }
     let l = p.lay(&[DATES]);
     if let (Some((a, _)), Some((_, high))) = (p.reach(&l, 0), p.reach(&l, 1)) {
-        for (k, text) in ["COTS 3-18-55", "RPKD 4-12-55"].iter().enumerate() {
+        for (k, text) in ["COTS 3-18-35", "RPKD 4-12-35"].iter().enumerate() {
             p.write(&l, [a + 0.9, high - 2.0 - k as f32 * 1.7], 1.0, 0.74, text, LETTERS);
         }
     }

@@ -29,7 +29,7 @@ pub fn kept(name: &str, make: impl FnOnce() -> Built) -> Built {
 
 /// Raised by hand when anything about the baked cars changes, so that nobody goes on seeing the old ones.
 /// A test tells when (`the_cars_look_as_their_number_says`).
-const LOOKS: u32 = 2;
+const LOOKS: u32 = 3;
 
 /// The folder for this number.
 static FOLDER: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
@@ -425,7 +425,7 @@ mod tests {
 
     #[test]
     fn the_cars_look_as_their_number_says() {
-        const SUM: u64 = 0x91b8dac221e0a022;
+        const SUM: u64 = 0x4d0b82b667af6f31;
         let now = sum_of_the_cars();
         assert_eq!(now, SUM, "Do cars look otherwise now? Then raise LOOKS. In any case put {now:#x} here.");
     }

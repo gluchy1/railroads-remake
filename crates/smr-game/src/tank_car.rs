@@ -385,7 +385,7 @@ fn paint(p: &mut Canvas, c: &Tank) {
     let sill = p.lay(&[SILL]);
     p.rivets(&sill, [-c.end, FLOOR - 1.2], [c.end, FLOOR - 1.2], 2.4, 0.18);
     if p.outside() {
-        p.write(&sill, [7.0, FLOOR - 2.75], 1.25, 0.95, "BUILT 6-23", LETTERS);
+        p.write(&sill, [7.0, FLOOR - 2.75], 1.25, 0.95, "BUILT 6-99", LETTERS);
     }
 }
 
@@ -459,7 +459,7 @@ fn sheets(p: &mut Canvas, c: &Tank) {
         p.write(&b, [-20.6, half - 2.0 - k as f32 * 2.2], 1.4, 0.8, text, LETTERS);
     }
     p.write(&b, [10.6, half + 4.2], 4.2, 0.96, "OIL", LETTERS);
-    for (k, text) in ["8080 GAL", "TEST 60 LB", "4-22-31"].iter().enumerate() {
+    for (k, text) in ["8080 GAL", "TEST 60 LB", "4-22-99"].iter().enumerate() {
         p.write(&b, [10.8, half - 2.0 - k as f32 * 2.2], 1.4, 0.8, text, LETTERS);
     }
 }

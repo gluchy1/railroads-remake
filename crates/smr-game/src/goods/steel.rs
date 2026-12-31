@@ -243,6 +243,6 @@ pub(super) fn paint(p: &mut Canvas, c: &Flat) {
             p.write(&w, [-3.4, low + 1.25 - k as f32 * 1.6], 1.0, 0.85, text, LETTERS);
         }
         p.write(&w, [7.6, low + 1.25], 1.0, 0.85, "LT WT 57700", LETTERS);
-        p.write(&w, [7.6, low - 0.35], 1.0, 0.85, "NEW 5-16", LETTERS);
+        p.write(&w, [7.6, low - 0.35], 1.0, 0.85, "NEW 5-99", LETTERS);
     }
 }

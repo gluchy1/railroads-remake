@@ -242,11 +242,7 @@ pub const PAGES: [(&str, &[Row]); 4] = [
             row("Hills", "How much hills slow trains down.", Kind::One(&EFFECT, |r| &mut r.hills)),
             row("Curves", "How much curves slow trains down.", Kind::One(&EFFECT, |r| &mut r.curves)),
             row("Loading Time", "How long it takes to load and unload cars.", Kind::One(&EFFECT, |r| &mut r.loading)),
-            row(
-                LONGER_CARS,
-                "Use longer cars on new trains and when adding cars. A new engine changes only passenger and mail cars.",
-                Kind::Check(|r| &mut r.long_passenger_cars),
-            ),
+            row(LONGER_CARS, "Use longer cars on new trains and when adding cars.", Kind::Check(|r| &mut r.long_passenger_cars)),
             row(
                 "Engine Wear",
                 "How fast engines wear out. Old engines are slower and cost more to maintain.",

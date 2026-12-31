@@ -375,7 +375,7 @@ fn sides(p: &mut Canvas, c: &Hopper, ore: bool, load: Rgb) {
             p.write(&l, [from, z - 4.0 - k as f32 * 2.2], 1.4, 0.92, text, LETTERS);
         }
     }
-    p.write(&l, [bays[first + 3] - 3.8, c.low + 6.4], 1.2, 0.9, "NEW 4-23", LETTERS);
+    p.write(&l, [bays[first + 3] - 3.8, c.low + 6.4], 1.2, 0.9, "NEW 4-99", LETTERS);
     p.write(&l, [bays[bays.len() - 2] - 3.6, c.rim - 12.0], 1.2, 0.86, "CU FT 1880", LETTERS);
     // rust comes through the white
     p.runs(&l, [[left - 1.0, bays[first + 3] + 4.0], [z - 9.0, c.rim - 3.0]], RUST, 0.36, 71.0);
