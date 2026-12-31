@@ -248,8 +248,8 @@ fn play(world: World, seed: u64, moves: usize) -> Result<[usize; 8], String> {
         g.step();
         check(&g).map_err(|e| format!("seed {seed}: later step {k}: {e}"))?;
         for (h, t) in held.iter_mut().zip(&g.trains) {
-            // (also just where it is to stop)
-            *h |= t.block_limit <= t.limit;
+            // (also just where it is to stop, and on Hard at a stop it may not leave)
+            *h |= t.block_limit <= t.limit || g.routing > 1 && t.table.shut;
         }
     }
     for (i, t) in g.trains.iter().enumerate().take(before.len()) {
