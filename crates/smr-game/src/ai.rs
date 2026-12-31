@@ -601,8 +601,11 @@ impl Game {
                 None
             }
             Job::Upgrade(s) => {
+                // decided a turn ago with the money in hand: carried out whatever has become of it, like a train
                 if mine(self, s) {
+                    let cash = std::mem::replace(&mut self.players[p].cash, RICH);
                     let _ = self.upgrade_station(s);
+                    self.players[p].cash -= RICH - cash;
                 }
                 None
             }
@@ -3569,6 +3572,25 @@ mod tests {
         assert!(!far(&mut g));
         g.trains[0].slot = 1;
         assert!(far(&mut g));
+    }
+
+    /// A station a rival has decided to enlarge is enlarged a turn later even if the money has
+    /// gone elsewhere in between; to decide on it takes twice the price.
+    #[test]
+    fn a_rival_enlarges_a_station_it_has_decided_on() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.actor = 0;
+        let s = g.stations_of(1)[0];
+        let (size, cost) = (g.net.stations[s].size, g.world.depots.sized(g.net.stations[s].size + 1).unwrap().build_cost);
+        g.players[1].cash = -5_000;
+        assert_eq!(g.ai_upgrade_wanted(1), None);
+        g.actor = 1;
+        assert_eq!(g.ai_work(1, super::Job::Upgrade(s)), None);
+        assert_eq!((g.net.stations[s].size, g.players[1].cash), (size + 1, -5_000 - cost));
     }
 
     /// A new platform lies on that side of the line already there which the next place is on, and
