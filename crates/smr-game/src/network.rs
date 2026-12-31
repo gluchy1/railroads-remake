@@ -1178,6 +1178,19 @@ impl Network {
         self.quote_from(world, start, h0, to, year, &skip, owner)
     }
 
+    /// Price track from arc length `s` of piece `p` as it stands: it is cut only once the track is laid. The
+    /// halves of a cut bend run a little beside it, so with them the plan could cross other track.
+    pub fn quote_cut(&self, world: &World, (p, s): (PieceId, f32), to: Target, year: u32, owner: usize) -> Result<Quote> {
+        let c = &self.pieces[p].curve;
+        ensure!(s >= 1.0 && s <= c.length - 1.0, "Too close to the end of the track");
+        let t = c.t_at(s);
+        let (start, h, xy) = (c.point(t), c.heading(t), self.target_xy(to));
+        let ahead = turn(h, (xy[1] - start[1]).atan2(xy[0] - start[0])) <= PI / 2.0;
+        let mut skip = self.attached(p, s);
+        skip.extend(self.target_attached(to));
+        self.quote_from(world, start, if ahead { h } else { wrap(h + PI) }, to, year, &skip, owner)
+    }
+
     /// Price a rival's joint from the end `from` of a platform to the node `to` of the line beside it.
     pub fn quote_joint(&self, world: &World, from: NodeId, to: NodeId, year: u32, owner: usize) -> Result<Quote> {
         let h0 = self.start_heading(from, self.target_xy(Target::Node(to)))?;
