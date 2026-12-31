@@ -18,7 +18,9 @@ cargo test --workspace --lib --bins
 
 Add `-- --include-ignored` to also run the tests that need the original game with patch 1.1.
 
-Fixes go to `main`, new features to `next`. Pull requests must not contain files of the original game.
+The game finds the original by itself. To use another folder, name it in `SMR_GAME_DIR`.
+
+Before you open a pull request, read [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Headless runs
 

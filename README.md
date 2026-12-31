@@ -104,6 +104,6 @@ The source code is licensed under the [**GNU General Public License v3.0**](LICE
 ## Contributing
 
 Bug reports and pull requests are welcome. Press `Ctrl`+`B` in the game to create a bug report and attach it to a
-[**new issue**](../../issues/new/choose). To build the project from source, see the [**build instructions**](docs/development.md).
+[**new issue**](../../issues/new/choose). Before you change the code, read [**CONTRIBUTING**](CONTRIBUTING.md).
 
 [![CI](https://github.com/gluchy1/railroads-remake/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gluchy1/railroads-remake/actions/workflows/ci.yml)
