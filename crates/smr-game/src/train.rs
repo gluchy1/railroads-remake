@@ -2391,6 +2391,7 @@ mod tests {
             ("2_8_2_Mikado.kfm", 1942, "_europe_early"),
             ("V200_BB.kfm", 1952, "_europe_late"),
             ("1_Co_1_Class40.kfm", 1952, "_europe_late"),
+            ("1-Co-1_Class44.kfm", 1952, "_europe_late"),
             ("BoBoBo_RE66.kfm", 1970, "_europe_late"),
             ("EMD_F3_A.kfm", 1935, "_steel"),
             ("2-8-0_Consolidation.kfm", 1880, "_wood_bogies"),

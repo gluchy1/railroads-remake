@@ -95,6 +95,8 @@ const BEHIND: &[(&str, Range<i32>, Family, u8)] = &[
     ("2_8_2_Mikado", 1935..1950, Family::EarlyEurope, HIGH),
     ("V200_BB", 1950..i32::MAX, Family::LateEurope, TOP),
     ("1_Co_1_Class40", 1950..i32::MAX, Family::LateEurope, MEDIUM),
+    // the same engine in the Windows version
+    ("1-Co-1_Class44", 1950..i32::MAX, Family::LateEurope, MEDIUM),
     ("BoBoBo_RE66", 1950..i32::MAX, Family::LateEurope, TOP),
 ];
 
@@ -1249,8 +1251,11 @@ mod tests {
         let engines = crate::world::engines(&dir).unwrap();
         for (model, came, ..) in BEHIND {
             let known = |e: &&crate::world::Engine| crate::assets::stem(&e.kfm).eq_ignore_ascii_case(model) && came.contains(&e.year);
-            assert!(engines.iter().any(|e| known(&e)), "{model}");
+            // the Class 40 has one of two names
+            assert!(engines.iter().any(|e| known(&e)) || model.contains("Class4"), "{model}");
         }
+        let class40 = engines.iter().find(|e| e.kfm.contains("Class4")).unwrap();
+        assert_eq!(Family::behind(class40, 1955), Some(Family::LateEurope), "{}", class40.kfm);
         let mut old: Vec<_> =
             engines.iter().filter(|e| e.year >= 1896 && Family::behind(e, 2000).is_none()).map(|e| e.kfm.as_str()).collect();
         // (the Windows version has no 242 A1)
