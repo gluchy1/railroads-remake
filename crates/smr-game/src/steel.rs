@@ -100,8 +100,7 @@ const BEHIND: &[(&str, Range<i32>, Family, u8)] = &[
     ("BoBoBo_RE66", 1950..i32::MAX, Family::LateEurope, TOP),
 ];
 
-/// The same for the engines of SMR Intercontinental that pull the game's cars. The others in it have cars
-/// of their own.
+/// The same for two engines of the mod SMR Intercontinental. Its BNSF engines have cars of their own.
 const BEHIND_OF_SMRI: &[(&str, Range<i32>, Family, u8)] = &[
     ("santafe_superchief_red", 1935..i32::MAX, Family::Silver, HIGH),
     ("santafe_superchief_black", 1935..i32::MAX, Family::Silver, HIGH),
