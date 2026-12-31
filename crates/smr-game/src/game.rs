@@ -2389,6 +2389,8 @@ impl Game {
         for i in self.trains_in_order() {
             if std::mem::take(&mut self.trains[i].leaves) {
                 self.let_go(i);
+                // (turned round it lies over other track, which it has before it looks ahead)
+                self.list_again(&mut lists, i);
             }
             let lead = self.lead(i);
             if self.trains[i].check_arrival(&self.net, lead) {
@@ -2406,10 +2408,7 @@ impl Game {
             } else {
                 self.trains[i].step(&self.net);
             }
-            for l in &mut lists {
-                l.retain(|&j| j != i);
-            }
-            self.occupy(&mut lists, i, |p| self.blocks[p]);
+            self.list_again(&mut lists, i);
         }
     }
 
@@ -2683,6 +2682,14 @@ impl Game {
         lists
     }
 
+    /// Train `i` where it is now instead of where it was.
+    fn list_again(&self, lists: &mut [Vec<usize>], i: usize) {
+        for l in &mut *lists {
+            l.retain(|&j| j != i);
+        }
+        self.occupy(lists, i, |p| self.blocks[p]);
+    }
+
     fn occupy(&self, lists: &mut [Vec<usize>], i: usize, block: impl Fn(usize) -> usize) {
         let t = &self.trains[i];
         if t.unlisted {
@@ -2770,8 +2777,7 @@ impl Game {
         }
         let mut anew = Vec::new();
         for t in &mut self.trains {
-            // (track cut in two is a little longer or shorter than it was, which is no way to go)
-            let held = t.state == TrainState::Running && t.dist + 0.1 >= t.block_limit && t.block_limit <= t.limit;
+            let held = t.state == TrainState::Running && t.dist >= t.block_limit && t.block_limit <= t.limit;
             // as the original: everything at a stop counts as moving. Attaching (bit 9)
             // counts only while it also drives, which the original's own order of actions never does
             t.stats.tick(slot, if held { 2 } else { 0 });
@@ -4020,6 +4026,22 @@ mod tests {
         assert_eq!(g.trains[0].stuck, 0);
     }
 
+    /// A train that turns round at a stop is in the blocks it then lies over before it looks ahead.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_that_leaves_is_listed_where_it_then_stands() {
+        let (mut g, _) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        while !g.trains[0].leaves || g.trains[0].unlisted {
+            g.step();
+        }
+        let mut lists = g.block_lists();
+        lists.iter_mut().for_each(|l| l.insert(0, 0));
+        g.let_go(0);
+        g.list_again(&mut lists, 0);
+        assert_eq!(lists, g.block_lists());
+    }
+
     /// Track that is cut in two measures a hair more or less than before: a waiting train goes on counting.
     #[test]
     #[ignore = "needs the original game"]
@@ -4027,12 +4049,13 @@ mod tests {
         let (mut g, _) = line_of_three();
         g.buy_train(0, 1, &[]).unwrap();
         steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
-        for (off, count) in [(0.03, 51), (1.0, 0)] {
-            let t = &mut g.trains[0];
-            (t.stuck, t.block_limit) = (50, t.dist + off);
-            g.stuck_tick();
-            assert_eq!(g.trains[0].stuck, count);
-        }
+        let t = &mut g.trains[0];
+        (t.stuck, t.block_limit) = (50, t.dist);
+        let (p, dist) = (t.route()[t.route_index(t.dist)].0, t.dist);
+        g.split_track(p, g.net.pieces[p].curve.length * 0.37).unwrap();
+        g.stuck_tick();
+        assert_eq!(g.trains[0].stuck, 51);
+        assert!((g.trains[0].dist - dist).abs() < 5.0);
     }
 
     /// Sent back to the platform it is just leaving a train runs the way that was laid, and never twice over

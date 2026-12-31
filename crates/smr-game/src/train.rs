@@ -1469,6 +1469,7 @@ impl Train {
         let (mut into, long) = (self.dist - start, self.bounds[head] - start);
         let cut = self.route[head];
         let at_limit = self.dist >= self.limit;
+        let (was, held) = (self.dist, self.dist >= self.block_limit);
         let mut head = head + self.route[..head].iter().filter(|r| r.0 == p).count();
         for old in std::iter::once(&mut self.route).chain(self.loop_plan.iter_mut().map(|x| &mut x.1)).chain(&mut self.loop_past) {
             let mut route = Vec::with_capacity(old.len() + 1);
@@ -1523,6 +1524,8 @@ impl Train {
         } else {
             self.dist = if at_limit { at.max(self.limit) } else { at }.min(self.total());
         }
+        // (one that is held stays held there, and goes on counting how long)
+        self.block_limit = if held { self.dist } else { self.block_limit + self.dist - was };
     }
 
     /// Head for the next stop by the current shortest route (new track counts); stops
