@@ -1165,10 +1165,10 @@ impl Game {
         self.ai_nearest_mission(p, Some(s));
     }
 
-    /// The same for the stations of a railroad `p` has bought.
+    /// The same for the stations of a railroad `p` has bought. The rivals do not look at
+    /// what the human has bought: nothing new was built.
     pub(crate) fn stations_bought(&mut self, p: usize, stations: &[usize]) {
         if !self.players[p].ai {
-            self.players.iter_mut().filter(|q| q.ai).for_each(|q| q.ai_state.rescore = true);
             return;
         }
         self.ai_rescore(p);
@@ -3483,6 +3483,10 @@ mod tests {
         g.players[1].ai_state.rescore = false;
         g.station_added(g.stations_of(0)[0]);
         assert!(g.players[1].ai_state.rescore);
+        // but not those the human buys with a railroad
+        g.players[1].ai_state.rescore = false;
+        g.stations_bought(0, &[home]);
+        assert!(!g.players[1].ai_state.rescore);
 
         let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
         g.add_ai(1);
