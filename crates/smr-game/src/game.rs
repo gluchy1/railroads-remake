@@ -480,8 +480,9 @@ impl Game {
     }
 
     /// A new game stands still until the human first spends or earns.
+    /// With the Train Table, where money is no matter, it goes on at once.
     pub fn wait_for_player(&mut self) {
-        self.waiting = true;
+        self.waiting = !self.level().train_table;
     }
 
     /// Test mode: unlimited cash for the human.
@@ -7212,6 +7213,11 @@ pub(crate) mod tests {
             g.step();
         }
         assert_eq!(g.players[0].cash, TABLE_CASH);
+        // and no waiting
+        g.wait_for_player();
+        let then = date(&g);
+        g.step();
+        assert!(date(&g) != then);
     }
 
     #[test]
