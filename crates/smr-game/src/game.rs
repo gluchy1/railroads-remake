@@ -1689,6 +1689,8 @@ impl Game {
             }
         }
         t.ran.clear();
+        // (and it waits for the track ahead from the beginning)
+        t.stuck = 0;
         // (as a new train's: past the platforms others stand at when there is such a loop)
         let legs = self.net.whole_loop_past(stops, &taken).or_else(|| self.net.whole_loop(stops))?;
         (t.strict, t.diverted) = (self.routing != 0, true);
@@ -2768,7 +2770,8 @@ impl Game {
         }
         let mut anew = Vec::new();
         for t in &mut self.trains {
-            let held = t.state == TrainState::Running && t.dist >= t.block_limit && t.block_limit <= t.limit;
+            // (track cut in two is a little longer or shorter than it was, which is no way to go)
+            let held = t.state == TrainState::Running && t.dist + 0.1 >= t.block_limit && t.block_limit <= t.limit;
             // as the original: everything at a stop counts as moving. Attaching (bit 9)
             // counts only while it also drives, which the original's own order of actions never does
             t.stats.tick(slot, if held { 2 } else { 0 });
@@ -4000,6 +4003,36 @@ mod tests {
             steps_until(&mut g, |t| t.stations[1] == stop && t.under_way());
         }
         assert!(crate::health::check(&g).is_empty());
+    }
+
+    /// A train sent another way starts to count its wait for the track ahead anew; other cars alone do not.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_new_route_counts_the_wait_from_the_beginning() {
+        let (mut g, far) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        g.trains[0].stuck = 100;
+        let full = StopPlan { cars: Vec::new(), wait_full: true };
+        g.set_route(0, &[0, 1], &[StopPlan::default(), full]).unwrap();
+        assert_eq!(g.trains[0].stuck, 100);
+        g.set_route(0, &[far, 1], &vec![StopPlan::default(); 2]).unwrap();
+        assert_eq!(g.trains[0].stuck, 0);
+    }
+
+    /// Track that is cut in two measures a hair more or less than before: a waiting train goes on counting.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_cut_of_the_track_does_not_end_a_wait() {
+        let (mut g, _) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        for (off, count) in [(0.03, 51), (1.0, 0)] {
+            let t = &mut g.trains[0];
+            (t.stuck, t.block_limit) = (50, t.dist + off);
+            g.stuck_tick();
+            assert_eq!(g.trains[0].stuck, count);
+        }
     }
 
     /// Sent back to the platform it is just leaving a train runs the way that was laid, and never twice over
