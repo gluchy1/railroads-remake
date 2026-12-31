@@ -1558,9 +1558,7 @@ impl Game {
     /// Track from arc length `s` of piece `p`, which is cut only when it is built.
     pub fn quote_cut(&self, p: usize, s: f32, to: Target) -> Result<Quote> {
         ensure!(self.net.pieces.get(p).is_some_and(|q| q.owner == self.actor), "That is not your track");
-        let mut net = self.net.clone();
-        let (n, new) = net.split(&self.world, p, s, self.calendar.year)?;
-        self.with_price(net.quote(&self.world, n, after_cut(to, p, s, new), self.calendar.year, self.actor))
+        self.with_price(self.net.quote_cut(&self.world, (p, s), to, self.calendar.year, self.actor))
     }
 
     /// The pieces of track that cannot be laid, with the bridges and tunnels it would have.
@@ -1589,11 +1587,11 @@ impl Game {
     }
 
     /// Lay track that was allowed and priced as `asked` before the track at its ends was cut. The cut
-    /// changes the ground, but nothing is asked or priced anew.
+    /// changes the ground, but nothing is asked, planned or priced anew.
     fn lay_quoted(&mut self, from: NodeId, to: Target, asked: &Quote, share: Option<(i64, i64)>) -> Result<NodeId> {
         let to = self.resolve_target(to)?;
         self.net.builder = self.actor;
-        let q = allowed(self.quote(from, to))?;
+        let q = asked.clone();
         self.check_through(&q)?;
         let double = share.is_some();
         self.lay(from, to, q, share.unwrap_or_else(|| Quote::shares(std::slice::from_ref(asked), self.actor != 0)), double)
@@ -5784,6 +5782,33 @@ pub(crate) mod tests {
         let [Some((new, at, long)), Some((forked, ..))] = &lines else { return };
         assert!(new.len() == 2 && (new[0] - at).abs() < 1.0 && (new[1] - at * at / long).abs() < 1.0, "{new:?} {at} of {long}");
         assert_eq!(forked.len(), 1, "only that of the junction, past which nothing is looked for");
+    }
+
+    /// Track from the middle of a piece back onto the same piece is laid as it was shown, at the price
+    /// shown. With the piece cut at both ends a plan made anew would climb over what is between them.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_line_back_onto_its_own_track_is_laid_as_shown() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        for (s, to) in [(750.0, 375.0), (900.0, 1500.0), (2400.0, 300.0)] {
+            let mut g = Game::new(World::load_us_east(&install).unwrap());
+            g.players[0].cash = 10_000_000;
+            let (from, d) = g.dry_line(4000.0).unwrap();
+            let n = g.build_track_free(from, Target::Point([from[0] + d[0] * 500.0, from[1] + d[1] * 500.0])).unwrap();
+            let (at, h) = (g.net.nodes[n].pos, d[1].atan2(d[0]) + 0.3);
+            g.build_track(n, Target::Point([at[0] + h.cos() * 3000.0, at[1] + h.sin() * 3000.0])).unwrap();
+            let (had, cash) = (g.net.pieces.len(), g.players[0].cash);
+            let shown = g.quote_cut(1, s, Target::Piece(1, to)).unwrap();
+            g.build_track_cut(1, s, Target::Piece(1, to)).unwrap();
+            // (two more by the cuts)
+            assert_eq!((cash - g.players[0].cash, g.net.pieces.len() - had), (shown.total, shown.plan.len() + 2), "{s} to {to}");
+            let laid = &g.net.pieces.last().unwrap().curve;
+            let ends = |c: &crate::network::Curve| (c.point(0.0), c.heading(0.0), c.point(1.0), c.heading(1.0), c.length);
+            assert_eq!(ends(laid), ends(&shown.plan.last().unwrap().curve), "{s} to {to}");
+        }
     }
 
     /// New track between stations gets a signal 750 out where there is room for one.
