@@ -24,6 +24,8 @@ const FULL: f32 = 0.6;
 const WELL_OFF: f32 = 300_000.0;
 /// Ticks a train has to show what its round is worth.
 const TRIAL: u32 = 480;
+/// How long a train stands on Hard before its owner gives it up: two years.
+const JAM: u32 = 2 * 192;
 /// Years a rival waits for the money for its plan; for more it borrows.
 const PATIENCE: f32 = 5.0;
 /// Years a rival looks for a line that pays. After them it takes the least bad one for its first
@@ -1622,6 +1624,13 @@ impl Game {
         s.fleet_after = self.ticks + ((2 * YEAR as u64 / trains.len() as u64).clamp(4, 48) as f32 / self.rules.pace.max(0.1)) as u64;
         s.fleet = (s.fleet + 1) % trains.len();
         let next = trains[s.fleet];
+        // on Hard two trains that meet on one track stand there until one of them is sold
+        let jammed =
+            trains.iter().copied().filter(|&i| self.routing > 1 && self.trains[i].stuck > JAM).max_by_key(|&i| self.trains[i].stuck);
+        if let Some(i) = jammed {
+            let _ = self.sell_train(i);
+            return;
+        }
         // every other time one that has nothing to do any more goes first
         let first = self.ticks / 64 % 2 == 0;
         let sunk = trains.iter().filter(|_| first).find_map(|&i| self.sank(i).map(|took| (i, took)));
@@ -2080,6 +2089,27 @@ mod tests {
         g.ai_fleet_well(1);
         assert_eq!(g.trains.len(), n);
         assert!(g.players[1].ai_state.fleet_after > g.ticks);
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn on_hard_a_rival_gives_up_a_train_that_stands_for_two_years() {
+        let Some((_on, mut g)) = rival() else { return };
+        for _ in 0..2 {
+            g.ai_buy(1, g.engines_for_sale()[0], &[0, 1]).unwrap();
+        }
+        let id = g.trains[0].id;
+        let mut left = |routing, stuck| {
+            g.routing = routing;
+            g.trains[1].stuck = stuck;
+            g.players[1].ai_state.fleet_after = 0;
+            g.ai_fleet_well(1);
+            g.trains.len()
+        };
+        // on Medium it gets through by itself, and on Hard it is given two years
+        assert_eq!((left(1, JAM + 1), left(2, JAM)), (2, 2));
+        assert_eq!(left(2, JAM + 1), 1);
+        assert_eq!(g.trains[0].id, id);
     }
 
     #[test]
