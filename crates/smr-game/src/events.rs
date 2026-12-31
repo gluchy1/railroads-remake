@@ -109,8 +109,8 @@ pub struct PatentDef {
     pub goods: Vec<usize>,
     /// Per-effect `(good, modifier)` pairs.
     pub good_mods: Vec<(usize, f32)>,
-    /// The last effect's fModifier, carried over from the previous patent when absent
-    /// (the parser never resets it: Parsons gets Baldwin's 0.75).
+    /// The last effect's fModifier. Without the patch Parsons has none; it is the patch's 1.15 then
+    /// (the original took the 0.75 of the patent before it, which slowed the trains down).
     pub modifier: f32,
 }
 
@@ -220,13 +220,13 @@ pub fn load_events(install: &Path, scenario: Option<&Path>, goods: &[Good]) -> V
 /// RRT_Patents.xml.
 pub fn load_patents(install: &Path, goods: &[Good]) -> Vec<PatentDef> {
     let Ok(x) = read_xml(&crate::files::file(install, "Assets/XML/RRT_Patents.xml")) else { return Vec::new() };
-    let mut carry = 0.0f32;
     x.tree
         .named("Patent")
         .filter_map(|p| {
             let kind = PATENT_KINDS.iter().position(|k| Some(*k) == p.value("szType"))? as u8;
             let mut list = Vec::new();
             let mut good_mods = Vec::new();
+            let mut carry = if kind == LOCO_POWER { 1.15 } else { 1.0 };
             if let Some(fx) = p.child("Effects") {
                 for e in fx.named("Effect") {
                     if let Some(m) = e.value("fModifier").and_then(atof) {
@@ -645,8 +645,7 @@ mod tests {
         eprintln!("{names:?}");
         assert_eq!(world.patents.len(), 9);
         let parsons = world.patents.iter().find(|p| p.kind == LOCO_POWER).unwrap();
-        let patched = crate::files::patch(&install).is_some() || crate::files::patched_itself(&install);
-        assert_eq!(parsons.modifier, if patched { 1.15 } else { 0.75 }, "without the patch carried over from the patent before it");
+        assert_eq!(parsons.modifier, 1.15, "more power, also without the patch");
         let mut g = Game::new(world);
         // a patent auction: opening bid with no leader, the human wins it
         g.offer_patent();
