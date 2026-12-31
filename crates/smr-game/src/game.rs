@@ -2900,7 +2900,7 @@ impl Game {
         let t = &self.trains[i];
         let may_reroute = t.reroute_in == 0 && !crate::ways::smart();
         // strict looks from the engine's origin, lenient from its front
-        let at = t.route_index(if t.strict { (t.dist - t.engine.front).max(0.0) } else { t.dist });
+        let at = if t.strict { t.engine_index() } else { t.route_index(t.dist) };
         let mut clear = free(t.route()[at].0);
         // (the way goes on past the platform, but that track is not asked for)
         let ahead = |t: &Train, at: usize| t.route().iter().take(t.way_end(&self.net) + 1).skip(at + 1).all(|r| free(r.0));
@@ -2910,7 +2910,7 @@ impl Game {
             if may_reroute && let Some(changed) = t.try_reroute(&self.net, at, free) {
                 t.reroute_in = t.priority as u32 * 10 + 1;
                 if changed {
-                    let at = t.route_index(if t.strict { (t.dist - t.engine.front).max(0.0) } else { t.dist });
+                    let at = if t.strict { t.engine_index() } else { t.route_index(t.dist) };
                     clear = free(t.route()[at].0) && ahead(t, at);
                 }
             }
@@ -4245,6 +4245,28 @@ pub(crate) mod tests {
         g.let_go(0);
         g.list_again(&mut lists, 0);
         assert_eq!(lists, g.block_lists());
+    }
+
+    /// A train whose engine stands exactly where two pieces meet belongs to the one ahead: the platform behind it,
+    /// where another train still has its last car, does not hold it.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn an_engine_where_two_pieces_meet_is_on_the_one_ahead() {
+        let (mut g, _) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        let p = g.net.stations[1].piece;
+        g.split_track(p, g.net.pieces[p].curve.length * 0.5).unwrap();
+        let ends: Vec<f32> = g.trains[0].pieces_between(0.0, f32::MAX).skip(1).map(|x| x.1).collect();
+        assert!(!ends.is_empty());
+        let t = &mut g.trains[0];
+        for k in 0..ends.len() {
+            for off in [-0.001, 0.0, 0.001] {
+                t.dist = ends[k] + t.engine.front + off;
+                assert_eq!(t.engine_index(), k + 1);
+            }
+            assert_eq!(t.route_index(ends[k]), k + 1);
+        }
     }
 
     /// Track that is cut in two measures a hair more or less than before: a waiting train goes on counting.

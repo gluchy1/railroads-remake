@@ -1359,7 +1359,7 @@ impl Game {
     fn closed(&self, i: usize, lists: &[Vec<usize>]) -> Option<usize> {
         let t = &self.trains[i];
         let end = t.way_end(&self.net);
-        let at = t.route_index((t.dist - t.engine.front).max(0.0));
+        let at = t.engine_index();
         let last = t.route_index(t.limit).max(end).min(t.route().len() - 1);
         let mut on = self.blocks[t.route()[at].0];
         for k in at + 1..=last {
