@@ -1528,7 +1528,7 @@ impl Game {
         let f = distance_factor(self.ai_run_long(a, b));
         let mut best = 0.0f32;
         for g in 0..w.len() {
-            if self.ai_waiting(a, g) <= 0.0 || !there.iter().any(|&q| self.producers[q].took(g)) {
+            if self.ai_waiting(a, g) <= 0.0 || !there.iter().any(|&q| self.producers[q].accepts(g)) {
                 continue;
             }
             let v = self.ai_made(a, b, g, among).into_iter().map(|o| (w[o] * 0.001 + w[g] * 0.001) * 0.5).fold(w[g] * 0.001, f32::max);
@@ -1541,7 +1541,7 @@ impl Game {
         for m in self.players[p].ai_state.missions.iter().filter(|m| !m.done && m.places.contains(&at)) {
             let v = m.weight * 0.001;
             bonus = bonus.max(v);
-            if self.ai_waiting(a, m.good) > 0.0 && there.iter().any(|&q| self.producers[q].took(m.good)) {
+            if self.ai_waiting(a, m.good) > 0.0 && there.iter().any(|&q| self.producers[q].accepts(m.good)) {
                 bonus += v;
             }
         }
@@ -2637,11 +2637,11 @@ mod tests {
         assert_eq!(g.ai_detour(1, &w, 0, 3), Some(vec![0, 3, 0, 1, 0, 1]));
     }
 
-    /// The original never forgets what a city took: when it has shrunk, even to nothing, a rival
-    /// still picks a run there for it.
+    /// A city that has shrunk to nothing takes nothing any more, and no rival picks a run for what it took before.
+    /// (The original never forgets it.)
     #[test]
     #[ignore = "needs the original game"]
-    fn a_rival_counts_on_what_a_city_took_before_it_shrank() {
+    fn a_rival_does_not_count_on_what_a_city_took_before_it_shrank() {
         let install = install_dir();
         if !install.exists() {
             return;
@@ -2661,7 +2661,7 @@ mod tests {
         assert!(score(&g) > 0.0 && g.producers[dover].accepts(people));
         g.set_city_level(dover, 0);
         assert!(g.producers[dover].recipes.is_empty() && !g.producers[dover].accepts(people));
-        assert!(score(&g) > 0.0 && g.producers[dover].took(people));
+        assert_eq!(score(&g), 0.0);
     }
 
     /// The mill of the new station's city makes the ore worth its steel, so the train from the mine
