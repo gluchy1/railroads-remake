@@ -3762,6 +3762,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         set_camera(&camera);
         perf::mark("maps");
         if let Some(m) = models.as_mut() {
+            m.cache.light_up(&m.assets);
             m.cache.set_eye(Some(camera.position));
             m.faded = ghost_mode;
             m.sync_ghost(&game, &plan);

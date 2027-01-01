@@ -42,6 +42,17 @@ pub(crate) fn upload(width: usize, height: usize, rgba: &[u8], repeat: bool, mip
     t
 }
 
+/// Give `t`, which repeats, another picture; whoever draws with it gets that one.
+pub(crate) fn refill(t: &Texture2D, width: usize, height: usize, rgba: &[u8]) {
+    let id = t.raw_miniquad_id();
+    // SAFETY: plain texture changes on the single render thread.
+    let gl = unsafe { get_internal_gl() };
+    gl.quad_context.texture_resize(id, width as u32, height as u32, Some(rgba));
+    gl.quad_context.texture_generate_mipmaps(id);
+    gl.quad_context.texture_set_min_filter(id, miniquad::FilterMode::Linear, MipmapFilterMode::Linear);
+    remember(t, width.max(height).ilog2() as i32);
+}
+
 /// The same of a picture that may bring its smaller versions along; the original takes those of
 /// the file.
 pub(crate) fn upload_levels(levels: &[dds::Rgba], repeat: bool) -> Texture2D {

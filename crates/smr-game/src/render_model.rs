@@ -72,6 +72,10 @@ impl Animated {
     }
 }
 
+/// What the maps of a part are made from: their names, whether an engine mirrors in them, and its own
+/// picture if that has windows.
+type Looks = ([String; 3], bool, Option<String>);
+
 pub struct ModelCache {
     /// The shader as it is, and one whose colours add to what is there.
     programs: [Program; 2],
@@ -92,7 +96,9 @@ pub struct ModelCache {
     stock: HashMap<String, bool>,
     /// Our cars that are made and whose body nobody has asked for yet.
     shapes: HashMap<String, std::sync::Arc<crate::steel::Shape>>,
-    maps: HashMap<([String; 3], bool, Option<String>), Maps>,
+    maps: HashMap<Looks, Maps>,
+    /// Those whose lit windows are not made yet: by day nobody sees them, and all take a hundred megabytes.
+    unlit: Vec<Looks>,
     /// Reflections and light as octahedral textures.
     env: Texture2D,
     engine_env: Texture2D,
@@ -182,6 +188,7 @@ impl ModelCache {
             shapes: HashMap::new(),
             stock: HashMap::new(),
             maps: HashMap::new(),
+            unlit: Vec::new(),
             env,
             engine_env,
             cube,
@@ -243,11 +250,33 @@ impl ModelCache {
                 .unwrap_or_else(|| Texture2D::from_rgba8(1, 1, &plain[k]))
         };
         let env = if rolling { &self.engine_env } else { &self.env };
-        let panes = key.2.as_deref().and_then(|t| crate::panes::picture(assets, t, &key.0[2]));
-        let panes = panes.map_or_else(|| self.blind.clone(), |p| crate::scene3d::upload(p.width, p.height, &p.pixels, true, true));
+        let panes = if key.2.is_some() {
+            self.unlit.push(key.clone());
+            crate::scene3d::upload(1, 1, &[0; 4], true, false)
+        } else {
+            self.blind.clone()
+        };
         let maps = Maps::new([own(0), own(1), own(2), env.clone(), panes]);
         self.maps.insert(key, maps.clone());
         maps
+    }
+
+    /// Once a frame: make the lit windows when the first lamps burn, a few at a time.
+    pub fn light_up(&mut self, assets: &Assets) {
+        if self.unlit.is_empty() || crate::light::night().windows <= 0.0 {
+            return;
+        }
+        let since = std::time::Instant::now();
+        while let Some(key) = self.unlit.pop() {
+            // (its model may be gone again)
+            let Some(maps) = self.maps.get(&key) else { continue };
+            if let Some(p) = key.2.as_deref().and_then(|t| crate::panes::picture(assets, t, &key.0[2])) {
+                crate::scene3d::refill(&maps[4], p.width, p.height, &p.pixels);
+            }
+            if since.elapsed().as_millis() >= 8 {
+                return;
+            }
+        }
     }
 
     /// Load (once) and return a model by NIF name; failures are remembered as None.

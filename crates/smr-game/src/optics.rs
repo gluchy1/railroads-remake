@@ -10,6 +10,10 @@ pub struct Lens {
     shader: Option<Paint>,
     previous: Option<(Mat4, (u32, u32))>,
     failed: bool,
+    /// The card does not copy the depth of the picture: no effect that needs it, the others go on.
+    no_depth: bool,
+    /// The shader of the effects does not compile: the glare goes on.
+    no_shader: bool,
     /// Some(None): this card cannot.
     glare: Option<Option<Glare>>,
 }
@@ -171,8 +175,12 @@ fn resolve(scene: &RenderTarget, w: i32, h: i32, depth: bool) -> bool {
     // dimensions. Use NEAREST for a multisample resolve including depth.
     unsafe {
         let mut source = 0;
-        let prior = glGetError();
-        if prior != GL_NO_ERROR {
+        // (several may be waiting)
+        for _ in 0..8 {
+            let prior = glGetError();
+            if prior == GL_NO_ERROR {
+                break;
+            }
             eprintln!("GL error before optics: {prior:#x}");
         }
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &mut source);
@@ -224,8 +232,8 @@ impl Lens {
         }
         let matrix = camera.matrix();
         let last = self.previous_matrix(matrix, (w, h));
-        let depth = needs_depth(o, last != matrix);
-        let lens = depth || o.fxaa;
+        let depth = needs_depth(o, last != matrix) && !self.no_depth && !self.no_shader;
+        let lens = depth || o.fxaa && !self.no_shader;
         if !lens && !glare {
             return;
         }
@@ -234,7 +242,7 @@ impl Lens {
                 Ok(shader) => self.shader = Some(shader),
                 Err(e) => {
                     eprintln!("Optics: {e:#}");
-                    self.failed = true;
+                    self.no_shader = true;
                     return;
                 }
             }
@@ -248,7 +256,8 @@ impl Lens {
             return;
         };
         if !resolve(scene, w as i32, h as i32, depth) {
-            self.failed = true;
+            // without the depth it may still do; the next frame tries
+            (self.no_depth, self.failed) = (self.no_depth || depth, !depth);
             return;
         }
         crate::perf::mark("resolve");
@@ -261,8 +270,9 @@ impl Lens {
             shader.set_uniform("back", matrix.inverse());
             shader.set_uniform("last", last);
             shader.set_uniform("eye", camera.position.extend(focus));
-            shader.set_uniform("sun", Vec3::from(sun).extend([0., 4., 10.][o.volumetrics.min(2)]));
-            shader.set_uniform("effects", vec4(o.focus_blur, o.motion_blur * shutter, o.fog, o.fxaa as u8 as f32));
+            let deep = if self.no_depth { 0.0 } else { 1.0 };
+            shader.set_uniform("sun", Vec3::from(sun).extend([0., 4., 10.][o.volumetrics.min(2)] * deep));
+            shader.set_uniform("effects", vec4(o.focus_blur * deep, o.motion_blur * shutter * deep, o.fog * deep, o.fxaa as u8 as f32));
             shader.set_uniform("viewport", vec4(1. / w as f32, 1. / h as f32, drift.x, drift.y));
             let [r, g, b] = at_night([0.76, 0.84, 0.91], night.dark);
             shader.set_uniform("haze", vec4(r, g, b, 1.0 - 0.85 * night.dark));

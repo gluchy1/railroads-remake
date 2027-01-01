@@ -369,8 +369,8 @@ fn scale((w, h): (u32, u32), percent: u16) -> f32 {
     if percent == 100 {
         return 1.0;
     }
-    // Limit other choices to fit fixed-size dialogs.
-    let fit = (w as f32 / 1024.0).min(h as f32 / 768.0);
+    // Limit other choices to fit fixed-size dialogs. In a small window a larger one is never smaller than 100%.
+    let fit = (w as f32 / 1024.0).min(h as f32 / 768.0).max(if percent > 100 { 1.0 } else { 0.0 });
     let wanted = if percent == 0 { (w as f32 / 1280.0).min(h as f32 / 800.0).clamp(1.0, 3.0) } else { percent as f32 / 100.0 };
     wanted.min(fit).max(0.625)
 }
@@ -396,6 +396,7 @@ fn scale_respects_fixed_dialogs() {
     assert_eq!(scale((1728, 1117), 0), 1.35);
     assert_eq!(scale((1280, 900), 100), 1.0);
     assert_eq!(scale((1024, 768), 200), 1.0);
+    assert_eq!([110, 200, 300].map(|p| scale((1024, 600), p)), [1.0; 3]);
     assert_eq!(scale((3456, 2234), 0), 2.7);
     assert_eq!(scale((640, 480), 0), 0.625);
 }
