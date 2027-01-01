@@ -200,10 +200,10 @@ impl Family {
         Raise { repeat: [top, more[0]], band: (band, more[1]), roof: (roof, more[2]) }
     }
 
-    /// The freight cars sold in `year` for an engine, if ours take the place of the game's `car`.
-    pub fn hauled(engine: &crate::world::Engine, car: &str, year: u32) -> Option<Self> {
+    /// The freight cars sold in `year` for an engine, if ours take the place of the game's `car` of this style.
+    pub fn hauled(engine: &crate::world::Engine, style: &str, car: &str, year: u32) -> Option<Self> {
         let first = if Self::european(engine) { Self::EuropeFreight } else { Self::FirstFreight };
-        let family = match engine.car.as_str() {
+        let family = match style {
             // (from 1900 on an old engine too pulls the new cars, where there is none older)
             "_v1" if year >= Self::OldFreight.since() && crate::freight::load(car).is_none() => Self::OldFreight,
             "_v1" => first,

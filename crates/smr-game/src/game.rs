@@ -1190,7 +1190,7 @@ impl Game {
                 (body.len, body.back) = (crate::steel::LONG, -crate::steel::LONG * 0.5);
             }
         }
-        let hauled = kind.and_then(|c| Family::hauled(engine, &c.kfm, self.calendar.year)).map(here);
+        let hauled = kind.and_then(|c| Family::hauled(engine, c.behind(engine), &c.kfm, self.calendar.year)).map(here);
         if let (Some(f), Some(body)) = (hauled.filter(|f| takes(f.style())), &mut car.body) {
             body.style = f.style().to_string();
             if f.is_first() {
@@ -7910,6 +7910,10 @@ pub(crate) mod tests {
             .map(|e| e.name.as_str())
             .collect();
         assert!(short.is_empty(), "couplings: {short:?}");
+        // the BNSF engines have cars of their own for most goods
+        let lent = |name: &str| g.world.car_types.iter().find(|c| g.world.goods[c.good].name == name).unwrap().lent.clone();
+        assert_eq!(["Manufactured Goods", "Automobiles"].map(lent), [["_bnsf"], ["_bnsf"]]);
+        assert!(["Coal", "Oil", "Steel", "Wood", "Paper", "Grain", "Food", "Livestock"].iter().all(|g| lent(g).is_empty()));
         // the Super Chiefs and the GP7 pull our steel cars, the BNSF engines keep their own
         let steel = |e: &&crate::world::Engine| crate::steel::Family::behind(e, 1950) == Some(crate::steel::Family::Silver);
         let steel: Vec<&str> = g.world.engines[plain.engines.len()..].iter().filter(steel).map(|e| e.kfm.as_str()).collect();

@@ -4510,6 +4510,7 @@ impl Models {
             dummies: "Passenger_Car_dummies.nif".into(),
             run_length: 30.0,
             modded: Vec::new(),
+            lent: Vec::new(),
         };
         let car = |g: usize| world.car_types.iter().find(|c| c.good == g).cloned().unwrap_or_else(|| plain(g));
         let cars = (0..world.goods.len()).map(car).collect();
