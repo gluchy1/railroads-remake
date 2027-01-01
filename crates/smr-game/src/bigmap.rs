@@ -123,12 +123,16 @@ pub fn add_cities(world: &mut World, install: &Path, rng: &mut Lcg) {
         return;
     }
     let mut names = spare_names(install, world);
+    // on a map of a real country its own towns come first, each found where the nearest of them lies
+    let own = world.layout.own_names && crate::files::map(install).is_none();
+    let mut towns = own.then(|| crate::geography::region(&world.files.folder)).flatten().map_or_else(Vec::new, |r| r.towns());
+    let k = world.spread();
     let shore = crate::industries::shore_distance(world, world.layout.exact);
     let reach = world.map_half() * 0.9;
     let grid = world.grid as i64;
     let below = |rng: &mut Lcg, n: usize| ((rng.next() as f32 * n as f32 / 32768.0) as usize).min(n.saturating_sub(1));
     for _ in 0..wanted {
-        if names.is_empty() {
+        if names.is_empty() && towns.is_empty() {
             break;
         }
         let mut found = None;
@@ -160,11 +164,19 @@ pub fn add_cities(world: &mut World, install: &Path, rng: &mut Lcg) {
             1..=3 => 1,
             _ => 0,
         };
+        towns.retain(|t| !world.cities.iter().any(|c| c.tag.eq_ignore_ascii_case(&t.1) || c.name.eq_ignore_ascii_case(&t.0)));
+        let far = |t: &(String, String, [f32; 2])| (t.2[0] * k - pos[0]).hypot(t.2[1] * k - pos[1]);
+        let nearest = (0..towns.len()).min_by(|&a, &b| far(&towns[a]).total_cmp(&far(&towns[b])));
         // one that the map has under another spelling gives way to the next (the draws stay as they were)
-        let (drawn, n) = (below(rng, names.len()), names.len());
-        let free = (0..n).map(|k| (drawn + k) % n).find(|&k| crate::world::city_tagged(&world.cities, &names[k].1).is_none());
-        names.swap(drawn, free.unwrap_or(drawn));
-        let (name, tag) = names.remove(drawn);
+        let (name, tag) = if let Some(t) = nearest {
+            let (name, tag, _) = towns.swap_remove(t);
+            (name, tag)
+        } else {
+            let (drawn, n) = (below(rng, names.len()), names.len());
+            let free = (0..n).map(|k| (drawn + k) % n).find(|&k| crate::world::city_tagged(&world.cities, &names[k].1).is_none());
+            names.swap(drawn, free.unwrap_or(drawn));
+            names.remove(drawn)
+        };
         let turn = below(rng, 8) as f32 * std::f32::consts::FRAC_PI_4;
         world.cities.push(City { name, tag, level, first_level: level, pos, landmark: None, start: false, turn, songs: Vec::new() });
     }
@@ -250,5 +262,31 @@ mod tests {
             let again = load(size);
             assert!(again.source == w.source && again.cities.len() == w.cities.len());
         }
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn larger_maps_name_cities_after_their_own_country() {
+        let install = install_dir();
+        let load =
+            |folder: &str, size, own_names| World::load_layout(&install, folder, Layout { size, own_names, ..Layout::default() }).unwrap();
+        for folder in ["US_East", "US_Midwest", "US_Northwest", "US_Southwest", "UK", "France", "Germany", "Multiplayer_03"] {
+            let towns = crate::geography::region(folder).unwrap().towns();
+            let listed = load(folder, 0, true).cities.len();
+            for size in [1, 2] {
+                let (new, old) = (load(folder, size, true), load(folder, size, false));
+                let added = &new.cities[listed..];
+                assert!(!added.is_empty() && added.iter().all(|c| towns.iter().any(|t| t.0 == c.name && t.1 == c.tag)), "{folder} {size}");
+                for (i, c) in new.cities.iter().enumerate() {
+                    assert!(!new.cities[..i].iter().any(|b| b.tag == c.tag || b.name == c.name), "{folder} {size} {}", c.name);
+                }
+                // an older save keeps the names it has
+                assert!(old.cities[listed..].iter().any(|c| !towns.iter().any(|t| t.0 == c.name)), "{folder} {size}");
+                eprintln!("{folder} {size}: {}", added.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", "));
+            }
+        }
+        assert!(
+            !Layout::old().own_names && !serde_json::from_str::<Layout>(r#"{"seed":1830,"land":false,"cities":false}"#).unwrap().own_names
+        );
     }
 }

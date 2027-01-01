@@ -28,12 +28,22 @@ pub(crate) fn kind(file: &str) -> Option<Kind> {
 }
 
 /// `late`: one of those sold from 1950 on.
-pub(crate) fn make(size: Size, file: &str, late: bool) -> Option<Made> {
-    let kind = match kind(file)? {
+fn sold(file: &str, late: bool) -> Option<Kind> {
+    Some(match kind(file)? {
         Kind::Grain if late => Kind::Hopper,
         Kind::OldAutos if late => Kind::Autos,
         kind => kind,
-    };
+    })
+}
+
+/// The colour it is sold in.
+pub(crate) fn own_paint(file: &str, late: bool) -> Option<[u8; 3]> {
+    sold(file, late).map(Kind::paint)
+}
+
+pub(crate) fn make(size: Size, file: &str, late: bool) -> Option<Made> {
+    let kind = sold(file, late)?;
+    let main = size.chosen().unwrap_or(kind.paint());
     let built = crate::bake::kept(&size.shape(file), || build(kind, size.len() / SCALE));
     let mut meshes = built.meshes.into_iter();
     let (shell, load, doors) = (meshes.next().unwrap_or_default(), meshes.next(), meshes.next());
@@ -42,7 +52,7 @@ pub(crate) fn make(size: Size, file: &str, late: bool) -> Option<Made> {
     let name = |map: &str| format!("{}|{map}", size.shape(file));
     let baked = built.baked;
     let pictures = vec![
-        (format!("{}|diff", size.key(file)), baked.layers.colour(kind.paint(), kind.paint())),
+        (format!("{}|diff", size.key(file)), baked.layers.colour(main, main)),
         (name("nrml"), baked.normal),
         (name("spec"), baked.shine),
         (name("emsk"), baked.mirror),

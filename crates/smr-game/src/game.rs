@@ -53,6 +53,8 @@ const SHOWN_TICKS: u64 = 120;
 /// The same of a message that is not for the log.
 const BRIEF_TICKS: u64 = 11;
 const MOST_SHOWN: usize = 100;
+/// Most new engines of a year in it; mods bring up to a dozen, and the log has them all.
+const ENGINES_SHOWN: usize = 3;
 
 pub struct Game {
     pub world: World,
@@ -96,6 +98,9 @@ pub struct Game {
     pub(crate) year_seen: u32,
     /// Block id per track piece, rebuilt when the track changes.
     pub blocks: Vec<usize>,
+    /// The trains (`Train::id`) in each block that holds more than one, as they go first: the order
+    /// lasts from tick to tick. Only who moves is written in again.
+    pub turns: Vec<Vec<usize>>,
     /// What our control of the trains keeps between the steps (not saved).
     pub(crate) traffic: crate::traffic::Traffic,
     /// World ticks since the start (4 per second at 1×).
@@ -424,6 +429,7 @@ impl Game {
             raised: Vec::new(),
             year_seen: start.year,
             blocks: Vec::new(),
+            turns: Vec::new(),
             traffic: Default::default(),
             ticks: 0,
             rng: 0x2D8A_5F31,
@@ -986,9 +992,17 @@ impl Game {
     /// New messages come into the column and old ones leave it: that of a train that
     /// stands still when it moves, at the soonest after its time, or at once when it is gone.
     pub fn tend_column(&mut self) {
+        let mut engines = 0;
         for k in self.told..self.news.len() {
             let train = match self.news_link(k) {
                 Some(crate::events::Link::Train(id)) => Some(*id),
+                Some(crate::events::Link::Engine(_)) => {
+                    engines += 1;
+                    if engines > ENGINES_SHOWN {
+                        continue;
+                    }
+                    None
+                }
                 _ => None,
             };
             self.column.push(Shown { message: k, until: self.ticks + SHOWN_TICKS, train, brief: false });
@@ -1037,6 +1051,14 @@ impl Game {
     /// Does message `k` stand in the column still?
     pub fn in_column(&self, k: usize) -> bool {
         self.column.iter().any(|a| a.message == k)
+    }
+
+    /// Does message `k` still open by itself? As long as it stands in the column; a new engine that had no
+    /// room there, as long as one of those told of before it does.
+    pub fn still_opens(&self, k: usize) -> bool {
+        let engine = |&j: &usize| matches!(self.news_link(j), Some(crate::events::Link::Engine(_)));
+        let before = || (0..k).rev().take_while(engine);
+        self.in_column(k) || engine(&k) && before().count() >= ENGINES_SHOWN && before().any(|j| self.in_column(j))
     }
 
     /// Where message `k` happened.
@@ -1168,7 +1190,7 @@ impl Game {
                 (body.len, body.back) = (crate::steel::LONG, -crate::steel::LONG * 0.5);
             }
         }
-        let hauled = kind.and_then(|c| Family::hauled(engine, &c.kfm, self.calendar.year)).map(here);
+        let hauled = kind.and_then(|c| Family::hauled(engine, c.behind(engine), &c.kfm, self.calendar.year)).map(here);
         if let (Some(f), Some(body)) = (hauled.filter(|f| takes(f.style())), &mut car.body) {
             body.style = f.style().to_string();
             if f.is_first() {
@@ -1820,12 +1842,13 @@ impl Game {
             }
             if old.leg != 0 && t.go_on(&self.net, |p| !taken.contains(&p)) {
                 t.ran.clear();
+                (t.stuck, t.block_limit) = (0, f32::INFINITY);
                 return Some(t);
             }
         }
         t.ran.clear();
-        // (and it waits for the track ahead from the beginning)
-        t.stuck = 0;
+        // (and it waits for the track ahead from the beginning, as it does above; this tick does not count)
+        (t.stuck, t.block_limit) = (0, f32::INFINITY);
         // (as a new train's: past the platforms others stand at when there is such a loop)
         let legs = self.net.whole_loop_past(stops, &taken).or_else(|| self.net.whole_loop(stops))?;
         (t.strict, t.diverted) = (self.routing != 0, true);
@@ -1923,6 +1946,7 @@ impl Game {
         (t.owner, t.counter, t.priority, t.earned, t.maintenance_in) =
             (old.owner, old.counter, old.priority, old.earned, old.maintenance_in);
         (t.look, t.reviewed, t.best, t.review, t.full) = (old.look, old.reviewed, old.best, old.review, old.full);
+        t.review_from = old.review_from;
         t.title = old.title.take();
         t.strict = strict;
         t.stats = std::mem::take(&mut old.stats);
@@ -2281,18 +2305,14 @@ impl Game {
         (cars, whole > max)
     }
 
-    /// New Year: an alert for each locomotive first sold this year, which opens its screen; none with the Train Table, which has had them all along. Of
-    /// those the map has from elsewhere one does: mods bring up to a dozen a year.
+    /// New Year: an alert for each locomotive the player can buy from this year on, the map's own first; each
+    /// opens its screen. None with the Train Table, which has had them all along.
     fn new_engines(&mut self) {
         if self.level().train_table || self.rules.any_year {
             return;
         }
         let year = self.calendar.year as i32;
-        let new: Vec<usize> = (0..self.world.engines.len())
-            .filter(|&k| self.world.engines[k].year == year && !self.rules.off[0].contains(&self.world.engines[k].name))
-            .collect();
-        let own = new.iter().filter(|&&k| k < self.world.own_engines).count();
-        for k in new.into_iter().take(own + 1) {
+        for k in self.engines_for(0).into_iter().filter(|&k| self.world.engines[k].year == year).collect::<Vec<_>>() {
             let e = self.world.engines[k].clone();
             let maker = if e.manufacturer.is_empty() { e.name.clone() } else { e.manufacturer.clone() };
             self.links.push((self.news.len(), crate::events::Link::Engine(e.name.clone())));
@@ -2511,7 +2531,9 @@ impl Game {
                     continue;
                 }
                 t.maintenance_in = 40;
-                t.review |= t.owner != 0 && t.review_due(self.calendar.turns);
+                if !t.review && t.owner != 0 && t.review_due(self.calendar.turns) {
+                    (t.review, t.review_from) = (true, self.ticks);
+                }
                 let upkeep = upkeep_of(t, maint[t.owner].0, maint[t.owner].1);
                 let p = &mut self.players[t.owner];
                 p.cash -= upkeep;
@@ -2564,6 +2586,7 @@ impl Game {
                 // (turned round it lies over other track, which it has before it looks ahead)
                 self.list_again(&mut lists, i);
             }
+            let was = self.trains[i].place();
             let lead = self.lead(i);
             if self.trains[i].check_arrival(&self.net, lead) {
                 self.speed_check(i);
@@ -2586,8 +2609,9 @@ impl Game {
             } else {
                 self.trains[i].step(&self.net);
             }
-            self.list_again(&mut lists, i);
+            self.list_moved(&mut lists, i, was);
         }
+        self.turns = lists.iter().filter(|l| l.len() > 1).map(|l| l.iter().map(|&i| self.trains[i].id).collect()).collect();
     }
 
     /// The stop train `i` stands at, until there is nothing left to do; then it leaves as its next
@@ -2852,6 +2876,8 @@ impl Game {
     /// among them once its first step has given it a way.
     fn list_anew(&mut self, p: usize) {
         self.trains.iter_mut().filter(|t| t.owner == p).for_each(|t| t.unlisted &= t.new);
+        let of: Vec<usize> = self.trains.iter().filter(|t| t.owner == p).map(|t| t.id).collect();
+        self.turns.iter_mut().for_each(|l| l.retain(|id| !of.contains(id)));
     }
 
     /// Block occupancy: each train is in the blocks under its length, in
@@ -2862,7 +2888,26 @@ impl Game {
         for i in 0..self.trains.len() {
             self.occupy(&mut lists, i, |p| self.blocks[p]);
         }
+        for l in lists.iter_mut().filter(|l| l.len() > 1) {
+            self.in_turn(l);
+        }
         lists
+    }
+
+    /// The trains `l` of a block in the order they had in it before; who was not there goes by what it
+    /// is now.
+    fn in_turn(&self, l: &mut Vec<usize>) {
+        let had = |t: &Vec<usize>| l.iter().filter(|&&i| t.contains(&self.trains[i].id)).count();
+        let Some(turn) = self.turns.iter().rev().max_by_key(|t| had(t)).filter(|t| had(t) > 1) else { return };
+        let mut new: Vec<usize> = turn.iter().filter_map(|&id| l.iter().copied().find(|&i| self.trains[i].id == id)).collect();
+        l.sort_unstable();
+        for &i in l.iter() {
+            if !new.contains(&i) {
+                let at = new.iter().position(|&j| self.before(i, j)).unwrap_or(new.len());
+                new.insert(at, i);
+            }
+        }
+        *l = new;
     }
 
     /// Train `i` where it is now instead of where it was.
@@ -2871,6 +2916,16 @@ impl Game {
             l.retain(|&j| j != i);
         }
         self.occupy(lists, i, |p| self.blocks[p]);
+    }
+
+    /// The same after its step, unless it stood where it `was`, held or at work on its load: then it
+    /// keeps its turn in the lists even when by its cars it would now go before or after another.
+    /// Only a step in which it moves, arrives or gets or loses a car writes it in again.
+    fn list_moved(&self, lists: &mut [Vec<usize>], i: usize, was: (bool, f32, usize)) {
+        let now = self.trains[i].place();
+        if was.0 || (was.1, was.2) != (now.1, now.2) {
+            self.list_again(lists, i);
+        }
     }
 
     fn occupy(&self, lists: &mut [Vec<usize>], i: usize, block: impl Fn(usize) -> usize) {
@@ -2922,7 +2977,7 @@ impl Game {
         } else {
             let spans = t.spans(&self.net);
             passed = lists.iter().filter(|l| l.contains(&i)).any(|l| {
-                l.iter().take_while(|&&j| j != i).any(|&j| {
+                l.iter().filter(|&&j| j != i && self.before(j, i)).any(|&j| {
                     self.trains[j].spans(&self.net).iter().any(|&(q, c, d)| spans.iter().any(|&(p, a, b)| q == p && a < d && c < b))
                 })
             });
@@ -3205,11 +3260,6 @@ impl Game {
         let taken: Vec<usize> = p.recipes.iter().filter_map(|r| r.input).collect();
         if level < old {
             p.recipes.clear();
-            for &g in &taken {
-                if !p.took.contains(&g) {
-                    p.took.push(g);
-                }
-            }
         }
         for r in fresh {
             match p.recipes.iter_mut().find(|o| (o.input, o.output) == (r.input, r.output)) {
@@ -4225,8 +4275,31 @@ pub(crate) mod tests {
         let full = StopPlan { cars: Vec::new(), wait_full: true };
         g.set_route(0, &[0, 1], &[StopPlan::default(), full]).unwrap();
         assert_eq!(g.trains[0].stuck, 100);
+        // more stops after the old ones make its way anew too
+        g.set_route(0, &[0, 1, far], &vec![StopPlan::default(); 3]).unwrap();
+        assert_eq!(g.trains[0].stuck, 0);
+        g.trains[0].stuck = 100;
         g.set_route(0, &[far, 1], &vec![StopPlan::default(); 2]).unwrap();
         assert_eq!(g.trains[0].stuck, 0);
+    }
+
+    /// A train that waits for the track ahead goes on with that when it gets another engine, longer or shorter.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_new_engine_leaves_the_wait_as_it_is() {
+        let (mut g, _) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        let t = &mut g.trains[0];
+        (t.block_limit, t.stuck) = (t.dist, 100);
+        for (k, by) in [-15.8, 31.6].into_iter().enumerate() {
+            let t = &mut g.trains[0];
+            let (at, engine) = (t.dist, crate::world::Engine { front: t.engine.front + by, ..t.engine.clone() });
+            t.set_engine(engine);
+            assert!((t.dist - at - by).abs() < 0.01);
+            g.stuck_tick();
+            assert_eq!(g.trains[0].stuck, 101 + k as u32);
+        }
     }
 
     /// A train that turns round at a stop is in the blocks it then lies over before it looks ahead.
@@ -4243,6 +4316,63 @@ pub(crate) mod tests {
         g.let_go(0);
         g.list_again(&mut lists, 0);
         assert_eq!(lists, g.block_lists());
+    }
+
+    /// A train that only unloads keeps its turn in the lists of its blocks until it moves, arrives or
+    /// changes its cars, though by what it then carries it would go first.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_standing_train_keeps_its_turn_in_the_block() {
+        let (mut g, _) = line_of_three();
+        let good = g.world.goods.iter().position(|x| x.class >= 2).unwrap();
+        for i in 0..2 {
+            g.buy_train(0, 1, &[]).unwrap();
+            g.trains[i].cars = vec![crate::economy::Car::empty(good); 1 + i];
+            g.trains[i].unlisted = false;
+        }
+        g.trains[1].cars.iter_mut().for_each(|c| c.amount = 1.0);
+        let b = g.blocks[g.trains[0].route()[0].0];
+        let mut lists = vec![Vec::new(); g.net.pieces.len()];
+        lists[b] = vec![1, 0];
+        assert!(g.before(1, 0));
+        g.trains[1].cars[0].amount = 0.0;
+        assert!(g.before(0, 1));
+        let was = (false, g.trains[0].dist, g.trains[0].cars.len());
+        g.list_moved(&mut lists, 0, was);
+        assert_eq!(lists[b], [1, 0]);
+        for was in [(true, was.1, was.2), (false, was.1 - 1.0, was.2), (false, was.1, was.2 + 1)] {
+            lists[b] = vec![1, 0];
+            g.list_moved(&mut lists, 0, was);
+            assert_eq!(lists[b], [0, 1]);
+        }
+        // so it does from tick to tick, until the lists of its railroad are made anew
+        g.turns = vec![vec![g.trains[1].id, g.trains[0].id]];
+        assert_eq!(g.block_lists()[b], [1, 0]);
+        g.list_anew(0);
+        assert_eq!(g.block_lists()[b], [0, 1]);
+    }
+
+    /// One that has waited long enough to pass through others is held only by those that would go
+    /// first by what they carry now, whatever their turn.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_passes_one_that_would_now_go_after_it() {
+        let (mut g, _) = line_of_three();
+        let good = g.world.goods.iter().position(|x| x.class >= 2).unwrap();
+        for i in 0..2 {
+            g.buy_train(0, 1, &[]).unwrap();
+            g.trains[i].cars = vec![crate::economy::Car::empty(good); 1 + i];
+        }
+        let b = g.blocks[g.trains[0].route()[0].0];
+        let mut lists = vec![Vec::new(); g.net.pieces.len()];
+        lists[b] = vec![1, 0];
+        for (amount, held) in [(1.0, true), (0.0, false)] {
+            g.trains[1].cars.iter_mut().for_each(|c| c.amount = amount);
+            g.trains[0].strict = false;
+            g.block_control(0, &lists);
+            assert_eq!(g.trains[0].passed, held);
+            assert_eq!(g.trains[0].block_limit == g.trains[0].dist, held);
+        }
     }
 
     /// A train whose engine stands exactly where two pieces meet belongs to the one ahead: the platform behind it,
@@ -5501,6 +5631,12 @@ pub(crate) mod tests {
         let world = World::load_us_east(&install).unwrap();
         let [x, y] = world.cities.iter().find(|c| c.name == "Dover").unwrap().pos;
         let ground = world.sample_height([x, y]);
+        // the height is that of the field's corner, however near the next one is
+        let corner = world.to_grid([x, y]).map(|k| k.floor());
+        for k in [0.1, 0.9] {
+            let at = world.grid_to_world(corner.map(|c| c + k));
+            assert_eq!(world.sample_height(at), world.heights[world.index(corner[0] as usize, corner[1] as usize)]);
+        }
         let mut g = Game::new(world);
         g.players[0].cash = 10_000_000;
         let lay = |g: &mut Game, aside: f32, z: f32| {
@@ -7686,6 +7822,27 @@ pub(crate) mod tests {
         uk.new_engines();
         assert!(uk.news.last().unwrap().contains("ANNOUNCES NEW ENGINE!"));
         assert!(matches!(uk.news_link(uk.news.len() - 1), Some(crate::events::Link::Engine(_))));
+        // whose list they come from does not matter, only whether they are sold
+        let told = |uk: &mut Game| {
+            let before = uk.links.len();
+            uk.new_engines();
+            let of = |l: &(usize, crate::events::Link)| match &l.1 {
+                crate::events::Link::Engine(name) => name.clone(),
+                other => panic!("{other:?}"),
+            };
+            uk.links[before..].iter().map(of).collect::<Vec<_>>()
+        };
+        uk.tend_column();
+        uk.calendar.year = 1834;
+        let new = told(&mut uk);
+        let sold = uk.engines_for(0).into_iter().map(|e| &uk.world.engines[e]).filter(|e| e.year == 1834);
+        assert_eq!(new, sold.map(|e| e.name.clone()).collect::<Vec<_>>());
+        assert_eq!(new.len(), 3, "{new:?}");
+        uk.tend_column();
+        let last = uk.news.len() - 3..uk.news.len();
+        assert!(last.clone().all(|k| uk.in_column(k) && uk.still_opens(k)), "three have room in the column");
+        uk.rules.off[0].insert(new[2].clone());
+        assert_eq!(told(&mut uk), new[..2], "one taken off the list is not");
 
         let mut fr = Game::new(World::load_scenario(&install, "France").unwrap());
         fr.set_start(1, 1985);
@@ -7753,6 +7910,10 @@ pub(crate) mod tests {
             .map(|e| e.name.as_str())
             .collect();
         assert!(short.is_empty(), "couplings: {short:?}");
+        // the BNSF engines have cars of their own for most goods
+        let lent = |name: &str| g.world.car_types.iter().find(|c| g.world.goods[c.good].name == name).unwrap().lent.clone();
+        assert_eq!(["Manufactured Goods", "Automobiles"].map(lent), [["_bnsf"], ["_bnsf"]]);
+        assert!(["Coal", "Oil", "Steel", "Wood", "Paper", "Grain", "Food", "Livestock"].iter().all(|g| lent(g).is_empty()));
         // the Super Chiefs and the GP7 pull our steel cars, the BNSF engines keep their own
         let steel = |e: &&crate::world::Engine| crate::steel::Family::behind(e, 1950) == Some(crate::steel::Family::Silver);
         let steel: Vec<&str> = g.world.engines[plain.engines.len()..].iter().filter(steel).map(|e| e.kfm.as_str()).collect();
@@ -7768,9 +7929,21 @@ pub(crate) mod tests {
         g.set_start(1, 1950);
         g.calendar.year = 1952;
         let told = |g: &Game| g.links.iter().filter(|l| matches!(l.1, crate::events::Link::Engine(_))).count();
-        let before = told(&g);
+        let (before, new) = (told(&g), g.world.engines.iter().filter(|e| e.year == 1952).count());
         g.new_engines();
-        assert_eq!(told(&g), before + 1, "one of a dozen");
+        assert!(new == 12 && told(&g) == before + new, "a mod's {new} engines of a year are all told of");
+        // three of them in the column, all in the window and in the log
+        g.tend_column();
+        let last = || g.news.len() - new..g.news.len();
+        assert!(last().map(|k| g.in_column(k)).eq((0..new).map(|i| i < 3)));
+        assert!(last().all(|k| g.still_opens(k) && !g.news[k].is_empty()));
+        let stock = |k: usize| match g.news_link(k) {
+            Some(crate::events::Link::Engine(name)) => plain.engines.iter().any(|e| e.name == *name),
+            _ => panic!("no engine"),
+        };
+        assert!(last().map(stock).is_sorted_by(|a, b| a >= b), "the game's own come first");
+        g.column.clear();
+        assert!(!(g.news.len() - new..g.news.len()).any(|k| g.still_opens(k)), "none once they have left the column");
         g.calendar.year = 1950;
         let gp7 = g.world.engines.iter().position(|e| e.name == "Gp7").unwrap();
         assert!(g.engines_for_sale().contains(&gp7) && g.world.engines[gp7].tender.is_some());

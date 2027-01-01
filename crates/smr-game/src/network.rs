@@ -1132,23 +1132,25 @@ impl Network {
     /// track joined there does not cross it. Pieces with the part of t left out.
     pub fn attached(&self, p: PieceId, s: f32) -> Vec<Attached> {
         let mut out = Vec::new();
-        self.reach_along(p, s, 200.0, &mut out);
+        self.reach_along(p, self.pieces[p].curve.t_at(s), 200.0, &mut out);
         out
     }
 
-    fn reach_along(&self, p: PieceId, s: f32, by: f32, out: &mut Vec<Attached>) {
+    fn reach_along(&self, p: PieceId, t: f32, by: f32, out: &mut Vec<Attached>) {
         let piece = &self.pieces[p];
         let len = piece.curve.length;
-        let (lo, hi) = (s - by, s + by);
-        out.push((p, lo / len, hi / len));
-        for (n, over) in [(piece.a, -lo), (piece.b, hi - len)] {
+        // (even in t, not along the curve)
+        let (lo, hi) = (t - by / len, t + by / len);
+        out.push((p, lo, hi));
+        for (n, over) in [(piece.a, -lo * len), (piece.b, (hi - 1.0) * len)] {
             if over <= 0.0 || out.len() > 64 {
                 continue;
             }
             let out_h = self.away(p, n);
             for &q in self.nodes[n].pieces.iter().filter(|&&q| q != p && turn(self.away(q, n), out_h) > PI / 2.0) {
                 let half = over * 0.5;
-                let at = if self.pieces[q].a == n { half } else { self.pieces[q].curve.length - half };
+                let far = half / self.pieces[q].curve.length;
+                let at = if self.pieces[q].a == n { far } else { 1.0 - far };
                 self.reach_along(q, at, half, out);
             }
         }
@@ -2675,6 +2677,20 @@ mod tests {
         set_shaping(false);
         assert!((ours - 942.5).abs() < 2.0, "{ours}");
         assert!(net.snap(&world, [500.0, 0.0, 0.0], 1, None).is_none());
+    }
+
+    /// How far the track beside a joint is passed over is counted evenly in t: in a bend that is not as far
+    /// along the curve.
+    #[test]
+    fn a_joint_in_a_bend_passes_over_an_even_part_of_t() {
+        let mut net = Network::default();
+        let (from, to) = ([0.0, 0.0, 900.0], [1500.0, 900.0, 900.0]);
+        let (a, b) = (net.add_node(from, PI), net.add_node(to, 1.5));
+        net.add_piece(a, b, Curve::new(from, 0.0, to, 1.5).unwrap());
+        let (s, len) = (400.0, net.pieces[0].curve.length);
+        let t = net.pieces[0].curve.t_at(s);
+        assert!((t * len - s).abs() > 5.0, "{}", t * len);
+        assert_eq!(net.attached(0, s), [(0, t - 200.0 / len, t + 200.0 / len)]);
     }
 
     /// An overpass stands over the track it crosses, in the direction of the new one; track is not

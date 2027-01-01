@@ -386,12 +386,19 @@ pub struct CarType {
     pub run_length: f32,
     /// The styles in which a mod or the map has a car of its own here: ours do not take its place.
     pub modded: Vec<String>,
+    /// The styles of engines of a mod that has no car of this kind for them: they pull the game's second.
+    pub lent: Vec<String>,
 }
 
 impl CarType {
     pub(crate) fn takes(&self, style: &str) -> bool {
         let set = if style == "_v1" { style } else { near(style) };
         !self.modded.iter().any(|s| s == set)
+    }
+
+    /// The style of the cars of this kind behind `engine`.
+    pub(crate) fn behind<'a>(&self, engine: &'a Engine) -> &'a str {
+        if self.lent.contains(&engine.car) { "_v2" } else { &engine.car }
     }
 }
 
@@ -433,6 +440,7 @@ fn load_car_types(install: &Path, scenario: &Path, goods: &[Good]) -> Result<Vec
             dummies: value("szDummyModel").unwrap_or_default().trim().to_string(),
             run_length: run_length(c),
             modded: Vec::new(),
+            lent: Vec::new(),
         };
         if k < known && (wanted.is_empty() || own.is_some()) { out.push(car) } else { others.push(car) }
     }
@@ -1000,9 +1008,9 @@ impl World {
         top * (1.0 - fy) + bottom * fy
     }
 
-    /// Height of the ground's sample nearest to a world position.
+    /// Height of the ground at the corner (west and north) of the field a world position is in.
     pub fn sample_height(&self, p: [f32; 2]) -> f32 {
-        let [c, r] = self.to_grid(p).map(|x| x.round_ties_even().clamp(0.0, (self.grid - 1) as f32) as usize);
+        let [c, r] = self.to_grid(p).map(|x| x.clamp(0.0, (self.grid - 1) as f32) as usize);
         self.heights[self.index(c, r)]
     }
 }
@@ -1061,7 +1069,16 @@ pub fn engineer_models(install: &Path) -> Vec<String> {
 fn measure_trains(install: &Path, engines: &mut [Engine], goods: &[Good], cars: &mut [CarType]) {
     use crate::model::Couplings;
     let Ok(assets) = crate::assets::Assets::open(install) else { return };
+    let mut styles: Vec<&String> = engines.iter().map(|e| &e.car).filter(|s| !["_v1", "_v2", "_TGV"].contains(&s.as_str())).collect();
+    styles.sort_unstable();
+    styles.dedup();
     for c in cars.iter_mut() {
+        // (whichever set it is, the model found for a style bears its name)
+        let bare = |style: &&&String| {
+            let kfm = car_variant(&assets, &c.kfm, &c.dummies, style).0;
+            !crate::assets::stem(&kfm).to_ascii_lowercase().ends_with(&style.to_ascii_lowercase())
+        };
+        c.lent = styles.iter().filter(bare).map(|s| s.to_string()).collect();
         let foreign = |style: &&str| !crate::steel::is_stock(&assets, &car_variant(&assets, &c.kfm, &c.dummies, style).0);
         c.modded = ["_v1", "_v2"].into_iter().filter(foreign).map(String::from).collect();
     }

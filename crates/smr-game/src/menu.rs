@@ -101,6 +101,17 @@ enum Combo {
     Placement,
 }
 
+/// How many pixels a window `high` is short of the 723 that Scenario Setup takes; no more than can be
+/// taken from the objectives and the map.
+fn missing(high: f32) -> f32 {
+    (723.0 - high).clamp(0.0, 160.0)
+}
+
+/// Rows of the objectives in sight when their window is `less` pixels lower.
+fn rows_seen(less: f32) -> usize {
+    ((208.0 - less) / 16.0) as usize
+}
+
 /// Scenario Setup (live screenshot of the original, 1920×1080; unscaled, centred): on brushed
 /// grey under a "Scenario Setup" plate, the scenario window (< name > with its years, the
 /// description below), the objectives window, the framed map, the dark controls bar (Start Year,
@@ -161,6 +172,9 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
         let (sw, sh) = (screen_width(), screen_height());
         let (ox, oy) = (((sw - 1034.0) * 0.5).round(), ((sh - 692.0) * 0.5 + 11.0).round().max(30.0));
         let at = |x: f32, y: f32, w: f32, h: f32| Rect::new(ox + x, oy + y, w, h);
+        // in a low window the objectives and the map are smaller, and all below them stands higher
+        let less = missing(sh);
+        let under = |x: f32, y: f32, w: f32, h: f32| at(x, y - less, w, h);
         let mouse = Vec2::from(mouse_position());
         let click = is_mouse_button_pressed(MouseButton::Left);
         let clicked = |r: Rect| click && r.contains(mouse);
@@ -213,7 +227,8 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
             ui::soft(line, desc.x + 9.0, desc.y + 14.0 + i as f32 * 16.0, Face::Normal, reports::INK, WHITE);
         }
         // objectives of the chosen eras
-        let goals = at(2.0, 295.0, 475.0, 252.0);
+        let goals = at(2.0, 295.0, 475.0, 252.0 - less);
+        let seen = rows_seen(less);
         reports::skin(tex, "scenariosetup/scenario_descriptionwin.tga", goals, [21.0, 21.0, 21.0, 21.0], Fill::Tile, WHITE);
         let mut rows = Vec::new();
         for era in e.eras.iter().skip(first).take(last + 1 - first.min(last + 1)) {
@@ -230,14 +245,15 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
         } else if rows.is_empty() {
             rows.push("No Event Conditions".into());
         }
-        rolled[1] = ui::scroll(tex, at(444.0, 312.0, 16.0, 219.0), goals, rows.len(), 13, rolled[1], mouse);
-        for (i, line) in rows.iter().skip(rolled[1]).take(13).enumerate() {
+        rolled[1] = ui::scroll(tex, at(444.0, 312.0, 16.0, 219.0 - less), goals, rows.len(), seen, rolled[1], mouse);
+        for (i, line) in rows.iter().skip(rolled[1]).take(seen).enumerate() {
             ui::soft(line, goals.x + 21.0, goals.y + 29.0 + i as f32 * 16.0, Face::Normal, reports::INK, WHITE);
         }
         // the map
-        let frame_r = at(485.0, 0.0, 549.0, 547.0);
+        let half = (less * 0.5).floor();
+        let frame_r = at(485.0 + half, 0.0, 549.0 - less, 547.0 - less);
         reports::skin(tex, "featuretrain/topwindow.tga", frame_r, [51.0; 4], Fill::Tile, WHITE);
-        let map = at(501.0, 16.0, 517.0, 515.0);
+        let map = at(501.0 + half, 16.0, 517.0 - less, 515.0 - less);
         let layout = layout_of(seed, &e.folder, size, random, enhanced_sites);
         let pointer = if down.is_down() { Vec2::NEG_ONE } else { mouse };
         let ready = if let Some(t) = crate::map_preview::artwork(layout, e.thumb.as_ref()) {
@@ -248,7 +264,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
             preview.draw(tex, &e.place, &e.folder, layout, e.thumb.as_ref(), map, pointer)
         };
         // the controls bar
-        let bar = at(0.0, 550.0, 1034.0, 121.0);
+        let bar = under(0.0, 550.0, 1034.0, 121.0);
         for (x, w) in [(0.0, 238.0), (238.0, 467.0), (705.0, 329.0)] {
             reports::skin(
                 tex,
@@ -287,13 +303,13 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
         };
         let selected = usize::from(fixed && enhanced && enhanced_sites);
         let combos = [
-            (Combo::Start, at(77.0, 579.0, 84.0, ui::COMBO), start_years, first),
-            (Combo::End, at(77.0, 636.0, 84.0, ui::COMBO), end_years, last),
-            (Combo::Difficulty, at(282.0, 579.0, 162.0, ui::COMBO), levels.iter().map(|d| d.name.clone()).collect(), difficulty),
-            (Combo::Routing, at(282.0, 636.0, 162.0, ui::COMBO), routes, routing),
-            (Combo::Ai, at(525.0, 579.0, 137.0, ui::COMBO), ais, rivals),
-            (Combo::Size, at(525.0, 636.0, 137.0, ui::COMBO), sizes, size),
-            (Combo::Placement, at(738.0, 554.0, 261.0, ui::COMBO), placement, selected),
+            (Combo::Start, under(77.0, 579.0, 84.0, ui::COMBO), start_years, first),
+            (Combo::End, under(77.0, 636.0, 84.0, ui::COMBO), end_years, last),
+            (Combo::Difficulty, under(282.0, 579.0, 162.0, ui::COMBO), levels.iter().map(|d| d.name.clone()).collect(), difficulty),
+            (Combo::Routing, under(282.0, 636.0, 162.0, ui::COMBO), routes, routing),
+            (Combo::Ai, under(525.0, 579.0, 137.0, ui::COMBO), ais, rivals),
+            (Combo::Size, under(525.0, 636.0, 137.0, ui::COMBO), sizes, size),
+            (Combo::Placement, under(738.0, 554.0, 261.0, ui::COMBO), placement, selected),
         ];
         let live = |k: usize| {
             !combos[k].2.is_empty()
@@ -327,7 +343,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
             }
         }
         let boxes = [("Randomize landscape", 581.), ("Randomize city locations", 610.), ("Test mode: unlimited money", 639.)]
-            .map(|(label, y)| (label, at(738., y, 261., 29.)));
+            .map(|(label, y)| (label, under(738., y, 261., 29.)));
         for (k, (label, r)) in boxes.iter().enumerate() {
             let on = if k == 2 { &mut unlimited } else { &mut random[k] };
             if !was_down && clicked(*r) {
@@ -335,12 +351,12 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
             }
             ui::check(tex, *r, label, *on, idle);
         }
-        let more = at(2.0, 674.0, 110.0, 19.0);
+        let more = Rect { x: (ox + 2.0).max(2.0), ..under(2.0, 674.0, 110.0, 19.0) };
         ui::button(more, "Player Maps...", idle);
         // what the game goes by (ours)
-        let change = at(282.0 + 162.0 - 84.0, 556.0, 84.0, 19.0);
+        let change = under(282.0 + 162.0 - 84.0, 556.0, 84.0, 19.0);
         ui::button(change, "Customize...", idle);
-        let cancel = Rect { h: 19.0, ..ui::push_before(ox + 1032.0, oy + 674.0, "Cancel") };
+        let cancel = Rect { h: 19.0, ..ui::push_before((ox + 1032.0).min(sw - 2.0), oy + 674.0 - less, "Cancel") };
         let ok = Rect { h: 19.0, ..ui::push_before(cancel.x - 7.0, cancel.y, "Ok") };
         for (b, l) in [(prev, "<"), (next, ">"), (ok, "Ok"), (cancel, "Cancel")] {
             ui::button(b, l, idle);
@@ -688,6 +704,20 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scenario_setup_fits_a_low_window() {
+        for high in [563.0, 600.0, 678.0, 700.0, 720.0, 722.0] {
+            // it begins at 30 there, and its buttons end at 693
+            assert_eq!(30.0 + 693.0 - missing(high), high);
+            // the objectives begin at 29 and keep the margin below them
+            let (rows, room) = (rows_seen(missing(high)), 252.0 - missing(high));
+            assert!(rows >= 3 && 29.0 + rows as f32 * 16.0 <= room - 15.0, "{rows} rows in {room}");
+        }
+        for high in [723.0, 768.0, 900.0, 1080.0] {
+            assert_eq!((missing(high), rows_seen(missing(high))), (0.0, 13));
+        }
+    }
 
     #[test]
     fn the_map_is_that_of_the_scenario_chosen_last() {

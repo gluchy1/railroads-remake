@@ -1,7 +1,10 @@
 # City geography in Extended
 
 **Original city placement** is the default for new games. It keeps the scenario
-coordinates and normal generation of additional towns and industries. A new
+coordinates and normal generation of additional towns and industries. On the eight
+geographic scenarios below each added town takes the name of the nearest one on the
+region's list, so Germany gets Hanover and Basel. Other maps borrow names from the
+other scenarios, and saves from before this keep the names they have. A new
 Tutorial always uses Original. Existing saves retain their placement flags.
 
 **Enhanced city placement** is optional. Select it in Scenario Setup or pass

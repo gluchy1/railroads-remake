@@ -200,10 +200,12 @@ impl Family {
         Raise { repeat: [top, more[0]], band: (band, more[1]), roof: (roof, more[2]) }
     }
 
-    /// The freight cars sold in `year` for an engine, if ours take the place of the game's `car`.
-    pub fn hauled(engine: &crate::world::Engine, car: &str, year: u32) -> Option<Self> {
+    /// The freight cars sold in `year` for an engine, if ours take the place of the game's `car` of this style.
+    pub fn hauled(engine: &crate::world::Engine, style: &str, car: &str, year: u32) -> Option<Self> {
         let first = if Self::european(engine) { Self::EuropeFreight } else { Self::FirstFreight };
-        let family = match engine.car.as_str() {
+        let family = match style {
+            // (from 1900 on an old engine too pulls the new cars, where there is none older)
+            "_v1" if year >= Self::OldFreight.since() && crate::freight::load(car).is_none() => Self::OldFreight,
             "_v1" => first,
             "_v2" if year < Self::OldFreight.since() => first,
             "_v2" if year < Self::Freight.since() => Self::OldFreight,
@@ -330,15 +332,20 @@ impl Size {
         self.family.takes_colour()
     }
 
-    /// The same of the car for `file`: a few freight cars take one too.
+    /// The same of the car for `file`: all our freight cars take one too.
     pub fn painted_as(self, file: &str) -> bool {
-        self.painted() || self.family.is_freight() && !self.family.is_first() && crate::freight::takes_colour(file)
+        self.painted() || self.family.is_freight() && is_freight(file)
     }
 
     /// The colour the car for `file` is sold in, if it can be given another.
     pub fn own_paint(self, file: &str) -> Option<[u8; 3]> {
         let size = Self { paint: self.family.paint(), ..self };
-        let freight = || crate::freight::own_paint(file, self.family == Family::OldFreight);
+        let freight = || match self.family {
+            f @ (Family::FirstFreight | Family::EuropeFreight) => crate::freight::first_paint(file, f == Family::EuropeFreight),
+            f => {
+                crate::freight::own_paint(file, f == Family::OldFreight).or_else(|| crate::shown::own_paint(file, f == Family::LateFreight))
+            }
+        };
         self.painted_as(file).then(|| if self.family.is_freight() { freight() } else { Some(size.coat(file)) }).flatten()
     }
 

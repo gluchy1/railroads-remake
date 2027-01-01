@@ -42,6 +42,10 @@ pub struct Layout {
     /// Rebuild pre-audit saves with their original city sites and generated towns.
     #[serde(default)]
     pub regional: bool,
+    /// The cities a larger map adds are named after towns of its own country. Older saves keep the
+    /// names they started with, taken from any of the other maps.
+    #[serde(default)]
+    pub own_names: bool,
 }
 
 impl Layout {
@@ -68,6 +72,7 @@ impl Layout {
             matched: false,
             manhattan: false,
             regional: false,
+            own_names: false,
             ..Self::default()
         }
     }
@@ -87,6 +92,7 @@ impl Default for Layout {
             matched: true,
             manhattan: false,
             regional: false,
+            own_names: true,
         }
     }
 }
