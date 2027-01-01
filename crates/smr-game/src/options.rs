@@ -1005,12 +1005,6 @@ pub fn show_tab(o: &Options, tab: usize, open: Option<usize>) {
     }
 }
 
-/// The screen opens at its mods.
-pub fn show_mods() {
-    look_for_mods();
-    UI.set(State { tab: MODS, top: 0, at: None, ..UI.get() });
-}
-
 /// A line of text whose top is `at`.
 fn label(s: &str, at: Vec2) {
     ui::bright(s, at.x, at.y + 12.0);
