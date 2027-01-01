@@ -1356,18 +1356,18 @@ impl Game {
             };
             // the first place from the station of its own that is nearest to it
             let from = |x: usize| {
-                let can = |&k: &usize| (self.net.takes_track(mine[k]) || !self.ai_crowded(here[k])) && !self.hopeless(p, mine[k], x);
+                let can = |&k: &usize| self.net.takes_track(mine[k]) && !self.hopeless(p, mine[k], x);
                 (0..mine.len()).filter(can).map(|k| (self.place_distance(here[k], x), mine[k])).min_by(|a, b| a.0.total_cmp(&b.0))
             };
             let mut plans: Vec<Plan> = Vec::new();
             for (far, s, a) in nearest(&from, 24) {
-                let first = self.track_price(p, Some(s), a, far) + self.station_price(p, a) + self.start_price(s);
+                let first = self.track_price(p, Some(s), a, far) + self.station_price(p, a);
                 for (on, _, b) in nearest(&|x| (x != a && t.trades(a, x)).then(|| (self.place_distance(a, x), a)), 12) {
                     let Some((gain, engine)) = t.quick(usual, &[self.new_halt(a), self.new_halt(b)], &[line(on); 2]) else { continue };
                     let then = self.track_price(p, None, b, on) + self.station_price(p, b) + engine;
                     // (the second has to be worth it with what the first leaves)
                     if taste.with(taste.cash - first).wants(&Plan { step: Step::Upgrade(s), gain, price: then }) {
-                        let most = (taste.most(gain) - then - self.station_price(p, a) - self.start_price(s)).max(0.0) as i64;
+                        let most = (taste.most(gain) - then - self.station_price(p, a)).max(0.0) as i64;
                         plans.push(Plan { step: Step::Line(s, a, most), gain, price: first + then });
                     }
                 }
@@ -1409,11 +1409,6 @@ impl Game {
         let city = q < self.world.cities.len();
         20_000.0 * self.level_of(p).track_cost
             + self.station_cost(p, if city { self.world.depots.sized(1).map_or(50_000, |d| d.build_cost) } else { 25_000 }) as f32
-    }
-
-    /// What it costs to leave station `s`: from one without room a line goes out of a new one beside it.
-    fn start_price(&self, s: usize) -> f32 {
-        if self.net.takes_track(s) { 0.0 } else { self.station_cost(self.net.stations[s].owner, 50_000) as f32 }
     }
 
     /// A stop at a station yet to be built at place `q`.
@@ -1490,7 +1485,7 @@ impl Game {
                 // from the two nearest stations a line can leave
                 let mut near: Vec<(f32, usize)> =
                     (0..n).map(|k| (self.place_distance(here[k], q), k)).filter(|x| x.0 <= crate::ai::REACH).collect();
-                near.retain(|&(_, k)| (self.net.takes_track(mine[k]) || !self.ai_crowded(here[k])) && !self.hopeless(p, mine[k], q));
+                near.retain(|&(_, k)| self.net.takes_track(mine[k]) && !self.hopeless(p, mine[k], q));
                 near.sort_by(|a, b| a.0.total_cmp(&b.0));
                 for &(far, k) in near.iter().take(2) {
                     let (new, line) = (self.new_halt(q), line(far));
@@ -1502,7 +1497,7 @@ impl Game {
                         .filter_map(|x| t.quick(usual, &[from(x), new], &to(x)))
                         .max_by(|a, b| a.0.total_cmp(&b.0));
                     let Some((gain, price)) = best else { continue };
-                    let more = self.station_price(p, q) + self.start_price(mine[k]);
+                    let more = self.station_price(p, q);
                     let track = self.track_price(p, Some(mine[k]), q, far);
                     if taste.tired && self.known_price(p, mine[k], q).is_some_and(|dear| dear + more + price > taste.most(0.0)) {
                         continue;

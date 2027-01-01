@@ -1103,8 +1103,8 @@ impl Game {
 
     /// Ours: the best connection that can be laid and paid for, to a place without a station of its
     /// own before a link between two it has. One from a station without room will do as long as a
-    /// depot fits beside it, and what could not be laid waits its turn. Also the price of the
-    /// cheapest one too dear now.
+    /// depot fits beside it (not for the smarter ones), and what could not be laid waits its turn.
+    /// Also the price of the cheapest one too dear now.
     fn ai_pick_ours(&self, p: usize) -> (Option<usize>, Option<i64>) {
         let (cash, cap, s) = (self.players[p].cash, self.ai_cap(p), &self.players[p].ai_state);
         // a poor one waits for the money of the line in hand, or borrows
@@ -1122,7 +1122,7 @@ impl Game {
                 let room = |x: usize| self.net.takes_track(x);
                 let fits = match homes.get(&c.to) {
                     Some(&o) => room(c.station) && room(o),
-                    None => (room(c.station) || !self.ai_crowded(c.from)) && !self.ai_crowded(c.to),
+                    None => (room(c.station) || !(self.clever_for(p) || self.ai_crowded(c.from))) && !self.ai_crowded(c.to),
                 };
                 if !fits || gone.contains(&(c.station, c.to)) {
                     continue;
@@ -1333,8 +1333,9 @@ impl Game {
             self.players[p].ai_state.failed_on = map;
         }
         let mut ends = None;
-        // ours: the third try is for a new place only, and leaves from a new depot beside the station
-        let more = self.ours_for(p) && self.ai_station_at(p, c.to).is_none() && !self.ai_crowded(c.from);
+        // ours: the third try is for a new place only, and leaves from a new depot beside the station;
+        // the smarter rivals do as well or better without a second station of their own in a place
+        let more = self.ours_for(p) && !self.clever_for(p) && self.ai_station_at(p, c.to).is_none() && !self.ai_crowded(c.from);
         for side in 0..if more { 3 } else { 2 } {
             let tried = (c.station, c.from, c.to, side);
             // (ours never saves up for a line that cannot be laid)
@@ -3225,7 +3226,8 @@ mod tests {
         assert!(g.ai_spot_taken(s, end) && !g.ai_spot_taken(s, [end[0], end[1], end[2] + 100.0]));
     }
 
-    /// Ours: where no line leaves a station any more, one leaves from a depot beside it.
+    /// Ours: where no line leaves a station any more, one leaves from a depot beside it; not with the smarter
+    /// rivals, which build no second station of their own in a place.
     #[test]
     #[ignore = "needs the original game"]
     fn a_station_without_room_gets_a_depot_beside_it() {
@@ -3242,6 +3244,9 @@ mod tests {
         let stations = g.net.stations.len();
         assert_eq!(built(&mut g), None, "the original gives it up");
         crate::network::set_shaping(true);
+        crate::ways::set_smart(true);
+        assert_eq!((built(&mut g), g.net.stations.len()), (None, stations));
+        crate::ways::set_smart(false);
         let c = built(&mut g).expect("a line from a new depot");
         let (a, b) = (stations, stations + 1);
         assert_eq!((g.net.stations.len(), g.place_of(a), g.place_of(b)), (stations + 2, c.from, c.to));
