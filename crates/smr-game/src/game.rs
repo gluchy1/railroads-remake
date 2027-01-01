@@ -4274,6 +4274,25 @@ pub(crate) mod tests {
         assert_eq!(g.trains[0].stuck, 0);
     }
 
+    /// A train that waits for the track ahead goes on with that when it gets another engine, longer or shorter.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_new_engine_leaves_the_wait_as_it_is() {
+        let (mut g, _) = line_of_three();
+        g.buy_train(0, 1, &[]).unwrap();
+        steps_until(&mut g, |t| t.stations[1] == 1 && t.under_way());
+        let t = &mut g.trains[0];
+        (t.block_limit, t.stuck) = (t.dist, 100);
+        for (k, by) in [-15.8, 31.6].into_iter().enumerate() {
+            let t = &mut g.trains[0];
+            let (at, engine) = (t.dist, crate::world::Engine { front: t.engine.front + by, ..t.engine.clone() });
+            t.set_engine(engine);
+            assert!((t.dist - at - by).abs() < 0.01);
+            g.stuck_tick();
+            assert_eq!(g.trains[0].stuck, 101 + k as u32);
+        }
+    }
+
     /// A train that turns round at a stop is in the blocks it then lies over before it looks ahead.
     #[test]
     #[ignore = "needs the original game"]

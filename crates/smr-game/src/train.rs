@@ -1206,7 +1206,10 @@ impl Train {
         self.engine = engine;
         // (no further than the track goes, and where it halts neither)
         let end = self.total();
+        let held = self.dist >= self.block_limit;
         self.dist = (self.dist + by).min(end.max(self.dist)).max(0.0);
+        // (one that waits for the track ahead goes on with that)
+        self.block_limit = if held { self.dist } else { self.block_limit + by };
         self.limit = (self.limit + by).min(end.max(self.limit));
     }
 
