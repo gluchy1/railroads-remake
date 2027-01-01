@@ -539,7 +539,8 @@ impl Monkey {
             Deed::Train => {
                 let mut stops: Vec<usize> = (0..2 + self.dice.below(3)).filter_map(|_| self.dice.one(&own)).collect();
                 stops.dedup();
-                let cars: Vec<usize> = (0..self.dice.below(8)).map(|_| self.dice.below(game.world.goods.len())).collect();
+                let cars: Vec<usize> =
+                    (0..self.dice.below(game.most_cars(None))).map(|_| self.dice.below(game.world.goods.len())).collect();
                 let sale = game.engines_for_sale();
                 match self.dice.one(&sale) {
                     Some(e) if stops.len() > 1 => game.buy_train_route(e, &stops, &cars).map(|_| ()),

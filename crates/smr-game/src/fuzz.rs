@@ -126,7 +126,7 @@ fn play(world: World, seed: u64, moves: usize) -> Result<[usize; 8], String> {
                 let own: Vec<usize> = (0..g.net.stations.len()).filter(|&s| g.net.stations[s].owner == 0).collect();
                 let mut stops: Vec<usize> = (0..2 + d.below(3)).map(|_| own[d.below(own.len())]).collect();
                 stops.dedup();
-                let cars: Vec<usize> = (0..d.below(8)).map(|_| d.below(g.world.goods.len())).collect();
+                let cars: Vec<usize> = (0..d.below(g.most_cars(None))).map(|_| d.below(g.world.goods.len())).collect();
                 (
                     format!("train {stops:?}"),
                     g.trains.iter().filter(|t| t.owner == 0).count() < 6 && stops.len() > 1 && g.buy_train_route(0, &stops, &cars).is_ok(),

@@ -1296,16 +1296,19 @@ impl Train {
     /// Whether piece `p` lies under its last cars behind the start of its route: one that has turned
     /// at its stop and got more cars since may reach past the platform.
     pub fn hangs_over(&self, net: &Network, p: PieceId) -> bool {
+        self.under_tail(net).contains(&p)
+    }
+
+    /// The pieces behind the start of its route that its last cars stand on.
+    pub fn under_tail(&self, net: &Network) -> Vec<PieceId> {
         let over = self.length() - self.dist;
-        let mut at = 0.0;
+        let (mut at, mut all) = (0.0, Vec::new());
         while at < over {
-            match self.behind(net, at) {
-                Some((q, _, _)) if q == p => return true,
-                Some((_, _, end)) => at = end,
-                None => break,
-            }
+            let Some((q, _, end)) = self.behind(net, at) else { break };
+            all.push(q);
+            at = end;
         }
-        false
+        all
     }
 
     /// The piece `d` behind the start of its route, whether it comes that way in its own direction, and how

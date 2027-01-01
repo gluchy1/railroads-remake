@@ -46,6 +46,8 @@ pub struct Rules {
     pub ageing: f32,
     /// Longer cars of ours, for freight too. The name is the one in saves.
     pub long_passenger_cars: bool,
+    /// The most cars on a train of the player; the original's 8 as a rule.
+    pub most_cars: f32,
     /// Trains go by the original's rules.
     pub old_ways: u8,
     /// Rivals play by the original's rules.
@@ -95,6 +97,7 @@ impl Default for Rules {
             loading: 1.0,
             ageing: 1.0,
             long_passenger_cars: false,
+            most_cars: CARS.values[0],
             old_ways: 0,
             old_rivals: 0,
             choice: BEST,
@@ -146,6 +149,8 @@ const SOLD: Scale = Scale { values: &[0.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 5
 const MOST: Scale =
     Scale { values: &[0.0, 1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 75.0, 100.0], zero: "No Limit", unit: Some("") };
 
+const CARS: Scale = Scale { values: &[8.0, 12.0, 16.0], zero: "", unit: Some("") };
+
 impl Scale {
     pub fn said(&self, v: f32) -> String {
         match self.unit {
@@ -184,6 +189,13 @@ pub struct Row {
     pub label: &'static str,
     pub about: &'static str,
     pub kind: Kind,
+}
+
+impl Row {
+    /// May "Surprise Me" change it? Neither how trains and rivals think nor what is experimental.
+    fn by_chance(&self) -> bool {
+        self.label != MORE_CARS && !matches!(self.kind, Kind::Choice(c, _) if c.contains(&ORIGINAL))
+    }
 }
 
 const fn row(label: &'static str, about: &'static str, kind: Kind) -> Row {
@@ -244,6 +256,11 @@ pub const PAGES: [(&str, &[Row]); 4] = [
             row("Loading Time", "How long it takes to load and unload cars.", Kind::One(&EFFECT, |r| &mut r.loading)),
             row(LONGER_CARS, "Use longer cars on new trains and when adding cars.", Kind::Check(|r| &mut r.long_passenger_cars)),
             row(
+                MORE_CARS,
+                "Experimental. The most cars on your trains. Long ones may block the track behind a station.",
+                Kind::One(&CARS, |r| &mut r.most_cars),
+            ),
+            row(
                 "Engine Wear",
                 "How fast engines wear out. Old engines are slower and cost more to maintain.",
                 Kind::One(&EFFECT, |r| &mut r.ageing),
@@ -294,6 +311,7 @@ pub const PAGES: [(&str, &[Row]); 4] = [
 
 /// The rule that needs cars of ours.
 pub const LONGER_CARS: &str = "Longer cars";
+const MORE_CARS: &str = "Cars per Train";
 /// As the original has it, where that is a choice.
 const ORIGINAL: &str = "Classic";
 
@@ -394,7 +412,7 @@ impl Rules {
     /// they are ticked. `dice` gives a number below the one it is asked with.
     pub fn surprise(&self, mut dice: impl FnMut(usize) -> usize) -> Self {
         let mut new = Self { off: self.off.clone(), ..Self::default() };
-        let all: Vec<&Row> = rows().filter(|r| !matches!(r.kind, Kind::Choice(c, _) if c.contains(&ORIGINAL))).collect();
+        let all: Vec<&Row> = rows().filter(|r| r.by_chance()).collect();
         for _ in 0..5 + dice(6) {
             let row = all[dice(all.len())];
             let mut near = |s: &Scale, v: f32| {
@@ -618,7 +636,7 @@ mod tests {
             assert_eq!((r.old_ways, r.old_rivals), (0, 0));
         }
         assert!(all.iter().filter(|r| r.changes() > 2).count() > 250);
-        for row in rows().filter(|r| !matches!(r.kind, Kind::Choice(c, _) if c.contains(&ORIGINAL))) {
+        for row in rows().filter(|r| r.by_chance()) {
             assert!(all.iter().any(|r| row.changed(r)), "{} never comes up", row.label);
         }
     }

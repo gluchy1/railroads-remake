@@ -1394,7 +1394,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if let (Some(n), Some(&g)) =
             (args.iter().position(|a| a == "--cars").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<usize>().ok()), cars.first())
         {
-            cars = vec![g; n.min(8)];
+            cars = vec![g; n.min(game.most_cars(None))];
             for p in game.station_producers(0) {
                 game.producers[p].recipes.iter_mut().filter(|r| r.output == Some(g)).for_each(|r| r.stock_out = 8.0);
             }
@@ -2569,7 +2569,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 }
                 Some(RouteHit::Close) => d.shut(&game),
                 Some(RouteHit::Car(i)) => d.drop_car(i, opts.copy_consists),
-                Some(RouteHit::Good(g)) => done = d.add_car(g, opts.copy_consists),
+                Some(RouteHit::Good(g)) => done = d.add_car(g, opts.copy_consists, game.most_cars(d.train)),
                 Some(RouteHit::Wait) if !d.plan.is_empty() => d.plan[d.edit].wait_full = !d.plan[d.edit].wait_full,
                 Some(RouteHit::Clear) if !d.plan.is_empty() => {
                     while !d.plan[d.edit].cars.is_empty() {
@@ -6098,15 +6098,15 @@ impl BuyDialog {
         routeui::arrange(game, self, None);
     }
 
-    /// One car more of good `g` at the open stop, if it has room; the cars stand in the order of
+    /// One car more of good `g` at the open stop, if it has room, for `most` of them; the cars stand in the order of
     /// the goods. With `on` the stops after it get one too, up to the first that is
     /// full or has more of them than this one had.
-    fn add_car(&mut self, g: usize, on: bool) -> bool {
+    fn add_car(&mut self, g: usize, on: bool, most: usize) -> bool {
         let count = |p: &smr_game::train::StopPlan| p.cars.iter().filter(|&&c| c == g).count();
-        let Some(had) = self.plan.get(self.edit).filter(|p| p.cars.len() < 8).map(count) else { return false };
+        let Some(had) = self.plan.get(self.edit).filter(|p| p.cars.len() < most).map(count) else { return false };
         let add = |p: &mut smr_game::train::StopPlan| p.cars.insert(p.cars.iter().position(|&c| c > g).unwrap_or(p.cars.len()), g);
         add(&mut self.plan[self.edit]);
-        self.plan[self.edit + 1..].iter_mut().take_while(|p| on && p.cars.len() < 8 && count(p) <= had).for_each(add);
+        self.plan[self.edit + 1..].iter_mut().take_while(|p| on && p.cars.len() < most && count(p) <= had).for_each(add);
         true
     }
 
@@ -7110,7 +7110,7 @@ mod tests {
     fn a_changed_consist_goes_on_to_the_stops_after_it() {
         let mut d = NO_ROUTE;
         d.add_stop(0, true);
-        assert!(d.add_car(5, true));
+        assert!(d.add_car(5, true, 8));
         // a new stop starts with the cars of the one before, or empty when nothing is copied
         d.add_stop(1, true);
         d.add_stop(0, true);
@@ -7119,13 +7119,13 @@ mod tests {
         assert_eq!(cars(&d), [vec![5], vec![5], vec![5], vec![]]);
         // a car more: from the open stop on
         d.edit = 1;
-        d.add_car(7, true);
+        d.add_car(7, true, 8);
         assert_eq!(cars(&d), [vec![5], vec![5, 7], vec![5, 7], vec![7]]);
-        d.add_car(5, false);
+        d.add_car(5, false, 8);
         assert_eq!(cars(&d), [vec![5], vec![5, 5, 7], vec![5, 7], vec![7]]);
         // the next one has fewer of them, the last none: they get one all the same; a stop with more ends it
         d.edit = 0;
-        d.add_car(7, true);
+        d.add_car(7, true, 8);
         assert_eq!(cars(&d), [vec![5, 7], vec![5, 5, 7], vec![5, 7], vec![7]]);
         // a car less, up to the first stop without
         d.edit = 1;
@@ -7137,9 +7137,9 @@ mod tests {
         assert_eq!(cars(&d), [vec![5, 7], vec![], vec![7], vec![7]]);
         // no more than eight, and a full stop lets nothing past
         d.plan[1].cars = vec![1; 8];
-        assert!(!d.add_car(1, true));
+        assert!(!d.add_car(1, true, 8));
         d.edit = 0;
-        assert!(d.add_car(9, true));
+        assert!(d.add_car(9, true, 8));
         assert_eq!(cars(&d), [vec![5, 7, 9], vec![1; 8], vec![7], vec![7]]);
     }
 }

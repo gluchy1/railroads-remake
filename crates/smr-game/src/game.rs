@@ -1303,11 +1303,17 @@ impl Game {
         true
     }
 
+    /// The most cars a train may have by the rules: train `i`, which keeps what it was allowed before, or a new one.
+    pub fn most_cars(&self, i: Option<usize>) -> usize {
+        let had = i.and_then(|i| self.trains.get(i)).and_then(|t| t.plan.iter().map(|p| p.cars.len()).max());
+        (self.rules.most_cars as usize).max(had.unwrap_or(0))
+    }
+
     /// First good of the stop's list that has more cars there than on the train and is made here:
     /// they are added good by good, not in the order of the list.
     fn missing_car(&self, i: usize) -> Option<usize> {
         let t = &self.trains[i];
-        if t.cars.len() >= 8 {
+        if t.cars.len() >= self.most_cars(Some(i)) {
             return None;
         }
         let plan = t.plan.get(t.leg)?;
@@ -1915,7 +1921,8 @@ impl Game {
         ensure!(self.trains[i].owner == self.actor, "Not yours to change!");
         ensure!((2..=crate::train::MAX_STOPS).contains(&stops.len()), "A route needs 2 to 10 stops");
         ensure!(plan.len() == stops.len(), "One consist per stop");
-        ensure!(plan.iter().all(|p| p.cars.len() <= 8), "At most 8 cars");
+        let most = self.most_cars(Some(i));
+        ensure!(plan.iter().all(|p| p.cars.len() <= most), "At most {most} cars");
         ensure!(stops.iter().all(|&s| self.net.stations[s].owner == self.actor), "Trains can only stop at your stations");
         if let Some(mut t) = self.rerouted(i, stops).filter(|_| asked.unwrap_or(0) == 0) {
             *t.waiting.as_mut().map_or(&mut t.plan, |w| &mut w.1) = plan.to_vec();
@@ -2367,7 +2374,8 @@ impl Game {
     pub fn buy_train_plan(&mut self, e: usize, stops: &[usize], plan: &[StopPlan]) -> Result<usize> {
         ensure!((2..=crate::train::MAX_STOPS).contains(&stops.len()), "A route needs 2 to 10 stops");
         ensure!(plan.len() == stops.len(), "One consist per stop");
-        ensure!(plan.iter().all(|p| p.cars.len() <= 8), "At most 8 cars");
+        let most = self.most_cars(None);
+        ensure!(plan.iter().all(|p| p.cars.len() <= most), "At most {most} cars");
         let engine = self.world.engines.get(e).cloned().ok_or_else(|| anyhow::anyhow!("No such engine"))?;
         self.check_engine(self.actor, e)?;
         ensure!(stops.iter().all(|&s| self.net.stations[s].owner == self.actor), "Trains can only stop at your stations");
@@ -2862,7 +2870,7 @@ impl Game {
     fn blocks_with_trains(&self, but: Option<usize>) -> Vec<bool> {
         let mut busy = vec![false; self.blocks.iter().max().map_or(0, |m| m + 1)];
         for (_, t) in self.trains.iter().enumerate().filter(|x| Some(x.0) != but && !x.1.unlisted) {
-            for (p, _) in t.pieces_between(t.dist - t.length(), t.dist) {
+            for p in self.under_cars(t) {
                 if let Some(&b) = self.blocks.get(p) {
                     busy[b] = true;
                 }
@@ -2928,12 +2936,19 @@ impl Game {
         }
     }
 
+    /// The pieces a train stands on. The original does not see those behind the start of its route; more
+    /// cars than its eight reach far back there.
+    fn under_cars(&self, t: &Train) -> Vec<usize> {
+        let tail = if t.cars.len() > 8 { t.under_tail(&self.net) } else { Vec::new() };
+        t.pieces_between(t.dist - t.length(), t.dist).map(|x| x.0).chain(tail).collect()
+    }
+
     fn occupy(&self, lists: &mut [Vec<usize>], i: usize, block: impl Fn(usize) -> usize) {
         let t = &self.trains[i];
         if t.unlisted {
             return;
         }
-        for (p, _) in t.pieces_between(t.dist - t.length(), t.dist) {
+        for p in self.under_cars(t) {
             let l = &mut lists[block(p)];
             if !l.contains(&i) {
                 let at = l.iter().position(|&j| self.before(i, j)).unwrap_or(l.len());
@@ -7880,6 +7895,41 @@ pub(crate) mod tests {
 
     /// The engines of a mod are on sale on every map and change nothing else; a game saved with one
     /// of them goes on without the mod.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn more_than_eight_cars_are_a_rule_and_a_train_keeps_those_it_was_given() {
+        let install = install_dir();
+        if !install.exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install).unwrap());
+        g.players[0].cash = 10_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        let stops = [g.net.stations.len() - 2, g.net.stations.len() - 1];
+        let plan = |n: usize| vec![StopPlan { cars: vec![0; n], wait_full: false }; 2];
+        let no = |r: Result<()>| r.err().map(|e| e.to_string()).unwrap_or_default();
+        let e = g.engines_for_sale()[0];
+        assert_eq!(no(g.buy_train_plan(e, &stops, &plan(9)).map(|_| ())), "At most 8 cars");
+        g.set_rules(crate::rules::Rules { most_cars: 12.0, ..Default::default() });
+        assert_eq!(no(g.buy_train_plan(e, &stops, &plan(13)).map(|_| ())), "At most 12 cars");
+        let i = g.buy_train_plan(e, &stops, &plan(12)).unwrap();
+        for _ in 0..1500 {
+            g.step();
+            if g.trains[i].cars.len() == 12 {
+                break;
+            }
+        }
+        assert_eq!(g.trains[i].cars.len(), 12);
+        // all of it takes up track, also what stands behind the start of its route
+        let under = g.under_cars(&g.trains[i]);
+        assert!(g.trains[i].under_tail(&g.net).iter().all(|p| under.contains(p)));
+        // by fewer again it goes on with what it has, but a new one may not
+        g.set_rules(Default::default());
+        assert_eq!((g.most_cars(Some(i)), g.most_cars(None)), (12, 8));
+        g.set_route(i, &stops, &plan(12)).unwrap();
+        assert_eq!(no(g.buy_train_plan(e, &stops, &plan(12)).map(|_| ())), "At most 8 cars");
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn a_mods_engines_are_on_sale_until_it_is_left_out() {

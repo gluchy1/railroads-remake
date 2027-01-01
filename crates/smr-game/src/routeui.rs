@@ -74,10 +74,15 @@ fn row_rect(k: usize) -> Rect {
     Rect::new(x0, 113.0 + k as f32 * h, x1 - x0, h)
 }
 
-/// The width of a car in a stop's row, twice its height: eight of them and the engine fill the row, but
+/// The width of a car in a stop's row, twice its height: `most` of them and the engine fill the row, but
 /// not so large that its lower edge cuts them off, as on a wide screen of the original.
-fn car_width(row: Rect) -> f32 {
-    ((row.w - 10.0) / 9.0).min(2.0 * (row.h - 28.0)).max(16.0).floor()
+fn car_width(row: Rect, most: usize) -> f32 {
+    ((row.w - 10.0) / (most + 1) as f32).min(2.0 * (row.h - 28.0)).max(10.0).floor()
+}
+
+/// The places for cars at the open stop.
+fn slots(game: &Game, d: &BuyDialog) -> usize {
+    game.most_cars(d.train).max(d.plan[d.edit].cars.len())
 }
 
 /// The y of what stands under the stops.
@@ -335,7 +340,9 @@ fn callouts(game: &Game, d: &BuyDialog) -> Vec<Callout> {
 fn panel_size(game: &Game, d: &BuyDialog) -> Vec2 {
     let n = goods_at(game, d).len();
     let name = 63.0 + said(&game.station_label(d.stops[d.edit]), 22.0, Face::Normal).ceil();
-    let wide = 118.0 + 72.0 * n.min(3) as f32;
+    // (eight cars fit the usual width)
+    let cars = 58.0 + 32.0 * slots(game, d) as f32;
+    let wide = (118.0 + 72.0 * n.min(3) as f32).max(if cars > 314.0 { cars } else { 0.0 });
     vec2(314f32.max(wide).max(name), 320.0)
 }
 
@@ -346,7 +353,8 @@ fn goods_room(c: Rect) -> Rect {
 
 /// The button of the good number `i` there, with `gone` pixels rolled away.
 fn good_place(c: Rect, i: usize, gone: usize) -> Rect {
-    Rect::new(c.x + 66.0 + (i % 3) as f32 * 72.0, c.y + 127.0 + (i / 3) as f32 * 64.0 - gone as f32, 58.0, 50.0)
+    let left = 66.0 + ((c.w - 334.0) * 0.5).max(0.0).floor();
+    Rect::new(c.x + left + (i % 3) as f32 * 72.0, c.y + 127.0 + (i / 3) as f32 * 64.0 - gone as f32, 58.0, 50.0)
 }
 
 /// Pixels rolled away of the open stop's goods.
@@ -627,7 +635,7 @@ fn draw_stop(game: &Game, d: &BuyDialog, tex: &mut ui::UiTex, metric: bool, c: R
     ui::dropped(&game.station_label(d.stops[d.edit]), c.x + 54.0, c.y + 33.0, 22.0, Face::Normal, INK, WHITE);
     engine_icon(tex, c.x + 13.0, c.y + 56.0, 32.0);
     let cars = &d.plan[d.edit].cars;
-    for i in 0..8 {
+    for i in 0..slots(game, d) {
         let x = c.x + 45.0 + i as f32 * 32.0;
         match cars.get(i) {
             Some(&g) => car(game, tex, g, x, c.y + 56.0),
@@ -822,7 +830,7 @@ fn draw_side(game: &Game, d: &BuyDialog, tex: &mut ui::UiTex, hover: Option<Rout
             continue;
         };
         ui::bright(&format!("{}. {}", k + 1, game.station_label(s)), b.x + 11.0, b.y + 19.0);
-        let unit = car_width(b);
+        let unit = car_width(b, d.plan[k].cars.len().max(8));
         clip(Some(Rect::new(b.x, b.y, b.w, b.h - 2.0)));
         engine_icon(tex, b.x + 10.0, b.y + 24.0, unit);
         for (i, &g) in d.plan[k].cars.iter().enumerate() {
@@ -968,10 +976,11 @@ fn speed_chart(game: &Game, e: &smr_game::world::Engine, metric: bool, at: Vec2)
     draw_rectangle(at.x, at.y, 320.0, 140.0, gray(170, 85));
     let plot = Rect::new(at.x + 40.0, at.y + 12.0, 170.0, 90.0);
     draw_rectangle(plot.x, plot.y, plot.w, plot.h, gray(172, 255));
-    let x = |n: f32| plot.x + plot.w * n / 8.0;
+    let most = game.most_cars(None);
+    let x = |n: f32| plot.x + plot.w * n / most as f32;
     let y = |v: f32| plot.y + plot.h * (1.0 - v / top);
     let sans = |s: &str, x: f32, y: f32, at: At| put(s, x, y, 11.0, Face::Sans, BLACK, at);
-    for n in 0..=8 {
+    for n in (0..=most).step_by(most.div_ceil(12)) {
         draw_line(x(n as f32), plot.y, x(n as f32), plot.y + plot.h, 1.0, gray(192, 255));
         draw_line(x(n as f32), plot.y + plot.h, x(n as f32), plot.y + plot.h + 4.0, 1.0, BLACK);
         sans(&n.to_string(), x(n as f32), plot.y + plot.h + 12.0, At::Mid);
@@ -984,17 +993,17 @@ fn speed_chart(game: &Game, e: &smr_game::world::Engine, metric: bool, at: Vec2)
     draw_rectangle_lines(plot.x, plot.y, plot.w, plot.h, 2.0, BLACK);
     let classes = if e.passengers_and_mail_only { &CLASSES[..2] } else { &CLASSES[..] };
     for (class, (_, color)) in classes.iter().enumerate().rev() {
-        let v: [f32; 9] = std::array::from_fn(|n| shown(engine_speed(e, 0, n as f32 * CAR_LOAD[class]) as i64) as f32);
-        // a smooth line through the nine speeds
+        let v: Vec<f32> = (0..=most).map(|n| shown(engine_speed(e, 0, n as f32 * CAR_LOAD[class]) as i64) as f32).collect();
+        // a smooth line through these speeds
         let at = |n: usize, t: f32| {
-            let p = |i: isize| v[(n as isize + i).clamp(0, 8) as usize];
+            let p = |i: isize| v[(n as isize + i).clamp(0, most as isize) as usize];
             let (a, b, c, d) = (p(-1), p(0), p(1), p(2));
             0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t)
         };
         const CUTS: usize = 6;
-        for i in 0..8 * CUTS {
+        for i in 0..most * CUTS {
             let point = |i: usize| {
-                let (n, t) = ((i / CUTS).min(7), i as f32 / CUTS as f32);
+                let (n, t) = ((i / CUTS).min(most - 1), i as f32 / CUTS as f32);
                 vec2(x(t), y(at(n, t - n as f32)))
             };
             let (a, b) = (point(i), point(i + 1));
@@ -1096,8 +1105,10 @@ mod tests {
     fn cars_of_a_stop_are_whole() {
         // the rows of windows 1024x768, 1280x900, 1600x900 and 2560x1369
         for (w, h) in [(249.0, 48.0), (373.0, 50.0), (693.0, 50.0), (1184.0, 50.0)] {
-            let car = car_width(Rect::new(0.0, 0.0, w, h));
-            assert!(24.0 + car * 0.5 <= h - 2.0 && 10.0 + 9.0 * car <= w, "{w}x{h}: {car}");
+            for most in [8, 12, 16] {
+                let car = car_width(Rect::new(0.0, 0.0, w, h), most);
+                assert!(24.0 + car * 0.5 <= h - 2.0 && 10.0 + (most + 1) as f32 * car <= w, "{w}x{h}: {most} of {car}");
+            }
         }
     }
 
