@@ -993,6 +993,13 @@ mod end_tests {
         assert_eq!([best(65.0, true), best(65.0, false)], [0.0, 60.0]);
         // nor does a light train
         assert_eq!([best(40.0, false), best(41.0, false)], [0.0, 60.0]);
+        // one that its new route has put right at a stop has come in there: the next leg counts again
+        let t = &mut g.trains[ti];
+        (t.diverted, t.arrived, t.moved, t.stays) = (true, true, 0.0, false);
+        assert!(!t.check_arrival(&g.net, 0.0) && !t.diverted);
+        // but not one that goes on with its work at the stop it was at
+        (t.diverted, t.stays) = (true, true);
+        assert!(!t.check_arrival(&g.net, 0.0) && t.diverted);
     }
 
     #[test]
