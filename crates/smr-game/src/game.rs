@@ -2282,14 +2282,19 @@ impl Game {
     }
 
     /// New Year: an alert for each locomotive the player can buy from this year on, the map's own first; each
-    /// opens its screen. None with the Train Table, which has had them all along.
-    fn new_engines(&mut self) {
+    /// opens its screen. Mods sell one engine in many paints: of theirs with the same picture only the first is
+    /// told of, and none if the game's own has it. None with the Train Table, which has had them all along.
+    pub(crate) fn new_engines(&mut self) {
         if self.level().train_table || self.rules.any_year {
             return;
         }
         let year = self.calendar.year as i32;
-        for k in self.engines_for(0).into_iter().filter(|&k| self.world.engines[k].year == year).collect::<Vec<_>>() {
-            let e = self.world.engines[k].clone();
+        let new: Vec<_> = self.engines_for(0).into_iter().map(|k| self.world.engines[k].clone()).filter(|e| e.year == year).collect();
+        let mut seen: std::collections::BTreeSet<String> = new.iter().filter(|e| !e.from_mod).filter_map(|e| e.picture()).collect();
+        for e in new {
+            if e.from_mod && e.picture().is_some_and(|p| !seen.insert(p)) {
+                continue;
+            }
             let maker = if e.manufacturer.is_empty() { e.name.clone() } else { e.manufacturer.clone() };
             self.links.push((self.news.len(), crate::events::Link::Engine(e.name.clone())));
             self.news.push(format!("{} ANNOUNCES NEW ENGINE!\nThe {}: New king of the rails?", maker.to_uppercase(), e.model_name()));
@@ -7780,10 +7785,29 @@ pub(crate) mod tests {
         g.demo("Wilmington", "Dover").unwrap();
         g.set_start(1, 1950);
         g.calendar.year = 1952;
-        let told = |g: &Game| g.links.iter().filter(|l| matches!(l.1, crate::events::Link::Engine(_))).count();
-        let (before, new) = (told(&g), g.world.engines.iter().filter(|e| e.year == 1952).count());
-        g.new_engines();
-        assert!(new > 5 && told(&g) == before + new, "a mod's {new} engines of a year are all told of");
+        // one engine in many paints is told of once, all of the game's own are
+        assert_eq!(g.world.engines.iter().filter(|e| !e.from_mod).count(), plain.engines.len());
+        let told = |g: &mut Game, year: i64| {
+            g.calendar.year = year as _;
+            let before = g.links.len();
+            g.new_engines();
+            let of = |l: &(usize, crate::events::Link)| match &l.1 {
+                crate::events::Link::Engine(name) => name.clone(),
+                other => panic!("{other:?}"),
+            };
+            g.links[before..].iter().map(of).collect::<Vec<_>>()
+        };
+        for (year, many, new) in [(1834, 3, 3), (1910, 3, 2), (1935, 9, 4), (1949, 8, 1), (1951, 2, 1), (1952, 12, 3), (1994, 9, 1)] {
+            let names = told(&mut g, year);
+            assert_eq!((g.world.engines.iter().filter(|e| e.year as i64 == year).count(), names.len()), (many, new), "{year}: {names:?}");
+        }
+        // the next paint stands for one taken off the list
+        let all = told(&mut g, 1952);
+        g.rules.off[0].insert(all[2].clone());
+        let rest = told(&mut g, 1952);
+        assert_eq!((rest.len(), &rest[..2], rest.contains(&all[2])), (3, &all[..2], false), "{all:?} {rest:?}");
+        g.rules.off[0].clear();
+        g.calendar.year = 1952;
         g.calendar.year = 1950;
         let gp7 = g.world.engines.iter().position(|e| e.name == "Gp7").unwrap();
         assert!(g.engines_for_sale().contains(&gp7) && g.world.engines[gp7].tender.is_some());
