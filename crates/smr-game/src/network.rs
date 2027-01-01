@@ -1460,10 +1460,10 @@ impl Network {
         Ok(q.priced([1.0; 3], 1.0))
     }
 
-    /// Crossings of a planned curve with existing track: both
-    /// are walked in `CROSS_STEPS`, even in t, the new one only up to its last whole step but one, the
-    /// other past its start; where they meet within 230 in height is a crossing, at the step of
-    /// the existing track after it. `skip`: parts of t of pieces the new track is joined to.
+    /// Crossings of a planned curve with existing track: both are walked in
+    /// `CROSS_STEPS`, even in t, to their very ends (the original leaves out the last steps), the other
+    /// past its start; where they meet within 230 in height is a crossing, at the step of the existing
+    /// track after it. `skip`: parts of t of pieces the new track is joined to.
     /// Crossings closer than 1000 along the new track become one overpass: the place of the
     /// later one, the direction of the new track at the first.
     pub fn crossings(&self, world: &World, curve: &Curve, skip: &[Attached]) -> Vec<Crossing> {
@@ -1480,7 +1480,10 @@ impl Network {
             std::iter::successors(Some(0.0f32), move |t| Some(t + by))
         };
         let dt = step(curve);
-        let mine: Vec<_> = steps(curve).take((curve.length * CROSS_STEPS) as usize).map(|t| curve.point(t)).collect();
+        let mut mine: Vec<_> = steps(curve).take(((curve.length * CROSS_STEPS) as usize).max(1)).map(|t| curve.point(t)).collect();
+        // on to its very end: the original stops 50 to 100 short of it, so a line that ended just past
+        // another one crossed it on the level, and went on from there
+        mine.push(curve.point(1.0));
         if mine.len() < 2 {
             return Vec::new();
         }
@@ -1501,16 +1504,18 @@ impl Network {
             if d2(mid(ma, mb), mid(pa, pb)) >= 0.75 * (d2(ma, mb) + d2(pa, pb)) {
                 continue;
             }
-            let at: Vec<f32> = steps(c).take_while(|&t| t <= 1.0).collect();
+            // (and to the end of that one)
+            let at: Vec<f32> = steps(c).take_while(|&t| t < 1.0).chain([1.0]).collect();
             let theirs: Vec<_> = at.iter().map(|&t| c.point(t)).collect();
             if apart(my_box, ground(&theirs)) {
                 continue;
             }
-            let part = skip.iter().find(|x| x.0 == k);
+            // (a line may be joined to the same piece at both its ends)
+            let joined = |u: f32| skip.iter().any(|x| x.0 == k && u >= x.1 && u <= x.2);
             for (j, v) in theirs.windows(2).enumerate() {
                 let u = at[j + 1];
                 let their_box = ground(v);
-                if part.is_some_and(|x| u >= x.1 && u <= x.2) || apart(my_box, their_box) {
+                if joined(u) || apart(my_box, their_box) {
                     continue;
                 }
                 let near = my_boxes.iter().enumerate().filter(|b| !apart(*b.1, their_box));
@@ -1520,7 +1525,7 @@ impl Network {
                         && !apart(ground(w), their_box)
                         && seg_cross(w[0], w[1], v[0], v[1]).is_some()
                     {
-                        found.push(((i + 1) as f32 * dt, k, u));
+                        found.push((((i + 1) as f32 * dt).min(1.0), k, u));
                     }
                 }
             }
@@ -2700,11 +2705,10 @@ mod tests {
         assert_eq!(net.crossings(&world, &over(710.0, 900.0), &net.attached(0, 0.0)).len(), 1);
     }
 
-    /// The steps along a track are counted up, and the last of them decides whether another one is
-    /// seen to cross its last stretch.
+    /// Another track is seen to cross the last stretch of one, however the steps along it come out.
     #[test]
     #[ignore = "needs the original game"]
-    fn the_steps_to_a_crossing_are_counted_up() {
+    fn a_crossing_is_seen_up_to_the_end_of_a_track() {
         let world = World::load_us_east(&crate::world::install_dir()).unwrap();
         let crossed = |long: f32| {
             let mut net = Network::default();
@@ -2716,7 +2720,30 @@ mod tests {
             let over = Curve::new([x, -500.0, 900.0], PI / 2.0, [x, 500.0, 900.0], PI / 2.0).unwrap();
             net.crossings(&world, &over, &[]).len()
         };
-        assert_eq!([2349.9998, 2350.0, 900.0, 900.01].map(crossed), [1, 1, 0, 1]);
+        assert_eq!([2349.9998, 2350.0, 900.0, 900.01].map(crossed), [1, 1, 1, 1]);
+    }
+
+    /// A line that ends just past another one crosses it as well: it is no level crossing, and one that ends
+    /// before it is left alone.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_line_ending_just_past_another_crosses_it() {
+        let world = World::load_us_east(&crate::world::install_dir()).unwrap();
+        let mut net = Network::default();
+        let (a, b) = (net.add_node([0.0, 0.0, 900.0], PI), net.add_node([2000.0, 0.0, 900.0], 0.0));
+        net.add_piece(a, b, Curve::new([0.0, 0.0, 900.0], 0.0, [2000.0, 0.0, 900.0], 0.0).unwrap());
+        let ending = |past: f32| {
+            let line = Curve::new([710.0, -870.0, 900.0], PI / 2.0, [710.0, past, 900.0], PI / 2.0).unwrap();
+            net.crossings(&world, &line, &[]).len()
+        };
+        for past in [2.0, 10.0, 30.0, 55.0, 80.0, 95.0, 130.0] {
+            assert_eq!(ending(past), 1, "{past} past it");
+        }
+        assert_eq!([-60.0, -20.0, -2.0].map(ending), [0, 0, 0]);
+        // joined to it there it is no crossing
+        let line = Curve::new([710.0, -870.0, 900.0], PI / 2.0, [1400.0, 0.0, 900.0], 0.0).unwrap();
+        let joined = net.target_attached(Target::Piece(0, 1400.0));
+        assert!(net.crossings(&world, &line, &joined).is_empty());
     }
 
     #[test]
