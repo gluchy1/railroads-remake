@@ -1232,8 +1232,10 @@ impl Reports {
                 },
             );
             line(&u.title.clone().unwrap_or_else(|| u.engine.model_name()), b.x + 8.0, b.y + 8.0, SMALL, INK, At::Left);
+            // (more than fit stand closer)
+            let step = 40f32.min((b.w - 48.0) / (u.cars.len() as f32 - 1.0).max(1.0));
             for (n, c) in u.cars.iter().enumerate() {
-                car(game, tex, c.good, b.x + 8.0 + n as f32 * 40.0, b.y + 32.0);
+                car(game, tex, c.good, b.x + 8.0 + n as f32 * if u.cars.len() > 8 { step } else { 40.0 }, b.y + 32.0);
             }
             let v = train_figure(game, j, self.sort.0);
             let v = if self.sort.0 == 2 { format!("{v}%") } else { money(v) };
@@ -1268,8 +1270,9 @@ impl Reports {
                 draw_texture_ex(&p, x, y + 24.0, WHITE, DrawTextureParams { dest_size: Some(vec2(32.0, 16.0)), ..Default::default() });
             }
             let goods: Vec<usize> = t.plan.get(k).map(|p| p.cars.clone()).unwrap_or_else(|| t.cars.iter().map(|c| c.good).collect());
+            let step = if goods.len() > 8 { 40f32.min((half - 110.0) / (goods.len() - 1) as f32) } else { 40.0 };
             for (n, g) in goods.into_iter().enumerate() {
-                car(game, tex, g, x + 40.0 + n as f32 * 40.0, y + 24.0);
+                car(game, tex, g, x + 40.0 + n as f32 * step, y + 24.0);
             }
             y += 48.0;
         }
