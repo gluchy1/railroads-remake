@@ -185,8 +185,9 @@ fn cut(s: &str, fits: impl Fn(&str) -> bool) -> Vec<&str> {
     let mut out = Vec::new();
     for mut line in s.lines() {
         while !fits(line) {
-            let ends = line.char_indices().map(|(i, c)| i + c.len_utf8());
-            let Some(most) = ends.take_while(|&i| i < line.len() && fits(&line[..i])).last() else { break };
+            // (a longer piece is never narrower: measuring every one of a long message took its time in each frame)
+            let ends: Vec<usize> = line.char_indices().skip(1).map(|(i, _)| i).collect();
+            let Some(most) = ends.partition_point(|&i| fits(&line[..i])).checked_sub(1).map(|k| ends[k]) else { break };
             let at = line[..most].rfind([' ', '/', '\\']).map_or(most, |i| i + 1);
             out.push(line[..at].trim_end());
             line = &line[at..];
