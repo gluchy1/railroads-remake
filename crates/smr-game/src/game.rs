@@ -96,6 +96,9 @@ pub struct Game {
     pub(crate) year_seen: u32,
     /// Block id per track piece, rebuilt when the track changes.
     pub blocks: Vec<usize>,
+    /// The trains (`Train::id`) in each block that holds more than one, as they go first: the order
+    /// lasts from tick to tick. Only who moves is written in again.
+    pub turns: Vec<Vec<usize>>,
     /// What our control of the trains keeps between the steps (not saved).
     pub(crate) traffic: crate::traffic::Traffic,
     /// World ticks since the start (4 per second at 1×).
@@ -424,6 +427,7 @@ impl Game {
             raised: Vec::new(),
             year_seen: start.year,
             blocks: Vec::new(),
+            turns: Vec::new(),
             traffic: Default::default(),
             ticks: 0,
             rng: 0x2D8A_5F31,
@@ -2567,6 +2571,7 @@ impl Game {
                 // (turned round it lies over other track, which it has before it looks ahead)
                 self.list_again(&mut lists, i);
             }
+            let was = self.trains[i].place();
             let lead = self.lead(i);
             if self.trains[i].check_arrival(&self.net, lead) {
                 self.speed_check(i);
@@ -2589,8 +2594,9 @@ impl Game {
             } else {
                 self.trains[i].step(&self.net);
             }
-            self.list_again(&mut lists, i);
+            self.list_moved(&mut lists, i, was);
         }
+        self.turns = lists.iter().filter(|l| l.len() > 1).map(|l| l.iter().map(|&i| self.trains[i].id).collect()).collect();
     }
 
     /// The stop train `i` stands at, until there is nothing left to do; then it leaves as its next
@@ -2855,6 +2861,8 @@ impl Game {
     /// among them once its first step has given it a way.
     fn list_anew(&mut self, p: usize) {
         self.trains.iter_mut().filter(|t| t.owner == p).for_each(|t| t.unlisted &= t.new);
+        let of: Vec<usize> = self.trains.iter().filter(|t| t.owner == p).map(|t| t.id).collect();
+        self.turns.iter_mut().for_each(|l| l.retain(|id| !of.contains(id)));
     }
 
     /// Block occupancy: each train is in the blocks under its length, in
@@ -2865,7 +2873,26 @@ impl Game {
         for i in 0..self.trains.len() {
             self.occupy(&mut lists, i, |p| self.blocks[p]);
         }
+        for l in lists.iter_mut().filter(|l| l.len() > 1) {
+            self.in_turn(l);
+        }
         lists
+    }
+
+    /// The trains `l` of a block in the order they had in it before; who was not there goes by what it
+    /// is now.
+    fn in_turn(&self, l: &mut Vec<usize>) {
+        let had = |t: &Vec<usize>| l.iter().filter(|&&i| t.contains(&self.trains[i].id)).count();
+        let Some(turn) = self.turns.iter().rev().max_by_key(|t| had(t)).filter(|t| had(t) > 1) else { return };
+        let mut new: Vec<usize> = turn.iter().filter_map(|&id| l.iter().copied().find(|&i| self.trains[i].id == id)).collect();
+        l.sort_unstable();
+        for &i in l.iter() {
+            if !new.contains(&i) {
+                let at = new.iter().position(|&j| self.before(i, j)).unwrap_or(new.len());
+                new.insert(at, i);
+            }
+        }
+        *l = new;
     }
 
     /// Train `i` where it is now instead of where it was.
@@ -2874,6 +2901,16 @@ impl Game {
             l.retain(|&j| j != i);
         }
         self.occupy(lists, i, |p| self.blocks[p]);
+    }
+
+    /// The same after its step, unless it stood where it `was`, held or at work on its load: then it
+    /// keeps its turn in the lists even when by its cars it would now go before or after another.
+    /// Only a step in which it moves, arrives or gets or loses a car writes it in again.
+    fn list_moved(&self, lists: &mut [Vec<usize>], i: usize, was: (bool, f32, usize)) {
+        let now = self.trains[i].place();
+        if was.0 || (was.1, was.2) != (now.1, now.2) {
+            self.list_again(lists, i);
+        }
     }
 
     fn occupy(&self, lists: &mut [Vec<usize>], i: usize, block: impl Fn(usize) -> usize) {
@@ -2925,7 +2962,7 @@ impl Game {
         } else {
             let spans = t.spans(&self.net);
             passed = lists.iter().filter(|l| l.contains(&i)).any(|l| {
-                l.iter().take_while(|&&j| j != i).any(|&j| {
+                l.iter().filter(|&&j| j != i && self.before(j, i)).any(|&j| {
                     self.trains[j].spans(&self.net).iter().any(|&(q, c, d)| spans.iter().any(|&(p, a, b)| q == p && a < d && c < b))
                 })
             });
@@ -4246,6 +4283,63 @@ pub(crate) mod tests {
         g.let_go(0);
         g.list_again(&mut lists, 0);
         assert_eq!(lists, g.block_lists());
+    }
+
+    /// A train that only unloads keeps its turn in the lists of its blocks until it moves, arrives or
+    /// changes its cars, though by what it then carries it would go first.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_standing_train_keeps_its_turn_in_the_block() {
+        let (mut g, _) = line_of_three();
+        let good = g.world.goods.iter().position(|x| x.class >= 2).unwrap();
+        for i in 0..2 {
+            g.buy_train(0, 1, &[]).unwrap();
+            g.trains[i].cars = vec![crate::economy::Car::empty(good); 1 + i];
+            g.trains[i].unlisted = false;
+        }
+        g.trains[1].cars.iter_mut().for_each(|c| c.amount = 1.0);
+        let b = g.blocks[g.trains[0].route()[0].0];
+        let mut lists = vec![Vec::new(); g.net.pieces.len()];
+        lists[b] = vec![1, 0];
+        assert!(g.before(1, 0));
+        g.trains[1].cars[0].amount = 0.0;
+        assert!(g.before(0, 1));
+        let was = (false, g.trains[0].dist, g.trains[0].cars.len());
+        g.list_moved(&mut lists, 0, was);
+        assert_eq!(lists[b], [1, 0]);
+        for was in [(true, was.1, was.2), (false, was.1 - 1.0, was.2), (false, was.1, was.2 + 1)] {
+            lists[b] = vec![1, 0];
+            g.list_moved(&mut lists, 0, was);
+            assert_eq!(lists[b], [0, 1]);
+        }
+        // so it does from tick to tick, until the lists of its railroad are made anew
+        g.turns = vec![vec![g.trains[1].id, g.trains[0].id]];
+        assert_eq!(g.block_lists()[b], [1, 0]);
+        g.list_anew(0);
+        assert_eq!(g.block_lists()[b], [0, 1]);
+    }
+
+    /// One that has waited long enough to pass through others is held only by those that would go
+    /// first by what they carry now, whatever their turn.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_train_passes_one_that_would_now_go_after_it() {
+        let (mut g, _) = line_of_three();
+        let good = g.world.goods.iter().position(|x| x.class >= 2).unwrap();
+        for i in 0..2 {
+            g.buy_train(0, 1, &[]).unwrap();
+            g.trains[i].cars = vec![crate::economy::Car::empty(good); 1 + i];
+        }
+        let b = g.blocks[g.trains[0].route()[0].0];
+        let mut lists = vec![Vec::new(); g.net.pieces.len()];
+        lists[b] = vec![1, 0];
+        for (amount, held) in [(1.0, true), (0.0, false)] {
+            g.trains[1].cars.iter_mut().for_each(|c| c.amount = amount);
+            g.trains[0].strict = false;
+            g.block_control(0, &lists);
+            assert_eq!(g.trains[0].passed, held);
+            assert_eq!(g.trains[0].block_limit == g.trains[0].dist, held);
+        }
     }
 
     /// A train whose engine stands exactly where two pieces meet belongs to the one ahead: the platform behind it,

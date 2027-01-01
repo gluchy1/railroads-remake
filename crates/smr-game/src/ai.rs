@@ -1354,7 +1354,7 @@ impl Game {
                 continue;
             }
             crate::tally::count(|w| w.tries += 1);
-            let snapshot = (self.net.clone(), self.trains.clone(), self.players[p].clone(), self.blocks.clone());
+            let snapshot = (self.net.clone(), self.trains.clone(), self.players[p].clone(), self.blocks.clone(), self.turns.clone());
             crate::earthworks::begin(&mut self.world);
             let dirty = self.terrain_dirty;
             let laid = std::mem::take(&mut self.laid);
@@ -1380,7 +1380,7 @@ impl Game {
                 t.forget(heard);
             }
             hopeless &= r.is_err();
-            (self.net, self.trains, self.players[p], self.blocks) = snapshot;
+            (self.net, self.trains, self.players[p], self.blocks, self.turns) = snapshot;
             let (ours, clever) = (self.ours_for(p), self.clever_for(p));
             let s = &mut self.players[p].ai_state;
             if r.is_err() {

@@ -922,6 +922,11 @@ impl Train {
         }
     }
 
+    /// Whether it has just arrived, where it is, and how many cars it has: what writes it into its blocks anew.
+    pub fn place(&self) -> (bool, f32, usize) {
+        (self.arrived, self.dist, self.cars.len())
+    }
+
     /// It has come to its stop when it still stands where it is to halt (looked at a step
     /// later): an annex whose list of cars has changed since sends it on, or back.
     /// True when it has just come in.
