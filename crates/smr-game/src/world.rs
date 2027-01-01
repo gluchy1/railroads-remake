@@ -85,9 +85,6 @@ pub struct Engine {
     /// It pulls the game's own cars, see [`World::show_original_cars`].
     #[serde(skip)]
     pub original_cars: bool,
-    /// Only a mod in use knows it, neither the game nor a player's map.
-    #[serde(skip)]
-    pub from_mod: bool,
 }
 
 fn plain_wear() -> f32 {
@@ -95,12 +92,6 @@ fn plain_wear() -> f32 {
 }
 
 impl Engine {
-    /// The file name of [`Engine::image`], which lists write with its folder or without.
-    pub fn picture(&self) -> Option<String> {
-        let file = self.image.as_deref()?.rsplit(['/', '\\']).next()?.trim().to_lowercase();
-        (!file.is_empty()).then_some(file)
-    }
-
     /// The age that `ticks` of service have given it.
     pub fn aged(&self, ticks: u32) -> u32 {
         if self.wear == 1.0 { ticks } else { (ticks as f32 * self.wear) as u32 }
@@ -1122,14 +1113,11 @@ pub fn brought_engines(install: &Path) -> Vec<(String, std::collections::BTreeSe
 /// how many it names.
 fn load_engines(install: &Path, list: Option<&Path>, names: &Names) -> Result<(Vec<Engine>, usize)> {
     let common = tree(install, "RRT_Trains.xml")?;
-    let stock = crate::lists::without_mods(install, "RRT_Trains.xml")?;
-    let stock: Vec<String> = stock.named("Train").filter_map(|t| t.value("szName").map(engine_id)).collect();
     let mut all = Vec::new();
     for node in common.named("Train") {
         let d = smr_data::TrainDefinition::from_xml(node, "RRT_Trains.xml")?;
         all.push(Engine {
             name: engine_id(&d.id),
-            from_mod: !stock.iter().any(|n| n.eq_ignore_ascii_case(&engine_id(&d.id))),
             title: names.of(&d.id),
             year: d.year.unwrap_or(0),
             max_speed: d.maximum_speed.unwrap_or(0.0) as f32,

@@ -2277,7 +2277,6 @@ mod tests {
             run_length: 0.0,
             engineer: false,
             original_cars: false,
-            from_mod: false,
         }
     }
 
@@ -2291,40 +2290,6 @@ mod tests {
         }
         net.stations = vec![Station::new("", 0, Serves::City(0)), Station::new("", 2, Serves::City(1))];
         net
-    }
-
-    #[test]
-    fn a_mods_engine_in_other_paint_is_not_told_of_again() {
-        let mut g = steel_game();
-        let of = |name: &str, from_mod, image: Option<&str>| Engine {
-            name: name.into(),
-            year: 1910,
-            from_mod,
-            image: image.map(Into::into),
-            ..grasshopper()
-        };
-        g.world.engines = vec![
-            of("Mikado", false, Some("event_newtrain_mikado.dds")),
-            of("Like Mikado", true, Some("event_newtrain_Mikado.dds")),
-            of("Red", true, Some(r"interface\GP7\event_newtrain_GP7.dds")),
-            of("Blue", true, Some("event_newtrain_gp7.dds")),
-            of("Plain", true, None),
-            of("Plain too", true, None),
-            of("Holiday", false, Some("event_newtrain_mikado.dds")),
-        ];
-        g.calendar.year = 1910;
-        let told = |g: &mut crate::game::Game| {
-            g.links.clear();
-            g.new_engines();
-            let of = |l: &(usize, crate::events::Link)| match &l.1 {
-                crate::events::Link::Engine(name) => name.clone(),
-                other => panic!("{other:?}"),
-            };
-            g.links.iter().map(of).collect::<Vec<_>>()
-        };
-        assert_eq!(told(&mut g), ["Mikado", "Red", "Plain", "Plain too", "Holiday"]);
-        g.rules.off[0].insert("Red".into());
-        assert_eq!(told(&mut g), ["Mikado", "Blue", "Plain", "Plain too", "Holiday"], "one off the list hides none");
     }
 
     fn steel_game() -> crate::game::Game {
