@@ -582,7 +582,7 @@ impl Game {
                 }
             }
             Job::Serve => {
-                if let Some(&s) = self.stations_of(p).last() {
+                if let Some(s) = self.ai_last_station(p) {
                     let _ = self.ai_add_train(p, s, None);
                 }
                 let wait = self.rand_range(self.ai_ticks(self.level().wait_interval)) as u64;
@@ -1392,6 +1392,12 @@ impl Game {
 
     fn stations_of(&self, p: usize) -> Vec<usize> {
         (0..self.net.stations.len()).filter(|&s| self.net.stations[s].owner == p).collect()
+    }
+
+    /// The station in the last place of the railroad's own list. A new one comes last there, but the stations of a
+    /// railroad it has bought come in the order of that one's list, not of the map.
+    fn ai_last_station(&self, p: usize) -> Option<usize> {
+        self.stations_of(p).into_iter().max_by_key(|&s| self.net.stations[s].slot)
     }
 
     fn trains_at(&self, s: usize) -> usize {
@@ -2452,6 +2458,21 @@ mod tests {
         assert_eq!((g.ai_train_wanted(1), g.free_slot(1)), (None, 1));
         g.sell_train(1).unwrap();
         assert!(g.ai_train_wanted(1).is_some());
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn the_last_station_is_the_one_in_the_last_place() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(2);
+        assert_eq!(g.ai_last_station(1), None);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        assert_eq!(g.ai_last_station(1), Some(1));
+        // bought with a railroad that had the other one first
+        (g.net.stations[0].slot, g.net.stations[1].slot) = (1, 0);
+        assert_eq!(g.ai_last_station(1), Some(0));
     }
 
     #[test]
