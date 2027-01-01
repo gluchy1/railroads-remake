@@ -5603,6 +5603,12 @@ pub(crate) mod tests {
         let world = World::load_us_east(&install).unwrap();
         let [x, y] = world.cities.iter().find(|c| c.name == "Dover").unwrap().pos;
         let ground = world.sample_height([x, y]);
+        // the height is that of the field's corner, however near the next one is
+        let corner = world.to_grid([x, y]).map(|k| k.floor());
+        for k in [0.1, 0.9] {
+            let at = world.grid_to_world(corner.map(|c| c + k));
+            assert_eq!(world.sample_height(at), world.heights[world.index(corner[0] as usize, corner[1] as usize)]);
+        }
         let mut g = Game::new(world);
         g.players[0].cash = 10_000_000;
         let lay = |g: &mut Game, aside: f32, z: f32| {

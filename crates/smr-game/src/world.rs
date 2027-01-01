@@ -1000,9 +1000,9 @@ impl World {
         top * (1.0 - fy) + bottom * fy
     }
 
-    /// Height of the ground's sample nearest to a world position.
+    /// Height of the ground at the corner (west and north) of the field a world position is in.
     pub fn sample_height(&self, p: [f32; 2]) -> f32 {
-        let [c, r] = self.to_grid(p).map(|x| x.round_ties_even().clamp(0.0, (self.grid - 1) as f32) as usize);
+        let [c, r] = self.to_grid(p).map(|x| x.clamp(0.0, (self.grid - 1) as f32) as usize);
         self.heights[self.index(c, r)]
     }
 }
