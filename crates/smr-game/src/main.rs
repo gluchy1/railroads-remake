@@ -4453,21 +4453,23 @@ impl Models {
         // bridges and tunnels: their pieces bent along the curve from the span start, the second
         // models of them all after the first ones: the pane in a portal darkens
         // what is in it and hides what comes after it
+        let drawn = structures.drawn(spans);
         for second in [false, true] {
-            for span in spans {
+            for span in &drawn {
                 let out = if span.kind == Kind::Tunnel { &mut tunnels } else { &mut bridges };
                 let ty = &structures.types(span.kind)[span.ty];
                 let mut off = span.start;
                 for &k in &span.pieces {
                     let def = &ty.list(span.side)[k];
-                    let (start, len) = (off, def.len.max(1.0));
+                    let (start, len) = (off, def.len.max(1.0) * span.stretch);
                     off += len;
                     let place = |f: f32, y: f32, z: f32| {
                         let (p, yaw) = at(start + f * len);
                         (v3(p) + vec3(-yaw.sin() * y, yaw.cos() * y, z), yaw)
                     };
                     let Some(model) = (if second { def.model2.as_ref() } else { Some(&def.model) }) else { continue };
-                    self.cache.bend(&self.assets, model, len - 0.01, &|_| true, &place, out);
+                    // (one copy: `place` stretches it)
+                    self.cache.bend(&self.assets, model, def.len.max(1.0) - 0.01, &|_| true, &place, out);
                 }
             }
         }

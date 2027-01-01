@@ -17,7 +17,7 @@ pub struct PieceDef {
     pub len: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct StructType {
     pub name: String,
     pub depth: [f32; 2],
@@ -65,6 +65,52 @@ impl Structures {
         let bridges = spans.iter().filter(|s| s.kind == Kind::Bridge);
         bridges.map(|s| (s.start / long, (s.start + self.span_len(s)) / long)).collect()
     }
+}
+
+/// A bridge or tunnel as it is drawn: its pieces end to end from `start`, each `stretch` times as long.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawn {
+    pub kind: Kind,
+    pub ty: usize,
+    pub side: usize,
+    pub start: f32,
+    pub pieces: Vec<usize>,
+    pub stretch: f32,
+}
+
+impl Structures {
+    /// What to draw for `spans`. Every dip in the ground gets a bridge of its own, in whole pieces, so over
+    /// dips close together they run into each other, each with its wide ends. Those of one type are drawn
+    /// as one bridge that reaches as far as they all do.
+    pub fn drawn(&self, spans: &[Span]) -> Vec<Drawn> {
+        let mut out: Vec<(Drawn, f32)> = Vec::new();
+        // from one end to the other, so that none is met by two
+        let mut spans: Vec<&Span> = spans.iter().collect();
+        spans.sort_by(|a, b| a.start.total_cmp(&b.start));
+        for s in spans {
+            let end = s.start + self.span_len(s);
+            let met =
+                out.iter_mut().find(|(d, to)| s.kind == Kind::Bridge && (d.kind, d.ty) == (s.kind, s.ty) && s.start < *to && d.start < end);
+            let Some((d, to)) = met else {
+                out.push((Drawn { kind: s.kind, ty: s.ty, side: s.side, start: s.start, pieces: s.pieces.clone(), stretch: 1.0 }, end));
+                continue;
+            };
+            (d.start, *to) = (d.start.min(s.start), to.max(end));
+            (d.pieces, d.stretch) = nearest(self.types(d.kind)[d.ty].list(d.side), *to - d.start);
+        }
+        out.into_iter().map(|(d, _)| d).collect()
+    }
+}
+
+/// The pieces whose length comes nearest to `long`, and how much they are stretched to fill it.
+fn nearest(pieces: &[PieceDef], long: f32) -> (Vec<usize>, f32) {
+    let all = |s: f32| fit(pieces, s).filter(|f| f.1 > 0.0);
+    // (the next shorter one: the longest that `fit` gives for less)
+    let over = all(long);
+    let under = (1..40).rev().filter_map(|k| all(long * k as f32 / 40.0)).find(|f| f.1 < long);
+    let off = |f: &(Vec<usize>, f32)| (long / f.1).ln().abs();
+    let best = over.into_iter().chain(under).min_by(|a, b| off(a).total_cmp(&off(b)));
+    best.map_or((Vec::new(), 1.0), |(list, len)| (list, long / len))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -335,6 +381,29 @@ pub fn find(
 mod tests {
     use super::*;
     use crate::world::install_dir;
+
+    /// Bridges that run into each other are drawn as one; others, and tunnels, as they are.
+    #[test]
+    fn bridges_that_overlap_are_drawn_as_one() {
+        let piece = |len: f32, repeat: u32| PieceDef { model: String::new(), model2: None, repeat, cost: 1, len };
+        let ty = StructType { pieces: vec![piece(100.0, 1), piece(50.0, 9), piece(100.0, 1)], ..Default::default() };
+        let s = Structures { bridges: vec![ty.clone(), ty.clone()], tunnels: vec![ty], ..Default::default() };
+        let span = |kind, ty, start| Span { kind, ty, start, pieces: vec![0, 1, 2], cost: 3, side: 0 };
+        use Kind::{Bridge, Tunnel};
+        let three = [span(Bridge, 0, 0.0), span(Bridge, 0, 120.0), span(Bridge, 0, 230.0)];
+        let one = s.drawn(&three);
+        assert_eq!(one.len(), 1);
+        let long: f32 = one[0].pieces.iter().map(|&k| s.bridges[0].list(0)[k].len).sum::<f32>() * one[0].stretch;
+        assert!((one[0].start, (long - 480.0).abs() < 0.1) == (0.0, true), "{one:?}");
+        assert!((0.9..1.1).contains(&one[0].stretch) && one[0].pieces.iter().filter(|&&k| k != 1).count() == 2, "{one:?}");
+        for apart in [
+            [span(Bridge, 0, 0.0), span(Bridge, 0, 300.0)],
+            [span(Bridge, 0, 0.0), span(Bridge, 1, 100.0)],
+            [span(Tunnel, 0, 0.0), span(Tunnel, 0, 100.0)],
+        ] {
+            assert!(s.drawn(&apart).iter().zip(&apart).all(|(d, a)| (d.start, &d.pieces, d.stretch) == (a.start, &a.pieces, 1.0)));
+        }
+    }
 
     /// The mark of track over a crossing chooses among bridges only.
     #[test]
