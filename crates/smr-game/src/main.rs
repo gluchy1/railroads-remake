@@ -52,6 +52,7 @@ mod fame;
 mod field;
 mod focus;
 mod gamelist;
+mod glass;
 mod hold;
 mod labels;
 mod loading;
@@ -3975,7 +3976,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         if covered {
             tips::none();
             top_buttons.clear();
+            glass::set(opts.glass.then_some(0.0));
             reports.draw(&game, &mut uitex, &opts, mouse);
+            glass::set(None);
         }
         // a new auction opens its window, unless its alerts are off
         let sold = game.auction.as_ref().map(|a| (a.industry, a.patent));
