@@ -21,8 +21,10 @@ pub const ENGINE_LEN: f32 = 80.0;
 pub const CAR_LEN: f32 = 80.0;
 /// World ticks standing at a block limit before the lenient mode.
 pub const STUCK_TICKS: u32 = 151;
-/// Track of the next leg joined on past a platform.
+/// Track of the next leg joined on past a platform: enough for the 8 cars of the original.
 const JOINED: f32 = 2000.0;
+/// As many cars as the original lets a train have.
+pub const USUAL_CARS: usize = 8;
 
 /// `way` to stop `s` goes on over the pieces after it where no switch or signal is between.
 fn lead_past(net: &Network, way: &mut Vec<(PieceId, bool)>, s: usize) {
@@ -478,7 +480,7 @@ pub struct Queued {
     pub full: bool,
 }
 
-/// One stop of a train's route: goods of its cars (≤ 8) and
+/// One stop of a train's route: goods of its cars and
 /// whether the train waits there until its cars are full.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StopPlan {
@@ -771,7 +773,7 @@ impl Train {
     /// The track the way to stop `stop` leads on over past its platform: as far as its block goes on
     /// without a switch, as a train longer than that piece of track has room for
     /// stands on the next too, and when the leg `then` after it leaves the way it came in, over that
-    /// one's, switches and signals too, until `JOINED` of it is there.
+    /// one's, switches and signals too, until as much of it is there as `joined` says.
     fn past(
         &self,
         net: &Network,
@@ -786,7 +788,7 @@ impl Train {
             let mut on = on.clone();
             lead_past(net, &mut on, self.stops[*next]);
             let tracks = net.station_tracks(self.stops[stop]);
-            let mut left = JOINED;
+            let mut left = self.joined(net, self.stops[stop]);
             for (k, &r) in (at + 1..).zip(&on[1..]) {
                 if left <= 0.0 || tracks.contains(&r.0) {
                     break;
@@ -799,6 +801,38 @@ impl Train {
             }
         }
         whole.split_off(at + 1)
+    }
+
+    /// How much track it needs past the platform of station `s`. With more than the usual cars on any of its
+    /// lists that is half its length in a city and all of it at an annex. The cars still to come are taken for
+    /// the longest there are.
+    fn joined(&self, net: &Network, s: usize) -> f32 {
+        let cars = self.plan.iter().map(|p| p.cars.len()).max().unwrap_or(0).max(self.cars.len());
+        if cars <= USUAL_CARS {
+            return JOINED;
+        }
+        let car = self.engine.car_lens.iter().copied().fold(crate::steel::LONG, f32::max);
+        let long = self.engine_len() + cars as f32 * car;
+        let past = match net.stations[s].serves {
+            crate::network::Serves::City(_) => long * 0.5 + self.skew(),
+            crate::network::Serves::Industry(_) => long + 100.0,
+        };
+        JOINED.max(past + 50.0)
+    }
+
+    /// Its lists of cars are new: where they ask for more track past the platforms it gets that at once, and
+    /// stays where it stands.
+    pub fn make_room(&mut self, net: &Network) {
+        if self.stops.iter().all(|&s| self.joined(net, s) <= JOINED) {
+            return;
+        }
+        let (stands, plan) = (self.limit, std::mem::take(&mut self.loop_plan));
+        self.set_plan(net, Some(plan));
+        self.lengthen(net);
+        self.measure(net);
+        if self.turned || self.serving.is_some() {
+            self.limit = stands;
+        }
     }
 
     /// `way` to the next stop `next` and the track it leads on over past its platform.
@@ -1313,12 +1347,17 @@ impl Train {
         all
     }
 
+    /// How many pieces are looked at for the track under the cars behind the start of its route.
+    fn reach(&self) -> usize {
+        if self.cars.len() > USUAL_CARS { 64 } else { 16 }
+    }
+
     /// The piece `d` behind the start of its route, whether it comes that way in its own direction, and how
     /// far behind it begins.
     fn behind(&self, net: &Network, d: f32) -> Option<(PieceId, bool, f32)> {
         let (mut p, mut fwd) = *self.route.first()?;
         let mut end = 0.0;
-        for _ in 0..16 {
+        for _ in 0..self.reach() {
             let n = if fwd { net.pieces[p].a } else { net.pieces[p].b };
             let ahead = net.away(p, n);
             let q = net.nodes[n].pieces.iter().copied().find(|&q| q != p && turn(net.away(q, n), ahead) > PI * 0.9)?;
@@ -1344,7 +1383,7 @@ impl Train {
             return Some(self.locate(net, d));
         }
         let mut left = -d;
-        for _ in 0..16 {
+        for _ in 0..self.reach() {
             let n = if fwd { net.pieces[p].a } else { net.pieces[p].b };
             let ahead = net.away(p, n);
             let Some(q) = net.nodes[n].pieces.iter().copied().find(|&q| q != p && turn(net.away(q, n), ahead) > PI * 0.9) else { break };
@@ -1912,6 +1951,7 @@ impl Train {
         (self.cars, (self.heading, self.turning, self.pitch)) = (cars, felt);
         (self.speed, self.new, self.stays, self.long, self.lead) = (0.0, false, false, 0.0, 0.0);
         (self.begun, self.arrived, self.state, self.replanned) = (true, true, TrainState::Stopped(1), false);
+        self.make_room(net);
         self.find_first_move(net);
     }
 
