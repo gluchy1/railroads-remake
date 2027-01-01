@@ -142,7 +142,7 @@ void main() {
     // is soft goes on twice in the original (the third pass of the effect only sets a state and
     // so repeats the second)
     vec3 c = t.rgb * vec3(1.0, 225.0 / 255.0, 168.0 / 255.0) * texture2D(Shadow, shade).rgb * (246.0 / 255.0);
-    frag = vec4(c, 1.0 - (1.0 - t.a) * (1.0 - t.a));
+    frag = vec4(moonlit(c), 1.0 - (1.0 - t.a) * (1.0 - t.a));
 }
 "#;
 
@@ -154,11 +154,12 @@ struct Uniforms {
     up: [f32; 3],
     time: f32,
     least: f32,
+    night: [f32; 4],
 }
 
 /// The shader, and its pipelines for the solid stalks and for their soft edges.
 fn pipelines(ctx: &mut dyn mq::RenderingBackend) -> Result<(mq::ShaderId, [mq::Pipeline; 2])> {
-    let fs = [crate::light::FS_HEAD, FS].concat();
+    let fs = [crate::light::FS_HEAD, crate::light::GLSL_MOON, FS].concat();
     let uniforms = [
         ("mvp", mq::UniformType::Mat4),
         ("shadow_matrix", mq::UniformType::Mat4),
@@ -166,6 +167,7 @@ fn pipelines(ctx: &mut dyn mq::RenderingBackend) -> Result<(mq::ShaderId, [mq::P
         ("up", mq::UniformType::Float3),
         ("time", mq::UniformType::Float1),
         ("least", mq::UniformType::Float1),
+        ("night", mq::UniformType::Float4),
     ];
     let meta = mq::ShaderMeta {
         images: ["Grain", "Shadow"].map(String::from).to_vec(),
@@ -282,6 +284,7 @@ impl Fields {
             up: up.to_array(),
             time,
             least: 0.0,
+            night: crate::light::night().how(),
         };
         let mut gl = unsafe { get_internal_gl() };
         gl.flush();

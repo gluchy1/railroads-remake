@@ -153,6 +153,18 @@ pub mod window {
     /// The dpi scaling factor (window pixels to framebuffer pixels)
     /// NOTE: [High DPI Rendering](../conf/index.html#high-dpi-rendering)
     pub fn dpi_scale() -> f32 {
+        native_dpi_scale() * UI_SCALE.get()
+    }
+
+    // Keep native events and window sizes in platform units. Macroquad uses
+    // dpi_scale for projection, font rasterization and inverse mouse mapping.
+    thread_local!(static UI_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) });
+
+    pub fn set_ui_scale(scale: f32) {
+        UI_SCALE.set(scale);
+    }
+
+    pub fn native_dpi_scale() -> f32 {
         let d = native_display().lock().unwrap();
         d.dpi_scale
     }
@@ -339,6 +351,23 @@ pub mod window {
     pub fn get_window_position() -> (u32, u32) {
         let d = native_display().lock().unwrap();
         d.screen_position
+    }
+
+    /// Native fullscreen uses a Space. Borderless stays on the current desktop.
+    #[cfg(target_os = "macos")]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum MacosWindowMode {
+        Windowed,
+        Fullscreen,
+        Borderless,
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_macos_window_mode(mode: MacosWindowMode) {
+        let d = native_display().lock().unwrap();
+        if !d.hidden {
+            d.native_requests.send(native::Request::SetWindowMode(mode)).unwrap();
+        }
     }
 
     pub fn set_fullscreen(fullscreen: bool) {

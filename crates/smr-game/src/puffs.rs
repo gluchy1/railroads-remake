@@ -43,9 +43,17 @@ varying vec4 col;
 uniform sampler2D Texture;
 uniform sampler2D Glow;
 uniform float glows;
+MOON
+// what is added to the picture is fire, sparks and the like
+uniform float adds;
 void main() {
     vec4 c = texture2D(Texture, uv) * col;
-    if (glows > 0.0) c.rgb += texture2D(Glow, still).rgb;
+    vec3 glow = glows > 0.0 ? texture2D(Glow, still).rgb : vec3(0.0);
+    // what shines white on a cloud of steam is the day, what shines red is a fire
+    float fire = night.x > 0.0 ? clamp((glow.r - glow.b) * 4.0, 0.0, 1.0) : 1.0;
+    c.rgb += glow * (1.0 - fire);
+    if (adds < 0.5) c.rgb = moonlit(c.rgb);
+    c.rgb += glow * fire;
     gl_FragColor = c;
 }
 "#;
@@ -61,11 +69,12 @@ pub struct Painter {
 
 impl Painter {
     pub fn new(assets: &Assets, effects: &Effects) -> anyhow::Result<Self> {
+        let fs = FS.replace("MOON", crate::light::GLSL_MOON);
         let shader = |adds: bool| {
             let over = if adds { BlendFactor::One } else { BlendFactor::OneMinusValue(BlendValue::SourceAlpha) };
             Paint::new(
                 VS,
-                FS,
+                &fs,
                 MaterialParams {
                     pipeline_params: PipelineParams {
                         depth_test: Comparison::LessOrEqual,
@@ -73,7 +82,11 @@ impl Painter {
                         color_blend: Some(BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), over)),
                         ..Default::default()
                     },
-                    uniforms: vec![UniformDesc::new("glows", UniformType::Float1)],
+                    uniforms: vec![
+                        UniformDesc::new("glows", UniformType::Float1),
+                        UniformDesc::new("adds", UniformType::Float1),
+                        UniformDesc::new("night", UniformType::Float4),
+                    ],
                     textures: vec!["Glow".into()],
                 },
             )
@@ -125,6 +138,8 @@ impl Painter {
                     let m = &self.materials[usize::from(system.adds)];
                     m.set_texture("Glow", glow.unwrap_or(texture).clone());
                     m.set_uniform("glows", if glow.is_some() { 1.0f32 } else { 0.0 });
+                    m.set_uniform("adds", f32::from(system.adds));
+                    m.set_uniform("night", crate::light::night().how());
                     gl_use_material(m);
                     active = Some(key);
                 }

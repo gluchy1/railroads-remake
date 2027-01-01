@@ -110,7 +110,7 @@ pub fn fitting(window: (u32, u32), screen: (u32, u32)) -> (u32, u32) {
 /// Size of the window's inside.
 pub fn window_size() -> (u32, u32) {
     let (w, h) = window::screen_size();
-    let k = if cfg!(target_os = "macos") { window::dpi_scale() } else { 1.0 };
+    let k = if cfg!(target_os = "macos") { window::native_dpi_scale() } else { 1.0 };
     ((w / k).round() as u32, (h / k).round() as u32)
 }
 
@@ -118,8 +118,7 @@ pub fn set_window_size((w, h): (u32, u32)) {
     if crate::headless::on() {
         return;
     }
-    // a Mac counts the title in
-    window::set_window_size(w, h + if cfg!(target_os = "macos") { 28 } else { 0 });
+    window::set_window_size(w, h);
 }
 
 /// The window with an inside that big, even beyond the edges of the screen, where Windows would stop it:
@@ -285,7 +284,14 @@ pub fn pointer() -> Option<([f32; 2], [f32; 2])> {
         Some(([at.x as f32, h as f32 - at.y as f32], [w as f32, h as f32]))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
-    Some((macroquad::input::mouse_position().into(), [window::screen_size().0, window::screen_size().1]))
+    Some((pointer_pixels(macroquad::input::mouse_position(), window::dpi_scale()), window::screen_size().into()))
+}
+
+// Macroquad returns layout coordinates. Match the framebuffer's one-pixel edge,
+// rounding away any error from dividing by a fractional scale and back.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn pointer_pixels((x, y): (f32, f32), scale: f32) -> [f32; 2] {
+    [x, y].map(|v| (v * scale).round())
 }
 
 /// The edges of the window the pointer is at or past, right and down: -1, 0 or 1 each
@@ -347,18 +353,89 @@ pub fn hold_pointer() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 thread_local!(static FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
-/// Full screen, or a window that big, when it is not so already.
-pub fn fill(full: bool, window: (u32, u32)) {
+/// Actual drawable dimensions, including Retina backing pixels.
+pub fn pixels() -> (u32, u32) {
+    let (w, h) = window::screen_size();
+    (w as u32, h as u32)
+}
+
+pub const SCALES: [u16; 12] = [100, 0, 75, 110, 125, 150, 175, 200, 225, 250, 275, 300];
+
+fn scale((w, h): (u32, u32), percent: u16) -> f32 {
+    // Preserve the original coordinates even in a window smaller than 1024x768.
+    if percent == 100 {
+        return 1.0;
+    }
+    // Limit other choices to fit fixed-size dialogs. In a small window a larger one is never smaller than 100%.
+    let fit = (w as f32 / 1024.0).min(h as f32 / 768.0).max(if percent > 100 { 1.0 } else { 0.0 });
+    let wanted = if percent == 0 { (w as f32 / 1280.0).min(h as f32 / 800.0).clamp(1.0, 3.0) } else { percent as f32 / 100.0 };
+    wanted.min(fit).max(0.625)
+}
+
+#[test]
+fn original_and_optimized_scale() {
+    for (size, optimized) in [
+        ((1280, 720), 0.9375),
+        ((1280, 800), 1.0),
+        ((1600, 1000), 1.25),
+        ((1920, 1080), 1.35),
+        ((2560, 1440), 1.8),
+        ((3456, 2234), 2.7),
+        ((3840, 2160), 2.7),
+    ] {
+        assert_eq!(scale(size, 100), 1.0);
+        assert_eq!(scale(size, 0), optimized);
+    }
+}
+
+#[test]
+fn scale_respects_fixed_dialogs() {
+    assert_eq!(scale((1728, 1117), 0), 1.35);
+    assert_eq!(scale((1280, 900), 100), 1.0);
+    assert_eq!(scale((1024, 768), 200), 1.0);
+    assert_eq!([110, 200, 300].map(|p| scale((1024, 600), p)), [1.0; 3]);
+    assert_eq!(scale((3456, 2234), 0), 2.7);
+    assert_eq!(scale((640, 480), 0), 0.625);
+}
+
+fn ui_scale(percent: u16) -> f32 {
+    let (w, h) = window::screen_size();
+    let dpi = window::native_dpi_scale();
+    scale(((w / dpi) as u32, (h / dpi) as u32), percent)
+}
+
+/// The scale used for layout, excluding the display's own pixel density.
+pub fn applied_ui_scale() -> f32 {
+    window::dpi_scale() / window::native_dpi_scale()
+}
+
+/// Apply settings each frame so resizes and display changes update layout.
+pub fn fill(opts: &crate::options::Options) {
     if crate::headless::on() {
         return;
     }
+    let monkey = crate::monkey::on();
+    window::set_ui_scale(if monkey { 1.0 } else { ui_scale(opts.ui_scale) });
+    #[cfg(target_os = "macos")]
+    {
+        use window::MacosWindowMode;
+        thread_local!(static MODE: std::cell::Cell<MacosWindowMode> = const { std::cell::Cell::new(MacosWindowMode::Windowed) });
+        let mode = if monkey { MacosWindowMode::Windowed } else { opts.window_mode() };
+        if MODE.replace(mode) != mode {
+            window::set_macos_window_mode(mode);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let full = opts.full_screen && !monkey;
+    #[cfg(not(target_os = "macos"))]
     if FULL.replace(full) != full {
         window::set_fullscreen(full);
         // on Windows it would keep the size of the screen
         if cfg!(windows) && !full {
-            set_window_size(fitting(window, size()));
+            set_window_size(fitting(opts.window, size()));
         }
     }
 }
@@ -429,6 +506,15 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::fitting;
+
+    #[test]
+    fn scaled_pointer_preserves_the_last_pixel_for_edge_scrolling() {
+        for scale in [0.75, 1.0, 1.25, 2.0, 2.7, 3.0] {
+            for [x, y] in [[0.0, 0.0], [1.0, 1.0], [1918.0, 1078.0], [1919.0, 1079.0]] {
+                assert_eq!(super::pointer_pixels((x / scale, y / scale), scale), [x, y]);
+            }
+        }
+    }
 
     #[test]
     fn drivers_tell_their_version_last() {

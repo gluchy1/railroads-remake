@@ -6,6 +6,7 @@ use crate::dds;
 use crate::direct::{self, Line, Takes, picture};
 use crate::files::Folder;
 use crate::frustum::{Frustum, Still};
+use crate::light::Night;
 use crate::terrain_mat::{self, MATERIALS, TEXTURE_SCALE};
 use crate::world::World;
 use anyhow::{Context, Result};
@@ -39,6 +40,17 @@ pub(crate) fn upload(width: usize, height: usize, rgba: &[u8], repeat: bool, mip
         }
     }
     t
+}
+
+/// Give `t`, which repeats, another picture; whoever draws with it gets that one.
+pub(crate) fn refill(t: &Texture2D, width: usize, height: usize, rgba: &[u8]) {
+    let id = t.raw_miniquad_id();
+    // SAFETY: plain texture changes on the single render thread.
+    let gl = unsafe { get_internal_gl() };
+    gl.quad_context.texture_resize(id, width as u32, height as u32, Some(rgba));
+    gl.quad_context.texture_generate_mipmaps(id);
+    gl.quad_context.texture_set_min_filter(id, miniquad::FilterMode::Linear, MipmapFilterMode::Linear);
+    remember(t, width.max(height).ilog2() as i32);
 }
 
 /// The same of a picture that may bring its smaller versions along; the original takes those of
@@ -155,7 +167,51 @@ fn begin_at(t: &Texture2D, level: i32) {
     with_bound(t, || unsafe { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, level) });
 }
 
+/// Only advertise filtering the driver can apply to mipmapped textures.
+pub fn anisotropy_levels() -> &'static [u8] {
+    use miniquad::gl::*;
+    const LEVELS: &[u8] = &[1, 2, 4, 8, 16];
+    // SAFETY: called on the render thread with the OpenGL context current.
+    thread_local!(static MAX: i32 = unsafe {
+        let (mut n, mut limit) = (0,1);
+        glGetIntegerv(GL_NUM_EXTENSIONS, &mut n);
+        for k in 0..n {
+            let name = glGetStringi(GL_EXTENSIONS, k as u32);
+            if !name.is_null() && matches!(std::ffi::CStr::from_ptr(name.cast()).to_bytes(),
+                b"GL_EXT_texture_filter_anisotropic" | b"GL_ARB_texture_filter_anisotropic") {
+                glGetIntegerv(0x84FF, &mut limit); // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+                break;
+            }
+        }
+        limit.max(1)
+    });
+    &LEVELS[..LEVELS.partition_point(|&x| i32::from(x) <= MAX.with(|m| *m))]
+}
+
+thread_local!(static ANISOTROPY: std::cell::Cell<u8> = const { std::cell::Cell::new(1) });
+
+fn filter(t: &Texture2D, level: u8) {
+    use miniquad::gl::*;
+    // SAFETY: extension checked before enabling or resetting this parameter.
+    with_bound(t, || unsafe { glTexParameterf(GL_TEXTURE_2D, 0x84FE, level as f32) });
+}
+
+pub fn set_anisotropy(wanted: u8) {
+    let level = anisotropy_levels().iter().copied().rfind(|&n| n <= wanted).unwrap_or(1);
+    if ANISOTROPY.replace(level) != level {
+        PICTURES.with_borrow_mut(|(all, _)| {
+            all.retain(|(t, _)| t.width() > 1.0);
+            for (t, _) in all {
+                filter(t, level);
+            }
+        });
+    }
+}
+
 fn remember(t: &Texture2D, last: i32) {
+    if ANISOTROPY.get() > 1 {
+        filter(t, ANISOTROPY.get());
+    }
     PICTURES.with_borrow_mut(|(all, skip)| {
         if *skip > 0 {
             begin_at(t, last.min(*skip));
@@ -258,12 +314,15 @@ vec3 h;
 vec3 light(vec2 bump) {
     bump = bump * 2.0 - 1.0;
     vec3 m = bump.x * tu + bump.y * tv + sqrt(max(1.0 - dot(bump, bump), 0.0)) * up;
+    // Compensate for the fixed sunlight baked into the scenario cube.
+    vec3 original = vec3(0.484275, -0.279596, 0.829038);
+    float shift = max(dot(m, sun), 0.0) - max(dot(m, original), 0.0);
     vec2 o = octa(m);
     vec3 l = texture2D(Tint, vec2((601.0 + 256.0 * o.x) / 857.0, 256.0 * o.y / 601.0)).rgb;
     float s = clamp(dot(normalize(m), h), 0.0, 1.0);
     s *= s;
     s *= s;
-    return l * l * 1.5 + 1.6 * s * s;
+    return l * l * 1.5 * (1.0 + 0.65 * shift) + 1.6 * s * s;
 }
 // one texture's colour (read as sRGB, i.e. squared) and its bump, both times its weight, and
 // the weight
@@ -335,7 +394,7 @@ void main() {
     float part = pow(depth, 0.2);
     c = mix(c, mix(shallow * shallow, deep * deep, part), min(part, 5.0 * depth));
     // the original ends the terrain shader with sqrt() (gamma)
-    frag = vec4(landscape(sqrt(c), wpos.xy), 1.0);
+    frag = vec4(nightfall(landscape(sqrt(c), wpos.xy), wpos, 0.0), 1.0);
 }
 "#;
 
@@ -377,12 +436,32 @@ uniform sampler2D Mirror;
 uniform mat4 mirror;
 uniform sampler2D Bed;
 varying vec4 seen;
+// A lamp over water is seen in every wave that leans the right way: as a long broken streak towards
+// the eye. So look up and down the mirrored picture for what is far brighter than a dark wall.
+vec3 streaks(vec2 at, vec2 lean, float deep) {
+    vec3 sum = vec3(0.0);
+    float all = 0.0;
+    // (each pixel looks a little higher or lower than the next, or the lamp is seen in rungs)
+    float shift = fract(52.982919 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+    for (int i = -12; i <= 12; i++) {
+        float far = (float(i) + shift) / 12.0;
+        float w = exp(-3.0 * far * far);
+        // (the farther up or down, the more a wave moves it aside)
+        vec2 p = at + vec2(lean.x * (0.05 + 0.10 * abs(far)), 0.085 * far + 0.16 * lean.y) * (0.25 + 0.75 * deep);
+        vec3 c = lin(texture2D(Mirror, p).rgb);
+        // (the moon is blue, a lamp is not)
+        float lamp = max(c.r, c.g);
+        sum += w * c * max(lamp - 0.12, 0.0) / max(lamp, 0.001);
+        all += w;
+    }
+    return sum * (1.8 / all);
+}
 void main() {
     vec2 uv = vec2(wpos.x, -wpos.y) / 1920.0;
     if (plain > 0.5) {
         // `TerrainWaterShaderPSLow`, its two layers lying together, over the ground
         vec4 t = texture2D(Plain, uv);
-        frag = vec4(landscape(t.rgb + t.a * t.a, wpos.xy) * 0.7, 0.7);
+        frag = vec4(moonlit(landscape(t.rgb + t.a * t.a, wpos.xy)) * 0.7, 0.7);
         return;
     }
     vec3 n = mix(texture2D(N0, uv), texture2D(N1, uv), frame).rgb * 2.0 - 1.0;
@@ -408,8 +487,20 @@ void main() {
     vec3 air = mix(lin(sky.rgb), lin(cloud.rgb) * thick, 0.9 * thick);
     vec4 p = mirror * vec4(wpos, 1.0);
     vec4 by = texture2D(Mirror, p.xy / p.w * 0.5 + 0.5 + shift);
-    air = mix(air, lin(by.rgb), 0.9 * by.a);
     vec3 bed = lin(texture2D(Bed, seen.xy / seen.w * 0.5 + 0.5 + shift).rgb);
+    if (night.x > 0.0) {
+        // What is mirrored is drawn by night already: all else gets dark here.
+        float part = 0.9 * by.a;
+        vec3 own = mix(bed, air * (1.0 - part), k) + min(sky.a, 15.0 * depth) * vec3(0.992, 0.814, 0.46);
+        vec3 dark = moonlit(landscape(sqrt(clamp(own * s, 0.0, 1.0)), wpos.xy));
+        vec3 c = dark * dark + k * part * lin(by.rgb) * s;
+        // (as long as the sun shines on them, walls are as bright as lamps)
+        float lamps = night.y > 0.0 ? smoothstep(0.35, 0.95, night.x) : 0.0;
+        if (lamps > 0.0) c += streaks(p.xy / p.w * 0.5 + 0.5, n.xy, sqrt(depth)) * (0.35 + 1.3 * f) * lamps;
+        frag = vec4(sqrt(clamp(c, 0.0, 1.0)), 1.0);
+        return;
+    }
+    air = mix(air, lin(by.rgb), 0.9 * by.a);
     vec3 c = mix(bed, air, k) + min(sky.a, 15.0 * depth) * vec3(0.992, 0.814, 0.46);
     frag = vec4(landscape(sqrt(clamp(c * s, 0.0, 1.0)), wpos.xy), 1.0);
 }
@@ -428,6 +519,7 @@ attribute vec4 normal;
 varying vec2 uv;
 varying vec2 shift;
 varying float strength;
+varying vec3 at;
 uniform mat4 Projection;
 uniform float time;
 void main() {
@@ -441,6 +533,7 @@ void main() {
     vec3 p = position + 700.0 * size * (texcoord.x - 0.5) * right
         + (move - 460.0 * size * texcoord.y) * dir + vec3(0.0, 0.0, max(move, 0.0) * 0.2);
     gl_Position = Projection * vec4(p, 1.0);
+    at = p;
     strength = (cos(t - 0.8) + 0.1) * k.a * 0.65;
     uv = texcoord;
     shift = vec2(0.03 * (time + phase), 0.0);
@@ -451,10 +544,11 @@ const WAVE_FS: &str = r#"
 varying vec2 uv;
 varying vec2 shift;
 varying float strength;
+varying vec3 at;
 uniform sampler2D Foam;
 void main() {
     float foam = 0.7 * (texture2D(Foam, uv + shift).r + texture2D(Foam, uv - shift).g);
-    frag = vec4(1.0, 1.0, 1.0, clamp(strength * foam * texture2D(Foam, uv).b, 0.0, 1.0));
+    frag = vec4(nightfall(vec3(1.0), at, 0.0), clamp(strength * foam * texture2D(Foam, uv).b, 0.0, 1.0));
 }
 "#;
 
@@ -497,6 +591,8 @@ struct Ground {
     tint: u32,
     /// Stands in for the shadows where there are none.
     unshaded: Texture2D,
+    /// What is mirrored in the water while it mirrors nothing: no light at all.
+    unseen: Texture2D,
 }
 
 /// In the order of the layout in `Ground::new`.
@@ -513,6 +609,7 @@ struct GroundUniforms {
     modes_a: [f32; 4],
     modes_b: [f32; 2],
     slots: f32,
+    night: Night,
 }
 
 impl Ground {
@@ -520,7 +617,7 @@ impl Ground {
         use UniformType as T;
         let mut images = vec!["S0", "S1", "S2", "S3", "S4", "S5"];
         images.extend(["N01", "N23", "N45"].iter().filter(|_| bumps));
-        images.extend(["Tint", "Texture"]);
+        images.extend(["Tint", "Texture", "Pools"]);
         let uniforms = [
             ("Projection", T::Mat4),
             ("shadow_matrix", T::Mat4),
@@ -532,6 +629,8 @@ impl Ground {
             ("modes_a", T::Float4),
             ("modes_b", T::Float2),
             ("slots", T::Float1),
+            ("night", T::Float4),
+            ("pools", T::Float4),
         ];
         let line = pipeline(vertex, fragment, solid(), &images, &uniforms)?;
         let uniforms = GroundUniforms {
@@ -545,8 +644,15 @@ impl Ground {
             modes_a: [0.0; 4],
             modes_b: [0.0; 2],
             slots: 0.0,
+            night: Night::default(),
         };
-        Ok(Self { line, uniforms, tint: picture(tint), unshaded: Texture2D::from_rgba8(1, 1, &[255, 255, 255, 0]) })
+        Ok(Self {
+            line,
+            uniforms,
+            tint: picture(tint),
+            unshaded: Texture2D::from_rgba8(1, 1, &[255, 255, 255, 0]),
+            unseen: Texture2D::from_rgba8(1, 1, &[0; 4]),
+        })
     }
 }
 
@@ -561,6 +667,7 @@ struct WaterUniforms {
     frame: f32,
     drift: [f32; 2],
     plain: f32,
+    night: Night,
 }
 
 /// The water's surface.
@@ -597,6 +704,8 @@ impl Water {
             ("frame", T::Float1),
             ("drift", T::Float2),
             ("plain", T::Float1),
+            ("night", T::Float4),
+            ("pools", T::Float4),
         ];
         // the simple water lets the ground through
         let blend = BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
@@ -605,7 +714,7 @@ impl Water {
                 WATER_VS,
                 fragment,
                 PipelineParams { color_blend: Some(blend), ..solid() },
-                &["N0", "N1", "Sky", "Plain", "Shadow", "Clouds", "Mirror", "Bed"],
+                &["N0", "N1", "Sky", "Plain", "Shadow", "Clouds", "Mirror", "Bed", "Pools"],
                 &uniforms,
             )?,
             uniforms: WaterUniforms {
@@ -616,6 +725,7 @@ impl Water {
                 frame: 0.0,
                 drift: [0.0; 2],
                 plain: 0.0,
+                night: Night::default(),
             },
             tiles,
             frames,
@@ -641,6 +751,7 @@ struct Waves {
 struct WaveUniforms {
     projection: Mat4,
     time: f32,
+    night: Night,
 }
 
 impl Waves {
@@ -650,9 +761,14 @@ impl Waves {
             BlendFactor::Value(BlendValue::SourceAlpha),
             BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
         );
-        let uniforms = [("Projection", UniformType::Mat4), ("time", UniformType::Float1)];
+        let uniforms = [
+            ("Projection", UniformType::Mat4),
+            ("time", UniformType::Float1),
+            ("night", UniformType::Float4),
+            ("pools", UniformType::Float4),
+        ];
         Ok(Self {
-            line: pipeline(WAVE_VS, fragment, PipelineParams { color_blend: Some(blend), ..solid() }, &["Foam"], &uniforms)?,
+            line: pipeline(WAVE_VS, fragment, PipelineParams { color_blend: Some(blend), ..solid() }, &["Foam", "Pools"], &uniforms)?,
             meshes: wave_meshes(world, small).iter().map(|m| Still::new(m, 1000.0)).collect(),
             foam: load_dds(&dir.join("WaveCombined.dds"), true)?,
         })
@@ -768,7 +884,17 @@ fn shader(world: &World, quality: u8, main: &str) -> String {
         ",
         HAZE.r, HAZE.g, HAZE.b
     );
-    [crate::light::FS_HEAD, &level, crate::light::GLSL_OCTA, crate::light::GLSL_LINEAR, crate::passes::GLSL_SHADOW, main].concat()
+    [
+        crate::light::FS_HEAD,
+        &level,
+        crate::light::GLSL_OCTA,
+        crate::light::GLSL_LINEAR,
+        crate::light::GLSL_MOON,
+        crate::light::GLSL_NIGHT,
+        crate::passes::GLSL_SHADOW,
+        main,
+    ]
+    .concat()
 }
 
 fn water_colors(world: &World) -> [Vec3; 2] {
@@ -988,6 +1114,8 @@ impl Terrain3d {
     fn ground(&self, view_proj: Mat4, eye: Vec3, which: impl Fn(usize) -> bool) {
         let frustum = Frustum::new(view_proj);
         let mut u = self.ground.uniforms;
+        u.sun = crate::light::direction();
+        u.night = crate::light::night();
         u.projection = view_proj;
         u.cam = eye.to_array();
         let shade = self.shade();
@@ -1009,12 +1137,12 @@ impl Terrain3d {
                 u.modes_b = [m[4], m[5]];
                 u.slots = b.slots;
                 pen.numbers(&u);
-                // Six diffuse maps, up to three packed normals, then tint and shadow.
-                let mut images = [0; 11];
+                // Six diffuse maps, up to three packed normals, then tint, shadow and lamplight.
+                let mut images = [0; 12];
                 let n = b.images.len();
                 images[..n].copy_from_slice(&b.images);
-                images[n..n + 2].copy_from_slice(&[self.ground.tint, shade]);
-                pen.pictures(&images[..n + 2], n + 2);
+                images[n..n + 3].copy_from_slice(&[self.ground.tint, shade, crate::light::pools()]);
+                pen.pictures(&images[..n + 3], n + 3);
                 mesh.draw(pen);
             }
         });
@@ -1067,11 +1195,18 @@ impl Terrain3d {
         // two and a half frames a second
         let at = get_time() * 2.5;
         let frame = |k: usize| &w.frames[(at as usize + k) % w.frames.len()];
-        let uniforms =
-            WaterUniforms { projection: view_proj, cam: eye.to_array(), frame: at.fract() as f32, plain: f32::from(plain), ..w.uniforms };
+        let uniforms = WaterUniforms {
+            projection: view_proj,
+            cam: eye.to_array(),
+            frame: at.fract() as f32,
+            plain: f32::from(plain),
+            night: crate::light::night(),
+            ..w.uniforms
+        };
         let or_none = |t: &Option<Texture2D>| picture(t.as_ref().unwrap_or(&self.ground.unshaded));
+        let mirror = picture(w.mirror.as_ref().unwrap_or(&self.ground.unseen));
         let [n0, n1, sky, simple] = [frame(0), frame(1), &w.sky, &w.plain].map(picture);
-        let images = [n0, n1, sky, simple, self.shade(), or_none(&w.clouds), or_none(&w.mirror), or_none(&w.bed)];
+        let images = [n0, n1, sky, simple, self.shade(), or_none(&w.clouds), mirror, or_none(&w.bed), crate::light::pools()];
         direct::draw(|pen| {
             pen.line(&w.line);
             pen.numbers(&uniforms);
@@ -1084,11 +1219,11 @@ impl Terrain3d {
     fn draw_waves(&self, view_proj: Mat4) {
         let Some(w) = &self.waves else { return };
         let frustum = Frustum::new(view_proj);
-        let uniforms = WaveUniforms { projection: view_proj, time: get_time() as f32 };
+        let uniforms = WaveUniforms { projection: view_proj, time: get_time() as f32, night: crate::light::night() };
         direct::draw(|pen| {
             pen.line(&w.line);
             pen.numbers(&uniforms);
-            pen.pictures(&[picture(&w.foam)], 1);
+            pen.pictures(&[picture(&w.foam), crate::light::pools()], 2);
             // SAFETY: render thread; strips overlap, so they must not hide each other, and the
             // mask is put back at once.
             unsafe { mq::gl::glDepthMask(0) };

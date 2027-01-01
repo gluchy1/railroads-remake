@@ -27,7 +27,7 @@ The game is in `crates/smr-game/src`. Most files start with a comment that says 
 | Window, input, the main loop | `main.rs` |
 | Screens | `menu.rs`, `options.rs`, `routeui.rs`, `reports.rs`, `slide.rs`, drawn with `ui.rs` |
 | Names on the map, tooltips, translations | `labels.rs`, `tips.rs`, `lang.rs` |
-| Drawing | `scene3d.rs`, `render_model.rs`, `meshes.rs`, `light.rs`, `passes.rs` |
+| Drawing | `scene3d.rs`, `render_model.rs`, `meshes.rs`, `light.rs`, `passes.rs`; night lights: `panes.rs`, `panes_table.rs`, `lamps.rs` |
 | Sound | `sound.rs`, `trainsound.rs` |
 | Finding and reading the original's files | `locate.rs`, `files.rs`, `assets.rs`, and the other crates |
 

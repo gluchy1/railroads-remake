@@ -152,6 +152,30 @@ impl Own {
 }
 
 impl SubMesh {
+    /// Is it bright at night? 1: the glass of a car with its lamps lit, which the game draws as bright
+    /// as its picture; less: that of our cars when nobody is in them, the lamps turned low; -1: what
+    /// glows by itself, molten steel and, brighter, the lenses of signals. The people on platforms are drawn like that too, but do not shine.
+    pub(crate) fn burns(&self) -> f32 {
+        let picture = self.texture.as_deref().unwrap_or_default().to_lowercase();
+        if picture.ends_with("|empty") {
+            return 0.3;
+        }
+        let name = self.path.last().map(|n| n.to_lowercase()).unwrap_or_default();
+        if picture.starts_with("gantry") && name.starts_with("lights") {
+            return -3.0;
+        }
+        if self.surface.plain != Some(Plain::BRIGHT) {
+            return 0.0;
+        }
+        if name.starts_with("full") || name.contains("litwindows") || name.contains("light") {
+            1.0
+        } else if picture.starts_with("smelter") || picture.starts_with("steelmill") {
+            -1.0
+        } else {
+            0.0
+        }
+    }
+
     pub(crate) fn bones(&self, world: &[Xf]) -> Vec<Xf> {
         let mut all = self.binding.bones(world);
         for (b, d) in all.iter_mut().zip(&self.spread) {

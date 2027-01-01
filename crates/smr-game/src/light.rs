@@ -8,6 +8,137 @@ use std::path::Path;
 /// Towards the sun, turned by 210 and -56 degrees: the game tells it
 /// every shader each frame, whatever their files say.
 pub const SUN: [f32; 3] = [0.484_275, -0.279_596, 0.829_038];
+// The map render and its shadow, cloud and reflection passes share one
+// direction. Restore the original for portraits and interior scenes.
+thread_local!(static DIRECTION: std::cell::Cell<[f32;3]> = const { std::cell::Cell::new(SUN) });
+pub fn direction() -> [f32; 3] {
+    DIRECTION.get()
+}
+
+/// What the night does to all that is drawn, as [`GLSL_NIGHT`] takes it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Night {
+    /// How dark it is: 0 by day, 1 at night.
+    pub dark: f32,
+    /// How many of the windows are lit, 0 to 1. None: no lamp of any kind burns.
+    pub windows: f32,
+    /// What burns in them: 0 oil, 1 electric light.
+    pub electric: f32,
+    pub _free: f32,
+    /// The square that the picture of the light on the ground covers: its middle and one over half
+    /// its width, then how bright what is full in it is.
+    pub pools: [f32; 4],
+}
+
+thread_local! {
+    static NIGHT: std::cell::Cell<Night> = const { std::cell::Cell::new(Night { dark: 0.0, windows: 0.0, electric: 0.0, _free: 0.0, pools: [0.0; 4] }) };
+    /// The picture of the light on the ground, as the card knows it.
+    static POOLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+impl Night {
+    /// The first four of its numbers, for shaders that no lamp shines on.
+    pub fn how(&self) -> [f32; 4] {
+        [self.dark, self.windows, self.electric, 0.0]
+    }
+}
+
+pub fn night() -> Night {
+    NIGHT.get()
+}
+
+pub fn pools() -> u32 {
+    POOLS.get()
+}
+
+/// `picture` has to live until this is called again; 0: there is none.
+pub fn set_pools(picture: u32) {
+    POOLS.set(picture);
+}
+
+/// The sun and the dark that all is drawn in from now on.
+pub fn set_sky(sun: [f32; 3], night: Night) {
+    DIRECTION.set(sun);
+    NIGHT.set(night);
+}
+
+/// The light of the original: for maps, portraits and rooms.
+pub fn noon() {
+    set_sky(SUN, Night::default());
+}
+
+/// What `moonlit` of the shaders makes of a colour, as far as it is dark.
+pub fn at_night([r, g, b]: [f32; 3], dark: f32) -> [f32; 3] {
+    let grey = r * 0.299 + g * 0.587 + b * 0.114;
+    let moon = |c: f32, k: f32, least: f32| (grey + (c - grey) * 0.7) * k + least;
+    let far = [moon(r, 0.27, 0.006), moon(g, 0.34, 0.012), moon(b, 0.52, 0.032)];
+    std::array::from_fn(|k| [r, g, b][k] + (far[k] - [r, g, b][k]) * dark)
+}
+
+/// `moonlit(c)`: colour `c`, as it goes to the screen by day, in the light of the moon.
+pub const GLSL_MOON: &str = r#"
+// see `Night`
+uniform vec4 night;
+vec3 moonlit(vec3 c) {
+    vec3 moon = mix(vec3(dot(c, vec3(0.299, 0.587, 0.114))), c, 0.7) * vec3(0.27, 0.34, 0.52) + vec3(0.006, 0.012, 0.032);
+    return mix(c, moon, night.x);
+}
+"#;
+
+/// `nightfall(c, at, up)`, after [`GLSL_MOON`]: colour `c`, as it goes to the screen by day, in the light of the moon and of
+/// the lamps that shine on the ground there. `up`: how far over the ground.
+pub const GLSL_NIGHT: &str = r#"
+uniform vec4 pools;
+uniform sampler2D Pools;
+// what the lamps give a place on the ground
+vec3 lamplight(vec3 at) {
+    vec2 p = (at.xy - pools.xy) * pools.z;
+    float edge = 1.0 - smoothstep(0.8, 1.0, max(abs(p.x), abs(p.y)));
+    vec3 l = texture2D(Pools, p * 0.5 + 0.5).rgb;
+    return l * l * edge * pools.w;
+}
+vec3 nightfall(vec3 c, vec3 at, float up) {
+    if (night.x <= 0.0) return c;
+    vec3 dark = moonlit(c);
+    if (pools.w > 0.0) dark = sqrt(dark * dark + c * c * lamplight(at) * exp2(-max(up, 0.0) / 70.0));
+    return dark;
+}
+"#;
+
+/// `windows(c, uv, who)`: colour `c`, as it is by night, with the lit windows there. `Panes` has four
+/// groups of windows, one in each colour; `who` is how late each lights up. `waits(at, n)`: that of the
+/// wall that faces `n` of the house that stands at `at`.
+pub const GLSL_PANES: &str = r#"
+uniform sampler2D Panes;
+vec3 windows(vec3 c, vec2 uv, vec4 who) {
+    vec4 panes = texture2D(Panes, uv);
+    vec4 lit = panes * clamp((night.y - who) * 30.0, 0.0, 1.0);
+    vec2 size = vec2(textureSize(Panes, 0));
+    float far = log2(max(length(dFdx(uv) * size), length(dFdy(uv) * size)) + 1e-6);
+    // no day is mirrored in the glass any more, lit or not
+    float glass = min(dot(panes, vec4(1.4)), 1.0);
+    c *= 1.0 - night.x * (0.55 * glass + 0.35 * min(dot(lit, vec4(1.4)), 1.0));
+    float all = dot(lit, vec4(1.0));
+    if (all <= 0.0) return c;
+    // no two rooms have the same lamp
+    vec4 warm = clamp(night.z + fract(who * 17.0) * 0.5 - 0.25, 0.0, 1.0);
+    vec3 lamp = mix(vec3(1.0, 0.40, 0.085), vec3(1.0, 0.72, 0.36), dot(lit, warm) / all);
+    // from afar the walls take what is left of a window: the eye does not see it so
+    return sqrt(c * c + lamp * all * 1.1 * (1.0 + 0.35 * clamp(far - 0.5, 0.0, 3.0)));
+}
+"#;
+pub const GLSL_WAITS: &str = r#"
+vec4 waits(vec3 at, vec3 n) {
+    vec3 a = abs(n);
+    float side = a.x > a.y ? (n.x > 0.0 ? 1.0 : 2.0) : (n.y > 0.0 ? 3.0 : 4.0);
+    vec2 k = floor(at.xy * 0.5) + side * vec2(37.0, 71.0);
+    vec3 p = fract(vec3(k.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yzx + 33.33);
+    return fract(vec4((p.x + p.y) * p.z, (p.x + p.z) * p.y, (p.y + p.z) * p.x, (p.x + p.y + p.z) * 3.7));
+}
+"#;
+
 /// The light all around that parts without maps have besides the sun's.
 pub const AROUND: f32 = 35.0 / 255.0;
 
@@ -166,5 +297,16 @@ mod tests {
             assert!(lum([-1.0, 1.0, 0.1]) < 300, "{name}: {}", lum([-1.0, 1.0, 0.1]));
         }
         assert_eq!(face_uv([0.0, 0.0, 1.0]), (4, 0.5, 0.5));
+    }
+
+    #[test]
+    fn the_moon_is_the_same_for_the_sky_as_in_the_shaders() {
+        let day = [0.3, 0.6, 0.9];
+        assert_eq!(at_night(day, 0.0), day);
+        // white shows the numbers of `GLSL_MOON`
+        for (c, [k, least]) in at_night([1.0; 3], 1.0).into_iter().zip([[0.27, 0.006], [0.34, 0.012], [0.52, 0.032]]) {
+            assert!((c - k - least).abs() < 1e-5);
+            assert!(GLSL_MOON.contains(&k.to_string()) && GLSL_MOON.contains(&least.to_string()));
+        }
     }
 }

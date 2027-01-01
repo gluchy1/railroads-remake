@@ -10,7 +10,7 @@ use {
             apple::{apple_util::*, frameworks::*},
             gl, NativeDisplayData, Request,
         },
-        native_display, CursorIcon,
+        native_display, window::MacosWindowMode, CursorIcon,
     },
     std::{
         collections::HashMap,
@@ -29,7 +29,11 @@ pub struct MacosDisplay {
     gl_context: ObjcId,
     angle: Option<super::angle::Surface>,
     fullscreen: bool,
+    transitioning: bool,
+    pending_mode: Option<MacosWindowMode>,
+    pending_size: Option<(u32, u32)>,
     hidden: bool,
+    windowed: Option<(NSRect, u64, u64)>,
     occluded: bool,
     // [NSCursor hide]/unhide calls should be balanced
     // hide/hide/unhide will keep cursor hidden
@@ -92,21 +96,64 @@ impl MacosDisplay {
             }
         }
     }
-    fn set_window_size(&mut self, new_width: u32, new_height: u32) {
-        let mut frame: NSRect = unsafe { msg_send![self.window, frame] };
-        frame.origin.y += frame.size.height;
-        frame.origin.y -= new_height as f64;
-        frame.size = NSSize {
-            width: new_width as f64,
-            height: new_height as f64,
-        };
-        let () = unsafe { msg_send![self.window, setFrame:frame display:true animate:true] };
+    fn apply_window_size(&mut self) {
+        if self.transitioning || self.fullscreen || self.windowed.is_some() {
+            return;
+        }
+        let Some((width, height)) = self.pending_size.take() else { return };
+        // Requested sizes describe the content. Let AppKit account for the
+        // current title bar and keep the top left corner in place.
+        unsafe {
+            let mut frame: NSRect = msg_send![self.window, frame];
+            let mut content: NSRect = msg_send![self.window, contentRectForFrameRect:frame];
+            content.size = NSSize { width: width as f64, height: height as f64 };
+            let resized: NSRect = msg_send![self.window, frameRectForContentRect:content];
+            frame.origin.y += frame.size.height - resized.size.height;
+            frame.size = resized.size;
+            let () = msg_send![self.window, setFrame:frame display:YES animate:YES];
+        }
     }
-    fn set_fullscreen(&mut self, fullscreen: bool) {
-        if self.fullscreen != fullscreen {
-            self.fullscreen = fullscreen;
-            unsafe {
+    // AppKit owns the frame during a Space transition. Keep only the latest
+    // request (including Cancel) until the delegate reports completion.
+    fn apply_window_mode(&mut self) {
+        use MacosWindowMode::*;
+        if self.transitioning {
+            return;
+        }
+        let Some(mode) = self.pending_mode.take() else { return };
+        unsafe {
+            let app: ObjcId = msg_send![class!(NSApplication), sharedApplication];
+            if mode != Borderless {
+                if let Some((frame, style, presentation)) = self.windowed.take() {
+                    let () = msg_send![app, setPresentationOptions: presentation];
+                    let () = msg_send![self.window, setStyleMask: style];
+                    let () = msg_send![self.window, setFrame:frame display:YES];
+                }
+            }
+            if self.fullscreen != (mode == Fullscreen) {
+                // Leave the native Space before recording the windowed frame.
+                if mode == Borderless {
+                    self.pending_mode = Some(mode);
+                }
+                self.transitioning = true;
                 let () = msg_send![self.window, toggleFullScreen: nil];
+            } else if mode == Borderless && self.windowed.is_none() {
+                let screen: ObjcId = msg_send![self.window, screen];
+                if screen == nil {
+                    self.pending_mode = Some(mode);
+                    return;
+                }
+                let frame: NSRect = msg_send![screen, frame];
+                self.windowed = Some((
+                    msg_send![self.window, frame],
+                    msg_send![self.window, styleMask],
+                    msg_send![app, presentationOptions],
+                ));
+                // NSApplicationPresentationAutoHideDock | AutoHideMenuBar
+                let () = msg_send![app, setPresentationOptions: 5u64];
+                let style = NSWindowStyleMask::NSResizableWindowMask as u64;
+                let () = msg_send![self.window, setStyleMask: style];
+                let () = msg_send![self.window, setFrame:frame display:YES];
             }
         }
     }
@@ -275,8 +322,13 @@ impl MacosDisplay {
             SetWindowSize {
                 new_width,
                 new_height,
-            } => self.set_window_size(new_width as _, new_height as _),
-            SetFullscreen(fullscreen) => self.set_fullscreen(fullscreen),
+            } => self.pending_size = Some((new_width, new_height)),
+            SetFullscreen(full) => self.pending_mode = Some(if full {
+                MacosWindowMode::Fullscreen
+            } else {
+                MacosWindowMode::Windowed
+            }),
+            SetWindowMode(mode) => self.pending_mode = Some(mode),
             SetWindowPosition { .. } => {
                 eprintln!("Not implemented for macos");
             }
@@ -449,13 +501,23 @@ pub fn define_cocoa_window_delegate() -> *const Class {
             }
         }
     }
+    extern "C" fn fullscreen_will_change(this: &Object, _: Sel, _: ObjcId) {
+        get_window_payload(this).transitioning = true;
+    }
+    extern "C" fn fullscreen_failed(this: &Object, _: Sel, _: ObjcId) {
+        let payload = get_window_payload(this);
+        payload.transitioning = false;
+        payload.pending_mode = None;
+    }
     extern "C" fn window_did_enter_fullscreen(this: &Object, _: Sel, _: ObjcId) {
         let payload = get_window_payload(this);
         payload.fullscreen = true;
+        payload.transitioning = false;
     }
     extern "C" fn window_did_exit_fullscreen(this: &Object, _: Sel, _: ObjcId) {
         let payload = get_window_payload(this);
         payload.fullscreen = false;
+        payload.transitioning = false;
     }
     extern "C" fn window_did_change_occlusion_state(this: &Object, _: Sel, _: ObjcId) {
         unsafe {
@@ -502,6 +564,12 @@ pub fn define_cocoa_window_delegate() -> *const Class {
             sel!(windowDidChangeScreen:),
             window_did_change_screen as extern "C" fn(&Object, Sel, ObjcId),
         );
+        for selector in [sel!(windowWillEnterFullScreen:), sel!(windowWillExitFullScreen:)] {
+            decl.add_method(selector, fullscreen_will_change as extern "C" fn(&Object, Sel, ObjcId));
+        }
+        for selector in [sel!(windowDidFailToEnterFullScreen:), sel!(windowDidFailToExitFullScreen:)] {
+            decl.add_method(selector, fullscreen_failed as extern "C" fn(&Object, Sel, ObjcId));
+        }
         decl.add_method(
             sel!(windowDidEnterFullScreen:),
             window_did_enter_fullscreen as extern "C" fn(&Object, Sel, ObjcId),
@@ -1352,7 +1420,11 @@ where
         gl_context: std::ptr::null_mut(),
         angle: None,
         fullscreen: false,
+        transitioning: false,
+        pending_mode: None,
+        pending_size: None,
         hidden: conf.hidden,
+        windowed: None,
         occluded: false,
         cursor_shown: true,
         current_cursor: CursorIcon::Default,
@@ -1534,6 +1606,8 @@ where
         while let Ok(request) = display.native_requests.try_recv() {
             display.process_request(request);
         }
+        display.apply_window_mode();
+        display.apply_window_size();
 
         {
             let d = native_display().lock().unwrap();

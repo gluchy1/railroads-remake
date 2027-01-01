@@ -40,6 +40,9 @@ varying vec4 col;
 varying vec3 n;
 centroid varying vec3 at;
 varying vec3 light;
+// how far over the ground it stands on, and when its windows light up
+varying float up;
+flat varying vec4 who;
 uniform mat4 Model;
 uniform mat4 Projection;
 uniform vec3 along_u;
@@ -69,6 +72,9 @@ void main() {
     vec3 w = (Model * vec4(d, 0.0)).xyz;
     n = normalize(w);
     at = (Model * p).xyz;
+    // (what is laid in the world piece by piece lies on the ground)
+    up = Model[3].xyz == vec3(0.0) ? 0.0 : at.z - Model[3].z;
+    who = waits(Model[3].xyz, d);
     // RRT_SimpleShader takes the normal with the model's scale in it
     light = own + sunlit * max(dot(plain > 1.5 ? n : w, sun), 0.0);
     // the card's own light has the colour of the vertex in it, but for what glows
@@ -83,6 +89,8 @@ varying vec4 col;
 varying vec3 n;
 centroid varying vec3 at;
 varying vec3 light;
+varying float up;
+flat varying vec4 who;
 uniform sampler2D Texture;
 // alpha up to which nothing is drawn; -1: solid all over
 uniform float cut;
@@ -97,6 +105,8 @@ uniform vec3 hilight;
 uniform vec3 paint;
 // how see-through it is
 uniform float clear;
+// over 0: glass with lamps behind it, under 0: it glows by itself
+uniform float burns;
 // train_view_lights_direct.nif (three directional lights, one point light) over the 0.45
 // ambient the Customize Train view sets
 vec3 studio_light(vec3 n) {
@@ -139,12 +149,29 @@ void main() {
         c = sqrt(max(c + hilight, 0.0));
     }
     if (shadowed > 1.5) c *= sqrt(lin(vec3(hall_shadow(at))));
+    if (night.x > 0.0) {
+        vec3 day = c;
+        c = nightfall(c, at, up);
+        if (burns == 0.0) {
+            c = windows(c, uv, who);
+        } else if (night.y > 0.0 || burns < 0.0) {
+            // what one sees through the glass stays as it is, in the light of its lamps
+            vec3 lamp = burns > 0.0 ? 1.5 * mix(vec3(1.0, 0.62, 0.30), vec3(1.0, 0.86, 0.62), night.z) : vec3(-1.2 * burns);
+            if (burns > 0.0 && burns < 1.0) day = sqrt(burns * (0.25 + day));
+            if (burns < -2.0) {
+                // the glass of a signal is pale by day, its light is all red or all green
+                float least = min(day.r, min(day.g, day.b)), most = max(day.r, max(day.g, day.b));
+                day = most * mix(day, (day - least) / max(most - least, 0.02), 0.8 * smoothstep(0.03, 0.12, most - least));
+            }
+            c = mix(c, sqrt(day * day * lamp), night.x);
+        }
+    }
     frag = vec4(c, (1.0 - clear) * (cut < 0.0 ? 1.0 : t.a));
 }
 "#;
 
-/// Shader maps of a model part: normals, shine mask, reflection mask, what it reflects.
-pub type Maps = std::rc::Rc<[Texture2D; 4]>;
+/// Shader maps of a model part: normals, shine mask, reflection mask, what it reflects, its windows.
+pub type Maps = std::rc::Rc<[Texture2D; 5]>;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -215,11 +242,13 @@ struct Part {
     /// Which part of the model it is.
     of: usize,
     /// Its texture and its maps, as the card knows them and to keep them.
-    pictures: [u32; 5],
+    pictures: [u32; 6],
     _texture: Texture2D,
     _maps: Maps,
     /// How its picture lies, if not as it was drawn.
     slides: Option<Slides>,
+    /// Whether it is bright at night, see [`SubMesh::burns`].
+    burns: f32,
 }
 
 /// A model in the card's memory.
@@ -237,8 +266,8 @@ fn bytes(c: [f32; 4]) -> [u8; 4] {
 }
 
 /// What a texture and its maps are to the card.
-fn pictures_of(texture: &Texture2D, maps: &Maps) -> [u32; 5] {
-    [texture, &maps[0], &maps[1], &maps[2], &maps[3]].map(picture)
+fn pictures_of(texture: &Texture2D, maps: &Maps) -> [u32; 6] {
+    [texture, &maps[0], &maps[1], &maps[2], &maps[3], &maps[4]].map(picture)
 }
 
 /// A model laid in the world piece by piece. What looks the same becomes one mesh, as all the
@@ -249,7 +278,7 @@ pub struct Laid(Vec<LaidPart>);
 struct LaidPart {
     vertices: Vec<Vtx>,
     triangles: Vec<u32>,
-    pictures: [u32; 5],
+    pictures: [u32; 6],
     texture: Texture2D,
     maps: Maps,
     surface: Surface,
@@ -284,10 +313,17 @@ impl Laid {
 }
 
 impl GpuModel {
+    /// How much light comes out of its windows, with somebody `aboard` or not.
+    pub fn lit(&self, aboard: bool) -> f32 {
+        let seen = self.parts.iter().map(|p| p.burns).filter(|&b| b > 0.0 && (aboard || b < 1.0));
+        seen.fold(0.0, f32::max)
+    }
+
     pub fn new(min: Vec3, max: Vec3) -> Self {
         Self { parts: Vec::new(), min, max, posed: false }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
         vertices: &[Vtx],
@@ -315,6 +351,7 @@ impl GpuModel {
             _texture: texture,
             _maps: maps,
             slides: None,
+            burns: 0.0,
         });
     }
 
@@ -330,8 +367,9 @@ impl GpuModel {
 
     /// The picture of the part just added lies as that of `p` does.
     fn lay(&mut self, p: &SubMesh, of: usize) {
-        if let Some(last) = self.parts.last_mut().filter(|l| l.of == of && !p.slides.still()) {
-            last.slides = Some(p.slides.clone());
+        if let Some(last) = self.parts.last_mut().filter(|l| l.of == of) {
+            last.slides = (!p.slides.still()).then(|| p.slides.clone());
+            last.burns = p.burns();
         }
     }
 
@@ -457,6 +495,8 @@ struct Numbers {
     hilight: [f32; 3],
     paint: [f32; 3],
     clear: f32,
+    burns: f32,
+    night: crate::light::Night,
 }
 
 #[repr(C)]
@@ -481,13 +521,17 @@ impl Program {
             crate::light::GLSL_LINEAR,
             crate::light::GLSL_OCTA,
             crate::light::GLSL_SHADE,
+            crate::light::GLSL_MOON,
+            crate::light::GLSL_NIGHT,
+            crate::light::GLSL_PANES,
             crate::passes::GLSL_SHADOW,
             FS,
         ]
         .concat();
         let over = if adds { mq::BlendFactor::One } else { mq::BlendFactor::OneMinusValue(mq::BlendValue::SourceAlpha) };
         let one = |posed: bool| -> Result<Line> {
-            let vs = [crate::light::VS_HEAD, if posed { "#define POSED\n" } else { "" }, GLSL_PACKED, VS].concat();
+            let vs =
+                [crate::light::VS_HEAD, if posed { "#define POSED\n" } else { "" }, GLSL_PACKED, crate::light::GLSL_WAITS, VS].concat();
             let mut uniforms = vec![
                 mq::UniformDesc::new("Model", mq::UniformType::Mat4),
                 mq::UniformDesc::new("Projection", mq::UniformType::Mat4),
@@ -506,6 +550,9 @@ impl Program {
                 mq::UniformDesc::new("hilight", mq::UniformType::Float3),
                 mq::UniformDesc::new("paint", mq::UniformType::Float3),
                 mq::UniformDesc::new("clear", mq::UniformType::Float1),
+                mq::UniformDesc::new("burns", mq::UniformType::Float1),
+                mq::UniformDesc::new("night", mq::UniformType::Float4),
+                mq::UniformDesc::new("pools", mq::UniformType::Float4),
             ];
             let mut attributes = Packed::INPUTS.to_vec();
             if posed {
@@ -517,7 +564,7 @@ impl Program {
                 &vs,
                 &fs,
                 &Takes {
-                    pictures: &["Texture", "Shadow", "Cube", "NormalMap", "SpecMask", "EnvMask", "EnvMap"],
+                    pictures: &["Texture", "Shadow", "Pools", "Panes", "Cube", "NormalMap", "SpecMask", "EnvMask", "EnvMap"],
                     numbers: &uniforms,
                     vertex: &attributes,
                     copies: &[],
@@ -595,6 +642,8 @@ impl Shade {
             hilight: [0.0; 3],
             paint: [1.0; 3],
             clear: 0.0,
+            burns: 0.0,
+            night: Default::default(),
         };
         Self { program, light, numbers: Cell::new(numbers), eye: Cell::default(), cube, shadow: RefCell::new(shadow), env }
     }
@@ -649,6 +698,8 @@ impl Shade {
         late.sort_by(|a, b| b.0.total_cmp(&a.0));
         order.extend(late.into_iter().map(|(_, d, p)| (d, p)));
         let mut n = self.numbers.get();
+        n.sun = crate::light::direction();
+        n.night = crate::light::night();
         let lit = n.lamp >= 0.0;
         n.projection = unsafe { get_internal_gl() }.quad_gl.get_projection_matrix().to_cols_array();
         let (cube, shadow, env) = (picture(&self.cube), picture(&self.shadow.borrow()), self.env.as_ref().map(picture));
@@ -681,8 +732,10 @@ impl Shade {
                 };
                 // its maps matter only where the scene lights it by them, or for where its paint goes
                 let mapped = lit && (n.plain < 0.5 && matches!(self.light, Light::Scene | Light::Track) || self.light == Light::Studio);
-                let [texture, normal, spec, mask, own_env] = p.pictures;
-                pen.pictures(&[texture, shadow, cube, normal, spec, mask, env.unwrap_or(own_env)], if mapped { 7 } else { 2 });
+                n.burns = p.burns;
+                let [texture, normal, spec, mask, own_env, panes] = p.pictures;
+                let all = [texture, shadow, crate::light::pools(), panes, cube, normal, spec, mask, env.unwrap_or(own_env)];
+                pen.pictures(&all, if mapped { all.len() } else { 4 });
                 // (what stands still has its pictures move by the clock of the program)
                 n.slide = held.map_or_else(|| p.slides.as_ref().map_or(STILL, |s| s.at(get_time() as f32).rows()), |h| h.slide);
                 match bones {

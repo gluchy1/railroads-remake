@@ -72,6 +72,10 @@ impl Animated {
     }
 }
 
+/// What the maps of a part are made from: their names, whether an engine mirrors in them, and its own
+/// picture if that has windows.
+type Looks = ([String; 3], bool, Option<String>);
+
 pub struct ModelCache {
     /// The shader as it is, and one whose colours add to what is there.
     programs: [Program; 2],
@@ -92,11 +96,15 @@ pub struct ModelCache {
     stock: HashMap<String, bool>,
     /// Our cars that are made and whose body nobody has asked for yet.
     shapes: HashMap<String, std::sync::Arc<crate::steel::Shape>>,
-    maps: HashMap<([String; 3], bool), Maps>,
+    maps: HashMap<Looks, Maps>,
+    /// Those whose lit windows are not made yet: by day nobody sees them, and all take a hundred megabytes.
+    unlit: Vec<Looks>,
     /// Reflections and light as octahedral textures.
     env: Texture2D,
     engine_env: Texture2D,
     cube: Texture2D,
+    /// For parts without windows.
+    blind: Texture2D,
     models: HashMap<String, Option<Rc<GpuModel>>>,
     /// Those that are posed.
     posed: HashMap<String, Rc<GpuModel>>,
@@ -180,9 +188,11 @@ impl ModelCache {
             shapes: HashMap::new(),
             stock: HashMap::new(),
             maps: HashMap::new(),
+            unlit: Vec::new(),
             env,
             engine_env,
             cube,
+            blind: Texture2D::from_rgba8(1, 1, &[0; 4]),
             models: HashMap::new(),
             posed: HashMap::new(),
             bodies: HashMap::new(),
@@ -227,7 +237,8 @@ impl ModelCache {
     fn maps(&mut self, assets: &Assets, names: [Option<String>; 3], p: &SubMesh) -> Maps {
         let names = names.map(Option::unwrap_or_default);
         let rolling = p.env_map.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(ENGINE_ENV));
-        let key = (names, rolling);
+        let glazed = p.texture.as_ref().map(|t| t.to_lowercase()).filter(|t| crate::panes::known(t));
+        let key = (names, rolling, glazed);
         if let Some(m) = self.maps.get(&key) {
             return m.clone();
         }
@@ -239,9 +250,33 @@ impl ModelCache {
                 .unwrap_or_else(|| Texture2D::from_rgba8(1, 1, &plain[k]))
         };
         let env = if rolling { &self.engine_env } else { &self.env };
-        let maps = Maps::new([own(0), own(1), own(2), env.clone()]);
+        let panes = if key.2.is_some() {
+            self.unlit.push(key.clone());
+            crate::scene3d::upload(1, 1, &[0; 4], true, false)
+        } else {
+            self.blind.clone()
+        };
+        let maps = Maps::new([own(0), own(1), own(2), env.clone(), panes]);
         self.maps.insert(key, maps.clone());
         maps
+    }
+
+    /// Once a frame: make the lit windows when the first lamps burn, a few at a time.
+    pub fn light_up(&mut self, assets: &Assets) {
+        if self.unlit.is_empty() || crate::light::night().windows <= 0.0 {
+            return;
+        }
+        let since = std::time::Instant::now();
+        while let Some(key) = self.unlit.pop() {
+            // (its model may be gone again)
+            let Some(maps) = self.maps.get(&key) else { continue };
+            if let Some(p) = key.2.as_deref().and_then(|t| crate::panes::picture(assets, t, &key.0[2])) {
+                crate::scene3d::refill(&maps[4], p.width, p.height, &p.pixels);
+            }
+            if since.elapsed().as_millis() >= 8 {
+                return;
+            }
+        }
     }
 
     /// Load (once) and return a model by NIF name; failures are remembered as None.
@@ -609,6 +644,8 @@ varying vec4 col;
 varying vec3 hilight;
 varying vec3 nrm;
 varying vec3 at;
+varying float up;
+flat varying vec4 who;
 vec3 turned(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 void main() {
     vec4 q = normalize(vec4(floor(i_turned.xy / 4096.0), mod(i_turned.xy, 4096.0)).xzyw / 2047.0 - 1.0);
@@ -619,6 +656,8 @@ void main() {
     // the inverse of its scale goes for the normals
     nrm = normalize(turned(q, facing(place.w) / size));
     at = w;
+    up = w.z - i_at.z;
+    who = waits(i_at.xyz, facing(place.w));
     col = vec4(colour(look.z), look.w);
     hilight = vec3(0.0);
     if (mode < 0.5) {
@@ -641,6 +680,8 @@ uniform sampler2D tex2;
 uniform sampler2D tex3;
 varying vec3 nrm;
 varying vec3 at;
+varying float up;
+flat varying vec4 who;
 uniform vec4 weights;
 uniform vec3 sun;
 uniform float mode;
@@ -664,6 +705,10 @@ void main() {
         c *= 1.3 * max(dot(nrm, sun), 0.0) + 0.5 + col.a * 1.35 * pow(max(dot(normalize(nrm), h), 0.0), 4.0);
     } else {
         c = sqrt(shade(c, vec3(1.0), normalize(nrm), at, uv, vec3(2.0, 3.0, 10.0), vec3(1.0)) + hilight);
+    }
+    if (night.x > 0.0) {
+        c = nightfall(c, at, up);
+        if (mode > 0.5) c = windows(c, uv, who);
     }
     frag = vec4(c, solid);
 }
@@ -704,13 +749,14 @@ struct InstUniforms {
     cam: [f32; 3],
     solid: f32,
     chosen: f32,
+    night: crate::light::Night,
 }
 
 struct InstDraw {
     mesh: Mesh,
     /// Of fewer corners, to be seen from far out.
     far: Option<Mesh>,
-    pictures: [u32; 9],
+    pictures: [u32; 10],
     group: usize,
     weights: [f32; 4],
 }
@@ -810,7 +856,17 @@ struct Visibility {
 
 /// Pipelines of the instanced shader: as it is, depth only, and blended over what is there.
 fn instancing() -> Option<[Line; 3]> {
-    let fs = [crate::light::FS_HEAD, crate::light::GLSL_LINEAR, crate::light::GLSL_OCTA, crate::light::GLSL_SHADE, INST_FS].concat();
+    let fs = [
+        crate::light::FS_HEAD,
+        crate::light::GLSL_LINEAR,
+        crate::light::GLSL_OCTA,
+        crate::light::GLSL_SHADE,
+        crate::light::GLSL_MOON,
+        crate::light::GLSL_NIGHT,
+        crate::light::GLSL_PANES,
+        INST_FS,
+    ]
+    .concat();
     let numbers = [
         mq::UniformDesc::new("mvp", mq::UniformType::Mat4),
         mq::UniformDesc::new("sun", mq::UniformType::Float3),
@@ -819,6 +875,8 @@ fn instancing() -> Option<[Line; 3]> {
         mq::UniformDesc::new("cam", mq::UniformType::Float3),
         mq::UniformDesc::new("solid", mq::UniformType::Float1),
         mq::UniformDesc::new("chosen", mq::UniformType::Float1),
+        mq::UniformDesc::new("night", mq::UniformType::Float4),
+        mq::UniformDesc::new("pools", mq::UniformType::Float4),
     ];
     let over = mq::BlendState::new(
         mq::Equation::Add,
@@ -827,7 +885,7 @@ fn instancing() -> Option<[Line; 3]> {
     );
     let [place, look] = Packed::INPUTS;
     let takes = Takes {
-        pictures: &["tex0", "tex1", "tex2", "tex3", "NormalMap", "SpecMask", "EnvMask", "EnvMap", "Cube"],
+        pictures: &["tex0", "tex1", "tex2", "tex3", "NormalMap", "SpecMask", "EnvMask", "EnvMap", "Cube", "Panes", "Pools"],
         numbers: &numbers,
         vertex: &[
             place,
@@ -848,7 +906,7 @@ fn instancing() -> Option<[Line; 3]> {
         mq::PipelineParams { color_write: (false, false, false, false), ..solid() },
         mq::PipelineParams { color_blend: Some(over), ..solid() },
     ];
-    let vs = [crate::light::VS_HEAD, GLSL_PACKED, INST_VS].concat();
+    let vs = [crate::light::VS_HEAD, GLSL_PACKED, crate::light::GLSL_WAITS, INST_VS].concat();
     Line::all(&vs, &fs, &takes, params).map_err(|e| eprintln!("instanced shader: {e:#}")).ok()
 }
 
@@ -907,7 +965,7 @@ impl ModelCache {
                     continue;
                 }
                 let pictures =
-                    [&slots[0], &slots[1], &slots[2], &slots[3], &maps[0], &maps[1], &maps[2], &maps[3], &self.cube].map(picture);
+                    [&slots[0], &slots[1], &slots[2], &slots[3], &maps[0], &maps[1], &maps[2], &maps[3], &self.cube, &maps[4]].map(picture);
                 let corners = Rc::new(Buffer::new(&verts, false));
                 draws.push(InstDraw {
                     far: (!far.is_empty()).then(|| Mesh::new(vec![corners.clone(), copies.clone()], &far)),
@@ -959,15 +1017,18 @@ impl Instanced {
         direct::draw(|pen| {
             pen.line(&self.line[pipeline]);
             for d in self.draws.iter().filter(|d| seen.counts[d.group] > 0) {
-                pen.pictures(&d.pictures, d.pictures.len());
+                let mut pictures = [crate::light::pools(); 11];
+                pictures[..10].copy_from_slice(&d.pictures);
+                pen.pictures(&pictures, pictures.len());
                 pen.numbers(&InstUniforms {
                     mvp: view_proj,
-                    sun: crate::light::SUN,
+                    sun: crate::light::direction(),
                     weights: d.weights,
                     mode: self.mode,
                     cam: cam.to_array(),
                     solid,
                     chosen: self.chosen.map_or(-1.0, |c| c as f32),
+                    night: crate::light::night(),
                 });
                 pen.draw(d.far.as_ref().filter(|_| crate::far::out()).unwrap_or(&d.mesh), seen.counts[d.group]);
             }
