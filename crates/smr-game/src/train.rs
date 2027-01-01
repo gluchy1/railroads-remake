@@ -2666,7 +2666,11 @@ mod tests {
         assert_eq!(t.length(), t.engine_len() + 933.5);
         assert_eq!(t.long, t.length());
         game.trains.push(t);
-        assert!(!game.paints_cars(0), "the stripe goes by the colour of the train");
+        // the stripe goes by the colour of the train, the letter board by that of the cars
+        assert_eq!(game.own_paints(0), [crate::car_paint::SILVER.rgb]);
+        let chosen = Look { cars: Some(1), ..game.trains[0].look() };
+        let paint = |look: Look| crate::steel::Size::of(&game.trains[0].cars[0], look.cars).unwrap().colour();
+        assert_eq!([game.trains[0].look(), chosen].map(paint), [None, Some(1)]);
         game.calendar.year = 1960;
         let path = std::path::PathBuf::from(format!("steel-{}.json", std::process::id()));
         game.save_game(&path).unwrap();

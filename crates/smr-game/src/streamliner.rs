@@ -42,6 +42,10 @@ const TURN: f32 = 3.0;
 const DOOR_X: f32 = 10.0;
 const DOOR: [f32; 2] = [7.4, 37.3];
 const STRIPE: [f32; 2] = [19.5, 23.5];
+/// Where the letter board begins, if a colour was chosen for it: from over the windows up to where the roof
+/// bends in, half as high as a window. So it is on the cars of the Southern Pacific in "The Sunset at Houston
+/// -- 3 Photos (31191121886).jpg" on Wikimedia Commons.
+const BOARD: f32 = 35.9;
 const PITCH: f32 = 13.0;
 /// Half the width of the opening for mail and baggage, and from where to where it reaches.
 const WIDE: f32 = 16.0;
@@ -75,6 +79,8 @@ enum What {
 
 struct Car {
     mail: bool,
+    /// Is its letter board painted?
+    board: bool,
     /// Half the length between the couplings, and of the body without the bellows.
     half: f32,
     body: f32,
@@ -84,7 +90,7 @@ struct Car {
 }
 
 impl Car {
-    fn new(mail: bool, length: f32, up: Raise) -> Self {
+    fn new(mail: bool, length: f32, up: Raise, board: bool) -> Self {
         let half = length * 0.5;
         let body = half - 4.0;
         let mut panes: Vec<Pane> = [-1.0, 1.0].map(|s| Pane { x: s * (body - DOOR_X), z: 30.0, w: 6.0, h: 9.0, of: What::Door }).into();
@@ -102,7 +108,7 @@ impl Car {
             panes.extend((0..count).map(seats));
         }
         let last = ((body - 15.0) / 38.0).floor() as i32;
-        Self { mail, half, body, up, panes, vents: (-last..=last).map(|i| i as f32 * 38.0).collect() }
+        Self { mail, board, half, body, up, panes, vents: (-last..=last).map(|i| i as f32 * 38.0).collect() }
     }
 
     /// Where a height of the lowest car lies on this one.
@@ -505,9 +511,10 @@ fn glass(c: &Car) -> [Mesh; 2] {
 }
 
 /// A car of this length between the couplings and as high as `up` says: the car, its big doors, all
-/// its glass and that of an empty one, and the pictures of the glass, dark and lit.
-pub fn build(mail: bool, length: f32, up: Raise) -> Built {
-    let c = Car::new(mail, length, up);
+/// its glass and that of an empty one, and the pictures of the glass, dark and lit. It is all steel but
+/// for the stripe, and with `board` the letter board too has a colour: the main one.
+pub fn build(mail: bool, length: f32, up: Raise, board: bool) -> Built {
+    let c = Car::new(mail, length, up, board);
     let (mut shell, mut leaves) = (shell(&c), leaves(&c));
     let fine = |part: u8| match part {
         FLOOR => 0.15,
@@ -673,6 +680,23 @@ fn stripe(p: &mut Canvas, lay: &Lay, c: &Car, [from, to]: [f32; 2]) {
     bead(p, lay, [[from, to], [high, high + 0.5]]);
 }
 
+/// The letter board in the colour chosen for the car, on the wall. It goes on over the doors and round the
+/// corners, and up on the roof.
+fn letter_board(p: &mut Canvas, lay: &Lay, c: &Car, [from, to]: [f32; 2]) {
+    let low = c.z(BOARD);
+    coloured(p, lay, [[from, to], [low, c.z(EAVE) + 1.0]]);
+    bead(p, lay, [[from, to], [low - 0.45, low]]);
+}
+
+fn coloured(p: &mut Canvas, lay: &Lay, area: Area) {
+    p.over(lay, area, |d, s, a, b| {
+        if cover(area, a, b, 0.05) > 0.5 {
+            d.high = 0.0;
+            d.paint(s);
+        }
+    });
+}
+
 fn side(p: &mut Canvas, c: &Car) {
     let w = p.lay(&[WALL, POST]);
     let long = c.body - TURN;
@@ -683,11 +707,15 @@ fn side(p: &mut Canvas, c: &Car) {
     for &run in &runs {
         flutes(p, &w, [run, low], BROAD);
     }
-    flutes(p, &w, [[-long + 0.4, long - 0.4], high], FINE);
+    if !c.board {
+        flutes(p, &w, [[-long + 0.4, long - 0.4], high], FINE);
+    }
     runs.push([-c.half, -door - 4.0]);
     runs.push([door + 4.0, c.half]);
     stripe(p, &w, c, [-c.half, c.half]);
-    bead(p, &w, [[-long, long], [high[0] - 0.55, high[0] - 0.05]]);
+    if !c.board {
+        bead(p, &w, [[-long, long], [high[0] - 0.55, high[0] - 0.05]]);
+    }
     bead(p, &w, [[-long, long], [12.1, 12.8]]);
     // the corner starts here
     for s in [-1.0, 1.0] {
@@ -701,7 +729,7 @@ fn side(p: &mut Canvas, c: &Car) {
     if let (Some(first), Some(last)) = (ends.iter().copied().reduce(f32::min), ends.iter().copied().reduce(f32::max)) {
         joints.extend([first - 5.6, last + 5.6]);
     }
-    let band = [c.z(STRIPE[1]) + 0.6, c.z(36.2)];
+    let band = [c.z(STRIPE[1]) + 0.6, c.z(if c.board { BOARD - 0.5 } else { 36.2 })];
     for &x in &joints {
         p.joint(&w, [x, band[0]], [x, band[1]], 0.13);
         for z in [band[0] + 0.5, band[1] - 0.5] {
@@ -743,6 +771,9 @@ fn side(p: &mut Canvas, c: &Car) {
         for x in inner {
             p.rivets(&w, [x, 14.0], [x, outer[1][1] - 0.6], 1.4, 0.11);
         }
+    }
+    if c.board {
+        letter_board(p, &w, c, [-c.half, c.half]);
     }
     // a plate over the flutes with the number
     let x = if c.mail { (WIDE + door - 4.0) * 0.5 } else { 0.0 };
@@ -789,8 +820,22 @@ fn roof(p: &mut Canvas, c: &Car) {
     // sheets as long as a man can carry, their flutes meet at the joints
     let n = (long * 2.0 / 19.0).round();
     let step = long * 2.0 / n;
-    flutes(p, &r, [[-long + 0.3, long - 0.3], [0.5, flat]], FINE);
+    let board = climb(c, ARC[1].0);
+    flutes(p, &r, [[-long + 0.3, long - 0.3], [if c.board { board + 0.5 } else { 0.5 }, flat]], FINE);
     bead(p, &r, [[-long, long], [flat, flat + 0.5]]);
+    if c.board {
+        // (by its height: the corners lie further in)
+        let (up, all, top) = (p.lay_by(&[ROOF], |s| [s.at.x, s.at.z]), [-c.half, c.half], c.z(ARC[1].1));
+        coloured(p, &up, [all, [c.z(EAVE) - 1.0, top]]);
+        bead(p, &up, [all, [top, top + 0.45]]);
+        // the gutter between both parts of it
+        let eave = c.z(EAVE);
+        p.all(&[RAIL], |d, s| {
+            if s.at.y.abs() > SIDE - 0.5 && (s.at.z - eave).abs() < 0.5 {
+                d.paint(s);
+            }
+        });
+    }
     // no black line over the gutter: it is thinner than a point of the screen and would come and go
     p.over(&r, [[-long, long], [0.0, 1.1]], |d, _, _, b| d.light(1.0 + 1.1 * ramp(b, 1.1, 0.3)));
     for k in 0..=n as i32 {
@@ -836,6 +881,9 @@ fn doors(p: &mut Canvas, c: &Car) {
         stripe(p, &l, c, area[0]);
         flutes(p, &l, [[area[0][0] + 0.7, area[0][1] - 0.7], [15.2, low - 0.6]], BROAD);
         gasket(p, &l, around(x, c.z(30.0), 5.0, 9.0), 1.2);
+        if c.board {
+            letter_board(p, &l, c, area[0]);
+        }
         // where the upper half parts from the lower
         p.joint(&l, [area[0][0], high + 0.75], [area[0][1], high + 0.75], 0.14);
         for x in area[0] {
@@ -880,6 +928,9 @@ fn doors(p: &mut Canvas, c: &Car) {
         let kick = [[from, to], [z0 + 0.2, z0 + 1.4]];
         p.raise(&l, kick, 0.12, 0.1);
         p.rivets(&l, [from + 0.3, z0 + 0.8], [to - 0.3, z0 + 0.8], 1.6, 0.12);
+    }
+    if c.board {
+        letter_board(p, &l, c, area[0]);
     }
     p.joint(&l, [0.0, z0], [0.0, z1], 0.3);
     p.runs(&l, [area[0], [high + 0.6, z1]], GRIME, 0.16, 31.0);
@@ -1144,7 +1195,7 @@ mod tests {
     #[test]
     fn they_are_closed_and_keep_to_their_size() {
         for (mail, length, up) in [(false, 98.14, LOW), (true, 98.14, HIGH), (false, 139.5, HIGH), (true, 139.5, LOW)] {
-            let c = Car::new(mail, length, up);
+            let c = Car::new(mail, length, up, false);
             let m = shell(&c);
             assert_eq!(closed(&m), Ok(()), "{mail} {length}");
             let most = |k: usize| m.positions.iter().map(|p| p[k]).fold(f32::MIN, f32::max);
@@ -1154,10 +1205,49 @@ mod tests {
         }
     }
 
+    /// The steel has no colour to choose, and the board has it from over the windows to the bend of the roof.
+    #[test]
+    fn a_colour_is_on_the_letter_board_alone() {
+        for (mail, board) in [(false, false), (true, false), (false, true), (true, true)] {
+            let b = build(mail, 98.3, HIGH, board);
+            let [red, blue] = [[200, 0, 0], [0, 0, 200]].map(|c| {
+                let Picture::Packed(file) = b.baked.layers.colour(c, [0; 3]) else { panic!("packed") };
+                crate::dds::levels(&file).unwrap().swap_remove(0)
+            });
+            if !board {
+                assert!(red.pixels == blue.pixels, "{mail}");
+                continue;
+            }
+            let [low, high] = [HIGH.up(BOARD), HIGH.up(ARC[1].1)];
+            let (mut on, mut off) = ([0, 0], 0);
+            for m in [0, 2].iter().filter_map(|&k| b.meshes.get(k)) {
+                for t in &m.triangles {
+                    let p = t.map(|i| (Vec3::from(m.positions[i as usize]), m.uvs[i as usize]));
+                    for k in 1..300 {
+                        let (a, b) = (NOISE.pick(k, 3), NOISE.pick(k, 9));
+                        let w = if a + b > 1.0 { [1.0 - a, 1.0 - b, a + b - 1.0] } else { [a, b, 1.0 - a - b] };
+                        let at = p[0].0 * w[0] + p[1].0 * w[1] + p[2].0 * w[2];
+                        let uv = [0, 1].map(|k| p[0].1[k] * w[0] + p[1].1[k] * w[1] + p[2].1[k] * w[2]);
+                        let [x, y] = [uv[0] * red.width as f32, uv[1] * red.height as f32].map(|v| v as usize);
+                        let i = (y * red.width + x) * 4;
+                        let differs = red.pixels[i].abs_diff(blue.pixels[i]) > 20;
+                        if at.y.abs() > 18.2 && at.z > low + 0.4 && at.z < HIGH.up(EAVE) - 0.4 && m.normals[t[0] as usize][1].abs() > 0.99 {
+                            on[usize::from(differs)] += 1;
+                        } else if at.z < low - 0.8 || at.z > high + 0.8 {
+                            off += i32::from(differs);
+                        }
+                    }
+                }
+            }
+            // (a few lie in one block of the picture with the gutter)
+            assert!(on[1] > 200 && on[0] * 20 < on[1] && off * 100 < on[1], "{mail}: {on:?} {off}");
+        }
+    }
+
     #[test]
     fn what_is_drawn_of_them_stays_small_and_the_stripe_goes_on_over_the_doors() {
         for (mail, length, most) in [(false, 98.3, 3000), (true, 98.4, 3000), (false, 139.5, 3500), (true, 139.5, 3500)] {
-            let b = build(mail, length, HIGH);
+            let b = build(mail, length, HIGH, false);
             let count: usize = b.meshes.iter().take(3).map(|m| m.triangles.len()).sum();
             assert!(count < most, "{mail} {length}: {count} triangles");
             let Picture::Packed(relief) = &b.baked.normal else { panic!("packed") };
