@@ -3013,7 +3013,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // message stands in the column
         game.tend_column();
         if reports.open.is_none() && buy.is_none() && customize.is_none() && tool == Tool::Look && !game.goals.over {
-            for k in waiting.drain(..).filter(|&k| game.in_column(k)) {
+            for k in waiting.drain(..).filter(|&k| game.still_opens(k)) {
                 match game.news_link(k) {
                     Some(Link::Page(p) | Link::Mission(p)) => pages.push(p.clone()),
                     Some(Link::Engine(name)) => announced.extend(game.world.engines.iter().position(|e| e.name == *name)),
@@ -4081,7 +4081,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             toolui::paused();
         }
         if let Some(e) = feature.filter(|&e| e < game.world.engines.len()) {
-            draw_feature(&game, e, 2.0, models.as_mut(), &mut uitex, &opts);
+            draw_feature(&game, e, (0, 1), 2.0, models.as_mut(), &mut uitex, &opts);
         }
         if options_open.is_some() {
             options::draw(&opts, &mut uitex, mouse);
@@ -4115,23 +4115,28 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 s.play(c);
             }
         }
-        // the game stands until the new engine has been looked at: a click, Space, Enter or Esc
-        for e in std::mem::take(&mut announced) {
+        // the game stands until the new engines have been looked at, one after the other ([`leaf`])
+        let new = std::mem::take(&mut announced);
+        if !new.is_empty() {
             floats.clear();
             if !auction_small {
                 (auction_small, auction_away) = (true, Some(left));
             }
-            let t0 = get_time();
             if let (Some(s), Some(m)) = (sfx.as_mut(), music.as_mut()) {
                 m.hold();
                 s.screen_music(Some("AS2D_TURNTABLE"), false);
             }
             let back = Behind::new();
             next_frame().await;
-            while !(is_mouse_button_pressed(MouseButton::Left)
-                || [KeyCode::Space, KeyCode::Enter, KeyCode::KpEnter, KeyCode::Escape].into_iter().any(is_key_pressed))
-            {
-                draw_feature(&game, e, (get_time() - t0) as f32, models.as_mut(), &mut uitex, &opts);
+            let (mut k, mut since) = (0, get_time());
+            loop {
+                let on = is_mouse_button_pressed(MouseButton::Left)
+                    || [KeyCode::Space, KeyCode::Enter, KeyCode::KpEnter].into_iter().any(is_key_pressed);
+                let Some(to) = leaf(k, new.len(), on, [KeyCode::Left, KeyCode::Right, KeyCode::Escape].map(is_key_pressed)) else { break };
+                if to != k {
+                    (k, since) = (to, get_time());
+                }
+                draw_feature(&game, new[k], (k, new.len()), (get_time() - since) as f32, models.as_mut(), &mut uitex, &opts);
                 next_frame().await;
             }
             back.draw();
@@ -6219,10 +6224,30 @@ fn owner_tint(owner: usize) -> Vec3 {
     vec3(c.r, c.g, c.b) * 0.5
 }
 
+/// Which of `n` new engines comes after the `k`-th, or none any more: a click, Space or Enter (`on`) goes on and from
+/// the last one out, the keys Left and Right go back and on, Esc leaves them all.
+fn leaf(k: usize, n: usize, on: bool, [left, right, esc]: [bool; 3]) -> Option<usize> {
+    if esc || on && k + 1 >= n {
+        None
+    } else if on || right {
+        Some((k + 1).min(n - 1))
+    } else {
+        Some(k.saturating_sub(usize::from(left)))
+    }
+}
+
 /// The new-engine screen: the locomotive on the turntable of the roundhouse, above
 /// it "@MANUFACTURER Announces A New Engine!" and " @TRAIN ", below its top speed (MaxSpeed·10 mph,
-/// km/h = round(mph·1.609344 + 0.5)), "Preferred Cargo: …" and price.
-fn draw_feature(game: &Game, e: usize, time: f32, models: Option<&mut Models>, tex: &mut ui::UiTex, opts: &options::Options) {
+/// km/h = round(mph·1.609344 + 0.5)), "Preferred Cargo: …" and price. `leaf`: which of how many it is, said when there are more than one.
+fn draw_feature(
+    game: &Game,
+    e: usize,
+    leaf: (usize, usize),
+    time: f32,
+    models: Option<&mut Models>,
+    tex: &mut ui::UiTex,
+    opts: &options::Options,
+) {
     use ui::Face;
     let eng = &game.world.engines[e];
     let (w, h) = (screen_width(), screen_height());
@@ -6246,6 +6271,9 @@ fn draw_feature(game: &Game, e: usize, time: f32, models: Option<&mut Models>, t
     // the lower plate reaches from side to side
     let low = Rect::new(0.0, h - 73.0, w, 73.0);
     ui::plate(tex, low, false);
+    if leaf.1 > 1 {
+        mid(&format!("{} / {}", leaf.0 + 1, leaf.1), w * 0.5, low.y - 14.0, 22.0, Face::Normal);
+    }
     let cell = (w - 48.0) / 3.0;
     for (k, t) in stats.iter().enumerate() {
         mid(t, 24.0 + cell * (k as f32 + 0.5), low.y + 42.0, 22.0, Face::Normal);
@@ -6784,6 +6812,19 @@ fn sell_track(game: &mut Game, p: usize, texts: &mut Vec<(Vec3, String, bool, f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_engines_are_leafed_through() {
+        let (none, left, right, esc) = ([false; 3], [true, false, false], [false, true, false], [false, false, true]);
+        assert_eq!([0, 1, 2].map(|k| leaf(k, 3, true, none)), [Some(1), Some(2), None], "a click");
+        assert_eq!([0, 1, 2].map(|k| leaf(k, 3, false, right)), [Some(1), Some(2), Some(2)]);
+        assert_eq!([0, 1, 2].map(|k| leaf(k, 3, false, left)), [Some(0), Some(0), Some(1)]);
+        assert_eq!([0, 1, 2].map(|k| leaf(k, 3, false, esc)), [None; 3]);
+        assert_eq!(leaf(1, 3, false, none), Some(1));
+        // one alone is as it always was
+        assert_eq!([left, right, none].map(|keys| leaf(0, 1, false, keys)), [Some(0); 3]);
+        assert_eq!((leaf(0, 1, true, none), leaf(0, 1, false, esc)), (None, None));
+    }
 
     /// Moves of the right button: where it goes frame by frame, how far the view turns and whether it was a click.
     #[test]

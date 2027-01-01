@@ -53,6 +53,8 @@ const SHOWN_TICKS: u64 = 120;
 /// The same of a message that is not for the log.
 const BRIEF_TICKS: u64 = 11;
 const MOST_SHOWN: usize = 100;
+/// Most new engines of a year in it; mods bring up to a dozen, and the log has them all.
+const ENGINES_SHOWN: usize = 3;
 
 pub struct Game {
     pub world: World,
@@ -986,9 +988,17 @@ impl Game {
     /// New messages come into the column and old ones leave it: that of a train that
     /// stands still when it moves, at the soonest after its time, or at once when it is gone.
     pub fn tend_column(&mut self) {
+        let mut engines = 0;
         for k in self.told..self.news.len() {
             let train = match self.news_link(k) {
                 Some(crate::events::Link::Train(id)) => Some(*id),
+                Some(crate::events::Link::Engine(_)) => {
+                    engines += 1;
+                    if engines > ENGINES_SHOWN {
+                        continue;
+                    }
+                    None
+                }
                 _ => None,
             };
             self.column.push(Shown { message: k, until: self.ticks + SHOWN_TICKS, train, brief: false });
@@ -1037,6 +1047,14 @@ impl Game {
     /// Does message `k` stand in the column still?
     pub fn in_column(&self, k: usize) -> bool {
         self.column.iter().any(|a| a.message == k)
+    }
+
+    /// Does message `k` still open by itself? As long as it stands in the column; a new engine that had no
+    /// room there, as long as one of those told of before it does.
+    pub fn still_opens(&self, k: usize) -> bool {
+        let engine = |&j: &usize| matches!(self.news_link(j), Some(crate::events::Link::Engine(_)));
+        let before = || (0..k).rev().take_while(engine);
+        self.in_column(k) || engine(&k) && before().count() >= ENGINES_SHOWN && before().any(|j| self.in_column(j))
     }
 
     /// Where message `k` happened.
@@ -7692,11 +7710,15 @@ pub(crate) mod tests {
             };
             uk.links[before..].iter().map(of).collect::<Vec<_>>()
         };
+        uk.tend_column();
         uk.calendar.year = 1834;
         let new = told(&mut uk);
         let sold = uk.engines_for(0).into_iter().map(|e| &uk.world.engines[e]).filter(|e| e.year == 1834);
         assert_eq!(new, sold.map(|e| e.name.clone()).collect::<Vec<_>>());
         assert_eq!(new.len(), 3, "{new:?}");
+        uk.tend_column();
+        let last = uk.news.len() - 3..uk.news.len();
+        assert!(last.clone().all(|k| uk.in_column(k) && uk.still_opens(k)), "three have room in the column");
         uk.rules.off[0].insert(new[2].clone());
         assert_eq!(told(&mut uk), new[..2], "one taken off the list is not");
 
@@ -7783,7 +7805,19 @@ pub(crate) mod tests {
         let told = |g: &Game| g.links.iter().filter(|l| matches!(l.1, crate::events::Link::Engine(_))).count();
         let (before, new) = (told(&g), g.world.engines.iter().filter(|e| e.year == 1952).count());
         g.new_engines();
-        assert!(new > 5 && told(&g) == before + new, "a mod's {new} engines of a year are all told of");
+        assert!(new == 12 && told(&g) == before + new, "a mod's {new} engines of a year are all told of");
+        // three of them in the column, all in the window and in the log
+        g.tend_column();
+        let last = || g.news.len() - new..g.news.len();
+        assert!(last().map(|k| g.in_column(k)).eq((0..new).map(|i| i < 3)));
+        assert!(last().all(|k| g.still_opens(k) && !g.news[k].is_empty()));
+        let stock = |k: usize| match g.news_link(k) {
+            Some(crate::events::Link::Engine(name)) => plain.engines.iter().any(|e| e.name == *name),
+            _ => panic!("no engine"),
+        };
+        assert!(last().map(stock).is_sorted_by(|a, b| a >= b), "the game's own come first");
+        g.column.clear();
+        assert!(!(g.news.len() - new..g.news.len()).any(|k| g.still_opens(k)), "none once they have left the column");
         g.calendar.year = 1950;
         let gp7 = g.world.engines.iter().position(|e| e.name == "Gp7").unwrap();
         assert!(g.engines_for_sale().contains(&gp7) && g.world.engines[gp7].tender.is_some());
