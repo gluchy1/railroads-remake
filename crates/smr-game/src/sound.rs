@@ -523,6 +523,12 @@ impl Sfx {
         Self { scripts, gains: [1.0; 4], screen: None }
     }
 
+    /// Whether a script has its recordings.
+    #[cfg(test)]
+    pub fn has(&self, script: &str) -> bool {
+        self.scripts.contains_key(script)
+    }
+
     /// Plays a script as it is.
     pub fn play(&self, script: &str) {
         let Some((rule, clips)) = self.scripts.get(script) else { return };
