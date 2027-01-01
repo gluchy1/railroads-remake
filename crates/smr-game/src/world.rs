@@ -116,8 +116,10 @@ impl Engine {
         if [crate::steel::LONG, crate::steel::LONG_FREIGHT].contains(&b.len) || (b.len - len).abs() < 0.5 {
             return Some((&self.car, len, back));
         }
-        // bought for an engine of another age, whose cars have another length
-        Some((near(&b.style), b.len, b.back))
+        // bought for an engine of another age, whose cars have another length (an old one gets the cars of
+        // 1900 too, in the length of the first set)
+        let set = near(&b.style);
+        Some((if set == "_v2" && self.car == "_v2" { "_v1" } else { set }, b.len, b.back))
     }
 
     /// An empty car as specified in the engine's data, also for saves without car bodies.
@@ -386,7 +388,7 @@ pub struct CarType {
     pub run_length: f32,
     /// The styles in which a mod or the map has a car of its own here: ours do not take its place.
     pub modded: Vec<String>,
-    /// The styles of engines of a mod that has no car of this kind for them: they pull the game's second.
+    /// The styles of engines of a mod that has no car of this kind for them: they pull one of the game's.
     pub lent: Vec<String>,
 }
 
@@ -398,7 +400,7 @@ impl CarType {
 
     /// The style of the cars of this kind behind `engine`.
     pub(crate) fn behind<'a>(&self, engine: &'a Engine) -> &'a str {
-        if self.lent.contains(&engine.car) { "_v2" } else { &engine.car }
+        if self.lent.contains(&engine.car) { near(&engine.car) } else { &engine.car }
     }
 }
 

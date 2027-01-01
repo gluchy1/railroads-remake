@@ -334,7 +334,7 @@ const RANDOM_VERSION: u32 = 4;
 const VERSIONS: std::ops::RangeInclusive<u32> = SAVE_VERSION..=RANDOM_VERSION;
 
 fn save_version(layout: &Layout) -> u32 {
-    if layout.matched && (layout.land || layout.cities) {
+    if layout.matched && (layout.land || layout.cities) || layout.own_names && layout.size > 0 {
         RANDOM_VERSION
     } else if layout.manhattan || layout.regional {
         SITES_VERSION
@@ -1191,7 +1191,9 @@ impl Game {
             }
         }
         let hauled = kind.and_then(|c| Family::hauled(engine, c.behind(engine), &c.kfm, self.calendar.year)).map(here);
-        if let (Some(f), Some(body)) = (hauled.filter(|f| takes(f.style())), &mut car.body) {
+        // (neither in place of a mod's car of the set it would have had nor of the one ours goes on)
+        let free = |f: &Family| takes(f.style()) && kind.is_some_and(|c| c.takes(c.behind(engine)));
+        if let (Some(f), Some(body)) = (hauled.filter(free), &mut car.body) {
             body.style = f.style().to_string();
             if f.is_first() {
                 body.height = Family::height_of_goods(engine);
@@ -3047,7 +3049,7 @@ impl Game {
                 continue;
             }
             // on Hard it stays strict, and the player is told
-            let told = !gives_in && t.stuck == 6 * crate::train::STUCK_TICKS;
+            let told = !gives_in && t.stuck == 6 * crate::train::STUCK_TICKS && t.strict && t.table.hope && crate::ways::smart();
             if t.stuck >= crate::train::STUCK_TICKS && (t.strict && gives_in || t.stuck == crate::train::STUCK_TICKS || told) {
                 if t.strict && gives_in {
                     t.stuck = 0;
