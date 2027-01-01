@@ -351,7 +351,7 @@ pub async fn new_game(install: &Path, tex: &mut ui::UiTex, seed: u32) -> Option<
             }
             ui::check(tex, *r, label, *on, idle);
         }
-        let more = under(2.0, 674.0, 110.0, 19.0);
+        let more = Rect { x: (ox + 2.0).max(2.0), ..under(2.0, 674.0, 110.0, 19.0) };
         ui::button(more, "Player Maps...", idle);
         // what the game goes by (ours)
         let change = under(282.0 + 162.0 - 84.0, 556.0, 84.0, 19.0);
