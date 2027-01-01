@@ -2537,6 +2537,20 @@ mod tests {
         assert_eq!(style("Coal_Car.kfm", &Engine { car: "_TGV".into(), ..e.clone() }, 1985), "_TGV");
         game.world.car_types[2].lent = vec!["_bnsf".into()];
         assert_eq!(game.new_car(&bnsf, 2).body.unwrap().style, "_freight_1950");
+        // on another engine the game's own car is still that of the first set, by its length
+        let mut new = Engine { original_cars: true, car_lens: vec![211.0; 3], car_backs: vec![-105.5; 3], ..e.clone() };
+        game.world.car_types[2].kfm = "Goods_Car.kfm".into();
+        let mut first = game.new_car(&old, 2);
+        assert_eq!(first.body.as_ref().unwrap().style, "_freight_1900");
+        first.body.as_mut().unwrap().len = 180.0;
+        assert_eq!(new.original(&first).map(|o| o.0), Some("_v1"));
+        new.car = "_v1".into();
+        first.body.as_mut().unwrap().len = 215.0;
+        assert_eq!(new.original(&first).map(|o| o.0), Some("_v2"));
+        // a mod's car of the first set stays too
+        game.world.car_types[2].modded = vec!["_v1".into()];
+        assert_eq!(game.new_car(&old, 2).body.unwrap().style, "_v1");
+        game.world.car_types[2].modded.clear();
         let short = game.new_car(&e, 2);
         game.rules.long_passenger_cars = true;
         let old = game.new_car(&e, 2);

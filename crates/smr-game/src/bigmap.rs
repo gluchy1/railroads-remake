@@ -132,6 +132,7 @@ pub fn add_cities(world: &mut World, install: &Path, rng: &mut Lcg) {
     let grid = world.grid as i64;
     let below = |rng: &mut Lcg, n: usize| ((rng.next() as f32 * n as f32 / 32768.0) as usize).min(n.saturating_sub(1));
     for _ in 0..wanted {
+        towns.retain(|t| !world.cities.iter().any(|c| c.tag.eq_ignore_ascii_case(&t.1) || c.name.eq_ignore_ascii_case(&t.0)));
         if names.is_empty() && towns.is_empty() {
             break;
         }
@@ -164,7 +165,6 @@ pub fn add_cities(world: &mut World, install: &Path, rng: &mut Lcg) {
             1..=3 => 1,
             _ => 0,
         };
-        towns.retain(|t| !world.cities.iter().any(|c| c.tag.eq_ignore_ascii_case(&t.1) || c.name.eq_ignore_ascii_case(&t.0)));
         let far = |t: &(String, String, [f32; 2])| (t.2[0] * k - pos[0]).hypot(t.2[1] * k - pos[1]);
         let nearest = (0..towns.len()).min_by(|&a, &b| far(&towns[a]).total_cmp(&far(&towns[b])));
         // one that the map has under another spelling gives way to the next (the draws stay as they were)
