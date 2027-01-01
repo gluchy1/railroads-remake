@@ -4917,6 +4917,8 @@ impl Models {
                 .chain([&mid, &s])
                 .fold(k ^ p.owner as u64, |k, v| (k ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3))
         });
+        let long = game.has_long_cars();
+        let key = (key ^ u64::from(long)).wrapping_mul(0x100_0000_01b3);
         let platforms: Vec<usize> = (0..game.net.stations.len()).flat_map(|s| game.net.station_tracks(s)).collect();
         let key = platforms.iter().fold(key, |k, &p| (k ^ p as u64).wrapping_mul(0x100_0000_01b3));
         if key == self.track_key {
@@ -4930,7 +4932,8 @@ impl Models {
         }
         for (p, piece) in game.net.pieces.iter().enumerate() {
             let platform = platforms.contains(&p);
-            let k = piece_key(&piece.curve, &piece.spans, platform);
+            let bridge = piece.spans.iter().any(|s| s.kind == smr_game::structures::Kind::Bridge);
+            let k = piece_key(&piece.curve, &piece.spans, platform) ^ u64::from(long && bridge);
             let m = old.get_mut(&k).and_then(Vec::pop).unwrap_or_else(|| self.piece_models(game, &piece.curve, &piece.spans, platform));
             self.track.push((k, m));
         }
@@ -4960,6 +4963,8 @@ impl Models {
             // rails follow the curve in tunnels, elsewhere they rest on the ground
             (v3(p) + vec3(-yaw.sin() * y, yaw.cos() * y, z), yaw)
         };
+        let bridged = spans.iter().any(|s| s.kind == Kind::Bridge);
+        let reach = (bridged && game.has_long_cars()).then(|| smr_game::wide_bridge::Reach::of(curve));
         // copies of the rail model end to end; one that starts on a bridge has no gravel bed
         //
         let on = |s: f32| spans.iter().find(|p| (p.start..=p.start + structures.span_len(p)).contains(&s)).map(|p| p.kind);
@@ -4975,6 +4980,12 @@ impl Models {
             for span in spans {
                 let out = if span.kind == Kind::Tunnel { &mut tunnels } else { &mut bridges };
                 let ty = &structures.types(span.kind)[span.ty];
+                // (wider in a sharp curve if there are long cars)
+                let wide = reach.as_ref().filter(|_| span.kind == Kind::Bridge).and_then(|r| {
+                    let models = span.pieces.iter().map(|&k| &ty.list(span.side)[k].model);
+                    let free = models.map(|m| self.cache.free_beside(&self.assets, m)).fold(f32::MAX, f32::min);
+                    r.is_near(free).then_some((r, free))
+                });
                 let mut off = span.start;
                 for &k in &span.pieces {
                     let def = &ty.list(span.side)[k];
@@ -4982,10 +4993,12 @@ impl Models {
                     off += len;
                     let place = |f: f32, y: f32, z: f32| {
                         let (p, yaw) = at(start + f * len);
+                        let y = wide.map_or(y, |(r, free)| r.moved(start + f * len, y, free));
                         (v3(p) + vec3(-yaw.sin() * y, yaw.cos() * y, z), yaw)
                     };
                     let Some(model) = (if second { def.model2.as_ref() } else { Some(&def.model) }) else { continue };
-                    self.cache.bend(&self.assets, model, len - 0.01, &|_| true, &place, out);
+                    let finer = wide.is_some().then(|| self.cache.finer(&self.assets, model));
+                    self.cache.bend(&self.assets, finer.as_ref().unwrap_or(model), len - 0.01, &|_| true, &place, out);
                 }
             }
         }
@@ -4994,7 +5007,7 @@ impl Models {
 
     /// Models of the planned track, rebuilt when the plan changes.
     fn sync_ghost(&mut self, game: &Game, plan: &[(smr_game::network::Curve, Vec<smr_game::structures::Span>)]) {
-        let key = plan_key(plan);
+        let key = plan_key(plan) ^ u64::from(game.has_long_cars());
         if key == self.ghost_key {
             return;
         }
