@@ -501,16 +501,20 @@ impl Game {
             }
         }
         self.ai_prices_tick();
-        self.ai_auction_tick();
         self.ai_guard_tick();
-        if self.rules.pace > 0.0
-            && let Some(p) = self.ai_gate()
-        {
-            self.ai_slush(p);
-            crate::tally::turn(p);
-            let actor = std::mem::replace(&mut self.actor, p);
-            self.drawing(Draws::Rival(p), |g| g.ai_step(p));
-            self.actor = actor;
+        // one after another, each with its bid before its turn: what comes back to one that
+        // is outbid by a later one it has only at its next turn
+        let turn = if self.rules.pace > 0.0 { self.ai_gate() } else { None };
+        let mut busy = false;
+        for p in 0..self.players.len() {
+            self.ai_auction_tick(p, &mut busy);
+            if turn == Some(p) {
+                self.ai_slush(p);
+                crate::tally::turn(p);
+                let actor = std::mem::replace(&mut self.actor, p);
+                self.drawing(Draws::Rival(p), |g| g.ai_step(p));
+                self.actor = actor;
+            }
         }
     }
 
@@ -2339,68 +2343,65 @@ impl Game {
         4 + self.drawing(Draws::Rival(p), |g| g.rand_int((most - 4).max(0) as u32)) as u64
     }
 
-    /// Rivals in the running auction: an industry is worth (rand(25) + 10)·10 000 to them (1.1;
+    /// Rival `p` in the running auction: an industry is worth (rand(25) + 10)·10 000 to them (1.1;
     /// rand(15) before) and a patent (rand(19) + 6)·10 000, never more than half the cash, nor
     /// anything below 150 000; the asked price while nobody has bid (1.1), then +50 000, or +10 000
     /// when that does not fit. Only railroads with a train take part.
-    fn ai_auction_tick(&mut self) {
+    /// `busy` says that one of them has worked out a patent in this tick.
+    fn ai_auction_tick(&mut self, p: usize, busy: &mut bool) {
         if self.auction.is_none() {
-            self.players.iter_mut().for_each(|p| p.ai_state.bidding = None);
+            self.players[p].ai_state.bidding = None;
         }
         if !self.rules.bidding || self.rules.pace == 0.0 {
             return;
         }
-        let mut busy = false;
-        for p in 1..self.players.len() {
-            if !self.players[p].ai || self.players[p].out || !self.trains.iter().any(|t| t.owner == p) {
-                continue;
-            }
-            let Some(a) = self.auction.clone() else {
-                self.ai_offer_industry(p);
-                continue;
-            };
-            let leader = a.led.then_some(a.leader);
-            // (ours: one of them a tick works out a patent, which takes a while)
-            if self.players[p].ai_state.bidding.is_none() && a.patent.is_some() && self.clever_for(p) && std::mem::replace(&mut busy, true)
-            {
-                continue;
-            }
-            let mut b = match self.players[p].ai_state.bidding.take() {
-                Some(b) if b.leader != leader => Bidding { delay: self.bid_delay(p, a.ticks), leader, ..b },
-                Some(b) => b,
-                None => {
-                    let draw = |g: &mut Self, n: u32| g.drawing(Draws::Rival(p), |g| g.rand_int(n)) as i64;
-                    let value = match a.patent {
-                        // ours: what it brings, give or take a tenth
-                        _ if self.clever_for(p) => {
-                            let near = 0.9 + 0.02 * draw(self, 11) as f32;
-                            (self.auction_worth(p, &a) * near) as i64 / 10_000 * 10_000
-                        }
-                        Some(_) => (draw(self, 19) + 6) * 10_000,
-                        None => (draw(self, 25) + 10) * 10_000,
-                    };
-                    // (a bid that is there already is news to it at its next turn)
-                    Bidding { value, delay: self.bid_delay(p, a.ticks), leader: None }
-                }
-            };
-            let cash = self.players[p].cash;
-            // (ours: more of it for works its own trains call at)
-            let part = if a.patent.is_none() && self.clever_for(p) && self.calls_at_industry(p, a.industry) { 0.7 } else { 0.5 };
-            let cap = b.value.min(if cash >= 150_000 { (cash as f32 * part) as i64 } else { 0 });
-            let ready = leader != Some(p) && a.bid < b.value && b.delay < self.ticks.saturating_sub(a.since);
-            let step = match leader {
-                None => (a.bid <= cap).then_some(10_000),
-                Some(_) => [50_000, 10_000].into_iter().find(|s| a.bid + s <= cap),
-            };
-            if ready && let Some(step) = step {
-                let actor = std::mem::replace(&mut self.actor, p);
-                let _ = self.raise_bid(step);
-                self.actor = actor;
-                let clock = self.auction.as_ref().map_or(a.ticks, |a| a.ticks);
-                (b.leader, b.delay) = (Some(p), self.bid_delay(p, clock));
-            }
-            self.players[p].ai_state.bidding = Some(b);
+        if p == 0 || !self.players[p].ai || self.players[p].out || !self.trains.iter().any(|t| t.owner == p) {
+            return;
         }
+        let Some(a) = self.auction.clone() else {
+            self.ai_offer_industry(p);
+            return;
+        };
+        let leader = a.led.then_some(a.leader);
+        // (ours: one of them a tick works out a patent, which takes a while)
+        if self.players[p].ai_state.bidding.is_none() && a.patent.is_some() && self.clever_for(p) && std::mem::replace(busy, true) {
+            return;
+        }
+        let mut b = match self.players[p].ai_state.bidding.take() {
+            Some(b) if b.leader != leader => Bidding { delay: self.bid_delay(p, a.ticks), leader, ..b },
+            Some(b) => b,
+            None => {
+                let draw = |g: &mut Self, n: u32| g.drawing(Draws::Rival(p), |g| g.rand_int(n)) as i64;
+                let value = match a.patent {
+                    // ours: what it brings, give or take a tenth
+                    _ if self.clever_for(p) => {
+                        let near = 0.9 + 0.02 * draw(self, 11) as f32;
+                        (self.auction_worth(p, &a) * near) as i64 / 10_000 * 10_000
+                    }
+                    Some(_) => (draw(self, 19) + 6) * 10_000,
+                    None => (draw(self, 25) + 10) * 10_000,
+                };
+                // (a bid that is there already is news to it at its next turn)
+                Bidding { value, delay: self.bid_delay(p, a.ticks), leader: None }
+            }
+        };
+        let cash = self.players[p].cash;
+        // (ours: more of it for works its own trains call at)
+        let part = if a.patent.is_none() && self.clever_for(p) && self.calls_at_industry(p, a.industry) { 0.7 } else { 0.5 };
+        let cap = b.value.min(if cash >= 150_000 { (cash as f32 * part) as i64 } else { 0 });
+        let ready = leader != Some(p) && a.bid < b.value && b.delay < self.ticks.saturating_sub(a.since);
+        let step = match leader {
+            None => (a.bid <= cap).then_some(10_000),
+            Some(_) => [50_000, 10_000].into_iter().find(|s| a.bid + s <= cap),
+        };
+        if ready && let Some(step) = step {
+            let actor = std::mem::replace(&mut self.actor, p);
+            let _ = self.raise_bid(step);
+            self.actor = actor;
+            let clock = self.auction.as_ref().map_or(a.ticks, |a| a.ticks);
+            (b.leader, b.delay) = (Some(p), self.bid_delay(p, clock));
+        }
+        self.players[p].ai_state.bidding = Some(b);
     }
 
     /// With no auction running a rich rival starts one now and then (of 1.1), in the
@@ -2476,31 +2477,31 @@ mod tests {
         g.actor = 0;
         (g.players[1].cash, g.players[1].robber) = (2_000_000, 4);
         g.auction = Some(crate::game::Auction { industry: 0, bid: 10_000, leader: 0, ticks: 120, patent: None, led: true, since: 0 });
-        g.ai_auction_tick();
+        g.ai_auction_tick(1, &mut false);
         let b = g.players[1].ai_state.bidding.clone().unwrap();
         assert!((100_000..=350_000).contains(&b.value) && b.leader.is_none());
         // the bid that is there already is news to it at its next turn; it waits
         // 29 rounds, a fifth fewer per point of skill: at most 36 ticks
-        g.ai_auction_tick();
+        g.ai_auction_tick(1, &mut false);
         let b = g.players[1].ai_state.bidding.clone().unwrap();
         assert!((4..=37).contains(&b.delay) && b.leader == Some(0));
         g.ticks = b.delay;
-        g.ai_auction_tick();
+        g.ai_auction_tick(1, &mut false);
         assert_eq!(g.auction.as_ref().unwrap().leader, 0);
         g.ticks += 1;
-        g.ai_auction_tick();
+        g.ai_auction_tick(1, &mut false);
         let a = g.auction.clone().unwrap();
         assert_eq!((a.leader, a.bid, a.since), (1, 60_000, g.ticks));
         // its own bid is no news: the wait after it is drawn at once
         let own = g.players[1].ai_state.bidding.clone().unwrap();
         assert_eq!((own.value, own.leader), (b.value, Some(1)));
         g.ticks += 1;
-        g.ai_auction_tick();
+        g.ai_auction_tick(1, &mut false);
         assert_eq!(g.players[1].ai_state.bidding.as_ref().unwrap().delay, own.delay);
         // where nobody has bid yet it takes the asked price
         g.auction = Some(crate::game::Auction { industry: 0, bid: 50_000, leader: 0, ticks: 120, patent: Some(0), led: false, since: 0 });
         g.ticks += 40;
-        g.ai_auction_tick();
+        g.ai_auction_tick(1, &mut false);
         assert_eq!(g.auction.as_ref().map(|a| (a.led, a.leader, a.bid)), Some((true, 1, 50_000)));
     }
 
@@ -2520,6 +2521,43 @@ mod tests {
             g.ai_work(1, super::Job::Upgrade(0));
             assert_eq!((g.net.stations[0].size > size, g.players[1].cash < 0), (debt, debt));
         }
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn an_outbid_rival_has_its_money_back_only_at_its_next_turn() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(2);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train(0, 1, &[]).unwrap();
+        g.actor = 0;
+        // the second one only needs a train to bid
+        let mut train = g.trains[0].clone();
+        train.owner = 2;
+        g.trains.push(train);
+        for p in 1..3 {
+            let s = &mut g.players[p].ai_state;
+            (s.started, s.paused, s.rest, s.review, s.stock_review) = (true, None, 0, 10_000, 10_000);
+        }
+        (g.ticks, g.ai_turn, g.ai_last) = (100, 1, 0);
+        // the first one saves up, and its own bid is all it lacks
+        (g.players[1].cash, g.players[1].last_row[0]) = (900_000, 1_000_000);
+        g.players[1].ai_state.job = Some(super::Job::Save(Some(90), 920_000));
+        g.auction = Some(crate::game::Auction { industry: 0, bid: 80_000, leader: 1, ticks: 60, patent: None, led: true, since: 0 });
+        g.players[2].cash = 2_000_000;
+        g.players[2].ai_state.bidding = Some(super::Bidding { value: 300_000, delay: 4, leader: Some(1) });
+        g.ai_tick();
+        assert_eq!(g.auction.as_ref().unwrap().leader, 2);
+        assert_eq!(g.players[1].cash, 980_000);
+        assert!(matches!(g.players[1].ai_state.job, Some(super::Job::Save(..))), "it saw the money too early");
+        // (nobody bids any more)
+        g.auction = None;
+        g.ticks += 30;
+        (g.ai_turn, g.ai_last) = (1, 0);
+        g.ai_tick();
+        assert_eq!(g.players[1].ai_state.job, None);
     }
 
     #[test]
