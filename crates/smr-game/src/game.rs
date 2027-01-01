@@ -204,6 +204,9 @@ struct SaveFile {
     net: Network,
     players: Vec<crate::players::Player>,
     trains: Vec<Train>,
+    /// `Game::turns`, by the places of the trains in the list above.
+    #[serde(default)]
+    turns: Vec<Vec<usize>>,
     calendar: Calendar,
     producers: Vec<Producer>,
     markets: Vec<crate::economy::Market>,
@@ -608,6 +611,7 @@ impl Game {
             net: self.net.clone(),
             players: self.players.clone(),
             trains: self.trains.clone(),
+            turns: self.turns.iter().map(|l| l.iter().filter_map(|&id| self.trains.iter().position(|t| t.id == id)).collect()).collect(),
             calendar: self.calendar,
             producers: self.producers.clone(),
             markets: self.markets.clone(),
@@ -724,6 +728,8 @@ impl Game {
         g.players = f.players;
         g.players.iter_mut().for_each(|p| p.add_up());
         g.trains = f.trains;
+        // (they have new numbers now)
+        g.turns = f.turns.iter().map(|l| l.iter().filter_map(|&i| g.trains.get(i)).map(|t| t.id).collect()).collect();
         // (one moved to another route for money had the number of the first until now)
         for i in 1..g.trains.len() {
             let t = &g.trains[i];
@@ -1623,11 +1629,46 @@ impl Game {
     pub fn build_track_cut(&mut self, p: usize, s: f32, to: Target) -> Result<NodeId> {
         let q = self.quote_cut(p, s, to)?;
         ensure!(q.total <= self.players[self.actor].cash, "Not enough cash ({} needed)", money(q.total));
+        self.may_lay(to, &q)?;
+        // the halves of a bend run a little beside it: where the line ends on one it is cut right there
+        let end = match to {
+            Target::Piece(k, x) if k == p => {
+                ensure!((x - s).abs() >= 2.0, "End must differ from the start");
+                let c = &self.net.pieces[p].curve;
+                Some((c.point_at(x), c.heading(c.t_at(x))))
+            }
+            _ => None,
+        };
         let new = self.net.pieces.len();
         let n = self.split_track(p, s)?;
-        let n = self.lay_quoted(n, after_cut(to, p, s, new), &q, None)?;
+        let to = match (after_cut(to, p, s, new), end) {
+            (Target::Piece(half, _), Some((at, h))) => {
+                let c = &self.net.pieces[half].curve;
+                let x = crate::network::closest_arc(c, [at[0], at[1]]).0.clamp(1.0, c.length - 1.0);
+                let (node, _) = self.cut_piece(half, x, Some((at, h)))?;
+                self.auto_signals();
+                Target::Node(node)
+            }
+            (to, _) => to,
+        };
+        let n = self.lay_quoted(n, to, &q, None)?;
         self.drop_station_signals();
         Ok(n)
+    }
+
+    /// Whether track priced as `q` may end at `to`: asked before any track is cut, so that what is
+    /// refused changes nothing.
+    fn may_lay(&self, to: Target, q: &Quote) -> Result<()> {
+        match to {
+            Target::Node(n) => self.check_node_owner(n)?,
+            Target::Piece(p, s) => {
+                let k = &self.net.pieces[p];
+                ensure!(k.owner == self.actor, "That track belongs to another railroad");
+                ensure!(s >= 1.0 && s <= k.curve.length - 1.0, "Too close to the end of the track");
+            }
+            Target::Point(_) | Target::At(..) | Target::Turned(..) => {}
+        }
+        self.check_through(q)
     }
 
     /// Lay track that was allowed and priced as `asked` before the track at its ends was cut. The cut
@@ -1636,7 +1677,6 @@ impl Game {
         let to = self.resolve_target(to)?;
         self.net.builder = self.actor;
         let q = asked.clone();
-        self.check_through(&q)?;
         let double = share.is_some();
         self.lay(from, to, q, share.unwrap_or_else(|| Quote::shares(std::slice::from_ref(asked), self.actor != 0)), double)
     }
@@ -2042,18 +2082,18 @@ impl Game {
     /// Split a track piece at arc length `s` for a junction (free); trains on it keep going.
     pub fn split_track(&mut self, piece: usize, s: f32) -> Result<NodeId> {
         ensure!(self.net.pieces[piece].owner == self.actor, "That is not your track");
-        let (node, _) = self.cut_piece(piece, s)?;
+        let (node, _) = self.cut_piece(piece, s, None)?;
         self.auto_signals();
         Ok(node)
     }
 
     /// Split piece `p` at arc length `s`, with the ground under both halves and the trains on it. The
     /// ground changes as far as the rails reach, made before the bridges are found anew: the first
-    /// half has those of the whole piece then, the second none.
-    fn cut_piece(&mut self, p: usize, s: f32) -> Result<(NodeId, usize)> {
+    /// half has those of the whole piece then, the second none. `at`: as for `Network::split_at`.
+    fn cut_piece(&mut self, p: usize, s: f32, at: Option<([f32; 3], f32)>) -> Result<(NodeId, usize)> {
         let k = &self.net.pieces[p];
         let bridges = self.world.structures.bridged(&k.spans, k.curve.length);
-        let (node, new) = self.net.split(&self.world, p, s, self.calendar.year)?;
+        let (node, new) = self.net.split_at(&self.world, p, s, at, self.calendar.year)?;
         for (q, bridges) in [(p, &bridges[..]), (new, &[])] {
             let curve = &self.net.pieces[q].curve;
             let samples = crate::structures::sample(&self.world, &self.world.structures, curve);
@@ -2088,6 +2128,7 @@ impl Game {
             // validate before splitting the piece
             let q = self.quote(from, to)?;
             ensure!(q.total <= self.players[self.actor].cash, "Not enough cash ({} needed)", money(q.total));
+            self.may_lay(to, &q)?;
             return self.lay_quoted(from, to, &q, share);
         }
         let to = self.resolve_target(to)?;
@@ -2187,10 +2228,11 @@ impl Game {
         }
         let q = quote(self, to)?;
         ensure!(q.total <= self.players[self.actor].cash, "Not enough cash ({} needed)", money(q.total));
+        self.may_lay(to, &q)?;
         let to = self.resolve_target(to)?;
         self.net.builder = self.actor;
-        let q = quote(self, to)?;
-        self.check_through(&q)?;
+        // (the cut changes the ground a little: what was allowed before it is laid all the same)
+        let q = quote(self, to).unwrap_or(q);
         self.lay_free(to, q, share, joins)
     }
 
@@ -2843,7 +2885,7 @@ impl Game {
             if self.net.nodes[b].pieces.len() >= 2 {
                 self.net.nodes[b].signal = true;
             }
-        } else if let Ok((m, _)) = self.cut_piece(p, cut) {
+        } else if let Ok((m, _)) = self.cut_piece(p, cut, None) {
             self.net.nodes[m].signal = true;
         }
     }
@@ -3109,7 +3151,7 @@ impl Game {
         } else if s >= len {
             b
         } else {
-            self.cut_piece(p, s)?.0
+            self.cut_piece(p, s, None)?.0
         };
         self.net.nodes[node].signal = true;
         self.blocks = self.net.blocks();
@@ -4350,6 +4392,30 @@ pub(crate) mod tests {
         g.let_go(0);
         g.list_again(&mut lists, 0);
         assert_eq!(lists, g.block_lists());
+    }
+
+    /// Who goes first in a block is the same in a game that is loaded.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_save_keeps_the_turns_of_the_trains() {
+        let (mut g, _) = line_of_three();
+        for _ in 0..3 {
+            g.buy_train(0, 1, &[]).unwrap();
+        }
+        let of =
+            |g: &Game| g.turns.iter().map(|l| l.iter().map(|id| g.trains.iter().position(|t| t.id == *id).unwrap()).collect()).collect();
+        g.turns = vec![vec![2, 0], vec![1, 2, 0]].into_iter().map(|l: Vec<usize>| l.iter().map(|&i| g.trains[i].id).collect()).collect();
+        let path = std::env::current_exe().unwrap().with_file_name(format!("turns-{}.json", std::process::id()));
+        g.save_game(&path).unwrap();
+        let back = Game::load_game(World::load_us_east(&install_dir()).unwrap(), &path).unwrap();
+        let (was, now): (Vec<Vec<usize>>, Vec<Vec<usize>>) = (of(&g), of(&back));
+        assert_eq!((was.len(), &was), (2, &now));
+        // a save made before has none
+        let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("turns").unwrap();
+        std::fs::write(&path, old.to_string()).unwrap();
+        assert!(Game::load_game(World::load_us_east(&install_dir()).unwrap(), &path).unwrap().turns.is_empty());
+        std::fs::remove_file(path).unwrap();
     }
 
     /// A train that only unloads keeps its turn in the lists of its blocks until it moves, arrives or
@@ -5979,6 +6045,51 @@ pub(crate) mod tests {
             let ends = |c: &crate::network::Curve| (c.point(0.0), c.heading(0.0), c.point(1.0), c.heading(1.0), c.length);
             assert_eq!(ends(laid), ends(&shown.plan.last().unwrap().curve), "{s} to {to}");
         }
+    }
+
+    /// A bend cut at both ends of a new line: its halves run a little beside it, but the line still ends
+    /// on the track, where it was shown. What is refused cuts nothing.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_line_back_onto_its_own_bend_meets_it() {
+        if !install_dir().exists() {
+            return;
+        }
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.players[0].cash = 100_000_000;
+        let (from, d) = g.dry_line(4000.0).unwrap();
+        let n = g.build_track_free(from, Target::Point([from[0] + d[0] * 500.0, from[1] + d[1] * 500.0])).unwrap();
+        let (at, h) = (g.net.nodes[n].pos, d[1].atan2(d[0]) + 0.7);
+        g.build_track(n, Target::Point([at[0] + h.cos() * 3000.0, at[1] + h.sin() * 3000.0])).unwrap();
+        let (bend, long) = (g.net.pieces.len() - 1, g.net.pieces.last().unwrap().curve.length);
+        let path = std::env::current_exe().unwrap().with_file_name(format!("bend-{}.json", std::process::id()));
+        g.save_game(&path).unwrap();
+        let again = || Game::load_game(World::load_us_east(&install_dir()).unwrap(), &path).unwrap();
+        let mut laid = 0;
+        for (s, to) in [(0.3, 0.7), (0.7, 0.3), (0.2, 0.9), (0.9, 0.2), (0.4, 0.95), (0.6, 0.05)].map(|(s, to)| (s * long, to * long)) {
+            let mut g = again();
+            let to = Target::Piece(bend, to);
+            let Ok(shown) = g.quote_cut(bend, s, to) else { continue };
+            let end = g.net.place_of(to);
+            g.build_track_cut(bend, s, to).unwrap();
+            let problems = crate::health::check(&g);
+            assert!(problems.is_empty(), "{s} to {to:?}: {}", problems[0].what);
+            let (new, shown) = (g.net.pieces.last().unwrap(), shown.plan.last().unwrap());
+            assert_eq!(new.curve.point(1.0), shown.curve.point(1.0));
+            let node = g.net.nodes[new.b].pos;
+            assert!((node[0] - end[0]).hypot(node[1] - end[1]) < 0.1, "{node:?} {end:?}");
+            laid += 1;
+        }
+        assert!(laid > 1, "{laid} laid");
+        // onto track that is not ours
+        let mut g = again();
+        g.net.pieces[0].owner = 1;
+        let (had, ground) = (g.net.pieces.len(), g.terrain_dirty);
+        let to = Target::Piece(0, 250.0);
+        assert!(g.build_track_cut(bend, long * 0.5, to).is_err());
+        assert!(g.build_track(g.net.pieces[bend].b, to).is_err());
+        assert_eq!((g.net.pieces.len(), g.terrain_dirty), (had, ground), "nothing is cut");
+        std::fs::remove_file(path).unwrap();
     }
 
     /// New track between stations gets a signal 750 out where there is room for one.
