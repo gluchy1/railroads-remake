@@ -1152,6 +1152,12 @@ pub fn update(opts: &mut Options, mouse: Vec2) -> Outcome {
     Outcome::Stay
 }
 
+/// Shows the section with the mods.
+pub fn open_mods() {
+    look_for_mods();
+    UI.set(State { tab: MODS, top: 0, ..UI.get() });
+}
+
 /// `--options-tab N`: the section a picture shows, and `--options-list N` the list let down.
 pub fn show_tab(o: &Options, tab: usize, open: Option<usize>) {
     let open = open.filter(|_| tab < KEYBOARD);

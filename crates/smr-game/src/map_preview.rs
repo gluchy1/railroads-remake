@@ -22,8 +22,9 @@ use std::time::Instant;
 
 /// Pixels along the picture, two for each it is shown with at the usual size of the window.
 const SIDE: u32 = 1034;
-/// Seconds of a frame that may go into it.
-const SHARE: f32 = 0.008;
+/// Seconds of a frame that may go into it. Where the rest of a frame takes longer it is as much as that,
+/// up to the second number: with a slow card the picture would be minutes away.
+const SHARE: [f32; 2] = [0.008, 0.1];
 /// The least level of a city with a large dot.
 const LARGE: u32 = 2;
 
@@ -239,6 +240,8 @@ enum Work {
 pub struct Preview {
     /// What is being made, and what tells it to stop.
     pending: Option<(Key, Arc<AtomicBool>, Work)>,
+    /// When it was asked for, when its land was worked out, and when the last frame was done with it.
+    times: Option<[Instant; 3]>,
     cache: Vec<(Key, Option<Picture>)>,
     /// What was shown last.
     last: Option<Key>,
@@ -263,13 +266,18 @@ impl Preview {
     fn work(&mut self, install: &Path) {
         let Some((key, stop, mut work)) = self.pending.take() else { return };
         let began = Instant::now();
+        let [asked, mut ready, before] = self.times.unwrap_or([began; 3]);
+        let share = began.duration_since(before).as_secs_f32().clamp(SHARE[0], SHARE[1]);
         let done = loop {
             work = match work {
                 Work::Beside(told) => match told.try_recv() {
                     Err(TryRecvError::Empty) => break Err(Work::Beside(told)),
                     Err(e) => break Ok(Err(e.into())),
                     Ok(Err(e)) => break Ok(Err(e)),
-                    Ok(Ok(survey)) => Work::Here(Box::new(Making { survey, land: None, houses: Vec::new() })),
+                    Ok(Ok(survey)) => {
+                        ready = Instant::now();
+                        Work::Here(Box::new(Making { survey, land: None, houses: Vec::new() }))
+                    }
                 },
                 Work::Here(mut making) => match making.step(install, &mut self.models) {
                     Ok(Some(picture)) => break Ok(Ok(picture)),
@@ -277,13 +285,16 @@ impl Preview {
                     Err(e) => break Ok(Err(e)),
                 },
             };
-            if began.elapsed().as_secs_f32() > SHARE {
+            if began.elapsed().as_secs_f32() > share {
                 break Err(work);
             }
         };
+        self.times = Some([asked, ready, Instant::now()]);
         match done {
             Err(work) => self.pending = Some((key, stop, work)),
             Ok(made) => {
+                let [land, all] = [ready, Instant::now()].map(|t| t.duration_since(asked).as_secs_f32());
+                eprintln!("preview of {}: {all:.1} s, {land:.1} of them for its land", key.0);
                 let picture = made.map_err(|e| eprintln!("Preview of {}: {e:#}", key.0)).ok();
                 // Three sizes with both choices of city placement.
                 if self.cache.len() == 6 {
@@ -324,6 +335,7 @@ impl Preview {
             let at_hand = self.models.as_ref().map(|m| m.source.clone());
             DESK.put(Wish { install: install.to_owned(), key: key.clone(), at_hand, widest: widest(), stop: stop.clone(), tell });
             self.pending = Some((key, stop, Work::Beside(told)));
+            self.times = Some([Instant::now(); 3]);
         }
         let last = self.last.as_ref().filter(|k| k.0 == folder && hit.is_none());
         let last = last.and_then(|k| self.cache.iter().find(|c| c.0 == *k)?.1.as_ref());
@@ -333,9 +345,13 @@ impl Preview {
             draw_texture_ex(t, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(r.size()), ..Default::default() });
         } else {
             draw_rectangle(r.x, r.y, r.w, r.h, ui::DARK);
-            let message = if hit.is_some() { "Preview unavailable" } else { "Drawing map..." };
-            ui::bright(message, ui::middle(message, 14., Face::Bold, r.x, r.w), r.y + r.h * 0.5);
         }
+        // over another picture too: it is not the map that will be played
+        let message = if hit.is_some() { "Preview unavailable" } else { "Drawing map..." };
+        let (x, y) = (ui::middle(message, 14., Face::Bold, r.x, r.w), r.y + r.h * 0.5);
+        let plate = Rect::new(x - 12., y - 18., ui::said(message, 14., Face::Bold) + 24., 27.);
+        draw_rectangle(plate.x, plate.y, plate.w, plate.h, ui::DARK);
+        ui::bright(message, x, y);
         hit.is_some()
     }
 }
