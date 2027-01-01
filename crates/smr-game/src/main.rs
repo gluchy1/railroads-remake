@@ -4130,9 +4130,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             next_frame().await;
             let (mut k, mut since) = (0, get_time());
             loop {
-                let on = is_mouse_button_pressed(MouseButton::Left)
-                    || [KeyCode::Space, KeyCode::Enter, KeyCode::KpEnter].into_iter().any(is_key_pressed);
-                let Some(to) = leaf(k, new.len(), on, [KeyCode::Left, KeyCode::Right, KeyCode::Escape].map(is_key_pressed)) else { break };
+                let at = is_mouse_button_pressed(MouseButton::Left).then(|| Vec2::from(mouse_position()));
+                let buttons = (new.len() > 1).then(|| leaf_strip(new.len()).1);
+                let (beside, pushed) = leaf_click(buttons, at);
+                let on = beside || [KeyCode::Space, KeyCode::Enter, KeyCode::KpEnter].into_iter().any(is_key_pressed);
+                let keys = [KeyCode::Left, KeyCode::Right, KeyCode::Escape].map(is_key_pressed);
+                let Some(to) = leaf(k, new.len(), on, std::array::from_fn(|i| keys[i] || pushed[i])) else { break };
                 if to != k {
                     (k, since) = (to, get_time());
                 }
@@ -6225,7 +6228,7 @@ fn owner_tint(owner: usize) -> Vec3 {
 }
 
 /// Which of `n` new engines comes after the `k`-th, or none any more: a click, Space or Enter (`on`) goes on and from
-/// the last one out, the keys Left and Right go back and on, Esc leaves them all.
+/// the last one out, the keys Left and Right and the buttons "<" and ">" go back and on, Esc and "Close" leave them all.
 fn leaf(k: usize, n: usize, on: bool, [left, right, esc]: [bool; 3]) -> Option<usize> {
     if esc || on && k + 1 >= n {
         None
@@ -6234,6 +6237,28 @@ fn leaf(k: usize, n: usize, on: bool, [left, right, esc]: [bool; 3]) -> Option<u
     } else {
         Some(k.saturating_sub(usize::from(left)))
     }
+}
+
+/// What a click at `at` does in the new-engine screen: whether it goes on, as one beside the buttons does, and
+/// which of "<", ">" and "Close" it pushes.
+fn leaf_click(buttons: Option<[Rect; 3]>, at: Option<Vec2>) -> (bool, [bool; 3]) {
+    let pushed = buttons.zip(at).map_or([false; 3], |(all, at)| all.map(|r| r.contains(at)));
+    (at.is_some() && !pushed.contains(&true), pushed)
+}
+
+/// The size of the letters that count new engines.
+const COUNT: f32 = 28.0;
+
+/// Above the lower plate of the new-engine screen, when there are `n` of them: the plate with "<", the count, ">"
+/// and "Close" on it. They stand still from the first engine to the last.
+fn leaf_strip(n: usize) -> (Rect, [Rect; 3]) {
+    let count = ui::said(&format!("{n} / {n}"), COUNT, ui::Face::Bold).ceil() + 32.0;
+    let close = ui::push_width("Close").ceil() + 12.0;
+    let wide = 24.0 + 58.0 + count + 58.0 + 16.0 + close + 24.0;
+    let r = Rect::new(((screen_width() - wide) * 0.5).floor(), screen_height() - 73.0 - 60.0, wide, 60.0);
+    let (x, y) = (r.x + 24.0, r.y + 15.0);
+    let next = x + 58.0 + count;
+    (r, [Rect::new(x, y, 58.0, 30.0), Rect::new(next, y, 58.0, 30.0), Rect::new(next + 58.0 + 16.0, y, close, 30.0)])
 }
 
 /// The new-engine screen: the locomotive on the turntable of the roundhouse, above
@@ -6272,7 +6297,13 @@ fn draw_feature(
     let low = Rect::new(0.0, h - 73.0, w, 73.0);
     ui::plate(tex, low, false);
     if leaf.1 > 1 {
-        mid(&format!("{} / {}", leaf.0 + 1, leaf.1), w * 0.5, low.y - 14.0, 22.0, Face::Normal);
+        let (r, [back, on, close]) = leaf_strip(leaf.1);
+        let mouse = Vec2::from(mouse_position());
+        ui::plate(tex, r, false);
+        mid(&format!("{} / {}", leaf.0 + 1, leaf.1), ((back.x + back.w + on.x) * 0.5).floor(), r.y + 40.0, COUNT, Face::Bold);
+        ui::button_if(back, "<", leaf.0 > 0, mouse);
+        ui::button_if(on, ">", leaf.0 + 1 < leaf.1, mouse);
+        ui::button(close, "Close", mouse);
     }
     let cell = (w - 48.0) / 3.0;
     for (k, t) in stats.iter().enumerate() {
@@ -6824,6 +6855,24 @@ mod tests {
         // one alone is as it always was
         assert_eq!([left, right, none].map(|keys| leaf(0, 1, false, keys)), [Some(0); 3]);
         assert_eq!((leaf(0, 1, true, none), leaf(0, 1, false, esc)), (None, None));
+    }
+
+    #[test]
+    fn a_button_of_the_new_engines_is_no_click_beside_it() {
+        let buttons = [0.0, 100.0, 200.0].map(|x| Rect::new(x, 0.0, 58.0, 36.0));
+        let click = |x: f32| leaf_click(Some(buttons), Some(vec2(x, 10.0)));
+        assert_eq!(click(10.0), (false, [true, false, false]));
+        assert_eq!(click(110.0), (false, [false, true, false]));
+        assert_eq!(click(210.0), (false, [false, false, true]));
+        assert_eq!(click(80.0), (true, [false; 3]));
+        assert_eq!(leaf_click(Some(buttons), None), (false, [false; 3]));
+        // one engine alone has no buttons
+        assert_eq!(leaf_click(None, Some(vec2(10.0, 10.0))), (true, [false; 3]));
+        // "<" on the first and ">" on the last are off: nothing happens
+        let push = |k: usize, x: f32| leaf(k, 3, click(x).0, click(x).1);
+        assert_eq!([0, 1, 2].map(|k| push(k, 10.0)), [Some(0), Some(0), Some(1)]);
+        assert_eq!([0, 1, 2].map(|k| push(k, 110.0)), [Some(1), Some(2), Some(2)]);
+        assert_eq!([0, 1, 2].map(|k| push(k, 210.0)), [None; 3]);
     }
 
     /// Moves of the right button: where it goes frame by frame, how far the view turns and whether it was a click.
