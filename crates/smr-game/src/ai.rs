@@ -1484,6 +1484,8 @@ impl Game {
         // the list is emptied whatever comes of it, but nothing more is done in the
         // tick of a sale
         let mut list: Vec<usize> = mine.iter().copied().filter(|&i| std::mem::take(&mut self.trains[i].review)).collect();
+        // in the order they came on it: a sale ends the review, so the ones before it have their new engine
+        list.sort_by_key(|&i| self.trains[i].review_from);
         // asked again here: by now a train may be as old as at its last review, when it had another engine
         list.retain(|&i| self.trains[i].review_due(self.calendar.turns));
         for &i in &list {
@@ -3605,6 +3607,30 @@ mod tests {
         g.ai_fleet(1);
         assert_eq!((g.trains[0].engine.name.clone(), g.trains[0].counter), (g.world.engines[newest].name.clone(), 0));
         assert!(g.players[1].cash < 0);
+    }
+
+    /// A sale ends the review of a turn: the trains that came due before the one sold are done by then.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn old_trains_are_looked_over_in_the_order_they_came_due() {
+        let mut g = Game::new(World::load_us_east(&install_dir()).unwrap());
+        g.add_ai(1);
+        g.actor = 1;
+        g.players[1].cash = 5_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        let old = g.engines_for_sale()[0];
+        let (poor, rich) = (g.buy_train_with(old, 0, 1, &[0]).unwrap(), g.buy_train_with(old, 0, 1, &[0]).unwrap());
+        g.calendar.year = 1860;
+        let newest = g.newest_engine(true).unwrap();
+        let month = (g.calendar.slot() + 59) % 60;
+        g.trains[poor].stats.upkeep(month, 50_000);
+        g.trains[rich].stats.earn(month, 500_000);
+        for (t, from) in [(poor, 20), (rich, 10)] {
+            (g.trains[t].counter, g.trains[t].review, g.trains[t].review_from) = (250 * 16, true, from);
+        }
+        g.ai_fleet(1);
+        assert_eq!(g.trains.len(), 1, "the poor one is sold");
+        assert_eq!(g.trains[0].engine.name, g.world.engines[newest].name, "the other one came first");
     }
 
     /// With a new engine a train keeps the mark of its last review. One marked for the next a month

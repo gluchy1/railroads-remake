@@ -1923,6 +1923,7 @@ impl Game {
         (t.owner, t.counter, t.priority, t.earned, t.maintenance_in) =
             (old.owner, old.counter, old.priority, old.earned, old.maintenance_in);
         (t.look, t.reviewed, t.best, t.review, t.full) = (old.look, old.reviewed, old.best, old.review, old.full);
+        t.review_from = old.review_from;
         t.title = old.title.take();
         t.strict = strict;
         t.stats = std::mem::take(&mut old.stats);
@@ -2511,7 +2512,9 @@ impl Game {
                     continue;
                 }
                 t.maintenance_in = 40;
-                t.review |= t.owner != 0 && t.review_due(self.calendar.turns);
+                if !t.review && t.owner != 0 && t.review_due(self.calendar.turns) {
+                    (t.review, t.review_from) = (true, self.ticks);
+                }
                 let upkeep = upkeep_of(t, maint[t.owner].0, maint[t.owner].1);
                 let p = &mut self.players[t.owner];
                 p.cash -= upkeep;
