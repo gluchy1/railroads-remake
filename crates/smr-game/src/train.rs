@@ -2504,6 +2504,25 @@ mod tests {
         }
     }
 
+    /// Two engines on a map of the SMRI mod, which has the Holiday Special with the model of the 242 A1.
+    #[test]
+    fn the_hudson_and_the_gg1_pull_dark_steel_cars() {
+        let mut game = steel_game();
+        game.calendar.year = 1936;
+        let mut cars = |kfm: &str, year| {
+            let e = Engine { kfm: kfm.into(), year, ..game.world.engines[0].clone() };
+            [1936, 1960].map(|now| {
+                game.calendar.year = now;
+                let b = game.new_car(&e, 1).body.unwrap();
+                (b.style, b.height)
+            })
+        };
+        for (kfm, year, height) in [("4_6_4_ny.kfm", 1929, 0), ("gg1.kfm", 1934, 1), ("GG1.kfm", 1935, 1)] {
+            assert_eq!(cars(kfm, year), [0; 2].map(|_| ("_heavy".to_string(), height)), "{kfm}");
+        }
+        assert_eq!(cars("4_8_4_242_A1.kfm", 1910), [0; 2].map(|_| ("_v2".to_string(), 0)));
+    }
+
     #[test]
     fn freight_cars_go_by_the_year_and_stay_behind_a_new_engine() {
         let mut game = steel_game();

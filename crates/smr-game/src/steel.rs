@@ -100,13 +100,16 @@ const BEHIND: &[(&str, Range<i32>, Family, u8)] = &[
     ("BoBoBo_RE66", 1950..i32::MAX, Family::LateEurope, TOP),
 ];
 
-/// The same for two engines of the mod SMR Intercontinental. Its BNSF engines have cars of their own.
+/// The same for engines of the mod SMR Intercontinental. Its BNSF engines have cars of their own.
 const BEHIND_OF_SMRI: &[(&str, Range<i32>, Family, u8)] = &[
     ("santafe_superchief_red", 1935..i32::MAX, Family::Silver, HIGH),
     ("santafe_superchief_black", 1935..i32::MAX, Family::Silver, HIGH),
     ("santafe_superchief_green", 1935..i32::MAX, Family::Silver, HIGH),
     ("santafe_superchief_yellow", 1935..i32::MAX, Family::Silver, HIGH),
     ("EMD_GP7", 1935..i32::MAX, Family::Silver, MEDIUM),
+    // on its map of America, the Hudson of the New York Central and the GG1 of the Pennsylvania
+    ("4_6_4_ny", 1900..1950, Family::Heavy, LOW),
+    ("gg1", 1900..1950, Family::Heavy, MEDIUM),
 ];
 
 /// Styles of the wooden cars: `car_variant` finds the game's first cars by this one.
