@@ -1064,7 +1064,8 @@ impl Game {
     /// Whether the first stations of player `p` at two places are joined. Ours: any of those there.
     fn ai_joined(&self, p: usize) -> impl FnMut(usize, usize) -> bool + '_ {
         let mut at: std::collections::HashMap<usize, Vec<usize>> = Default::default();
-        for s in self.stations_of(p) {
+        // (a place has its own list of stations, where the older one comes first)
+        for s in (0..self.net.stations.len()).filter(|&s| self.net.stations[s].owner == p) {
             let there = at.entry(self.place_of(s)).or_default();
             if there.is_empty() || self.ours_for(p) {
                 there.push(s);
@@ -1538,14 +1539,18 @@ impl Game {
         self.calendar.months(t.counter) > 11 && speed(&self.world.engines[e], 0) > speed(&t.engine, t.counter)
     }
 
+    /// The stations of railroad `p` in the order of its own list, which the rivals go by. On the map's list a new one
+    /// may stand in the place of one that is gone.
     fn stations_of(&self, p: usize) -> Vec<usize> {
-        (0..self.net.stations.len()).filter(|&s| self.net.stations[s].owner == p).collect()
+        let mut all: Vec<usize> = (0..self.net.stations.len()).filter(|&s| self.net.stations[s].owner == p).collect();
+        all.sort_by_key(|&s| self.net.stations[s].slot);
+        all
     }
 
     /// The station in the last place of the railroad's own list. A new one comes last there, but the stations of a
     /// railroad it has bought come in the order of that one's list, not of the map.
     fn ai_last_station(&self, p: usize) -> Option<usize> {
-        self.stations_of(p).into_iter().max_by_key(|&s| self.net.stations[s].slot)
+        self.stations_of(p).last().copied()
     }
 
     fn trains_at(&self, s: usize) -> usize {
@@ -2754,6 +2759,8 @@ mod tests {
         // bought with a railroad that had the other one first
         (g.net.stations[0].slot, g.net.stations[1].slot) = (1, 0);
         assert_eq!(g.ai_last_station(1), Some(0));
+        // and that is the order its connections are listed in
+        assert_eq!(g.stations_of(1), [1, 0]);
     }
 
     #[test]
