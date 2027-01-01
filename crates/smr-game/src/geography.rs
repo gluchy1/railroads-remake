@@ -39,6 +39,15 @@ impl Region {
         self.moves.iter().find(|&&(name, old, _)| key == name && start == old).map(|&(_, _, grid)| grid)
     }
 
+    fn tag(&self, name: &str) -> String {
+        format!("{}{}", self.prefix, name.replace(' ', "_").to_uppercase())
+    }
+
+    /// The towns there are beside the map's cities: name, tag and where they belong on the map as it was made.
+    pub(super) fn towns(&self) -> Vec<(String, String, [f32; 2])> {
+        self.extra.iter().map(|&(name, grid)| (name.to_string(), self.tag(name), position(grid))).collect()
+    }
+
     /// Tutorial factories have authored offsets from the old city centres.
     pub(super) fn factory_offset(&self, city: &City, scale: f32) -> Option<[f32; 2]> {
         let key = city.tag.strip_prefix(self.prefix)?;
@@ -53,7 +62,7 @@ impl Region {
     pub(super) fn populate(&self, world: &mut World, rng: &mut Lcg) {
         let count = ((world.cities.len() as f32) * (crate::bigmap::richness(world.layout.size) - 1.0)).round() as usize;
         for &(name, grid) in self.extra.iter().take(count) {
-            let tag = format!("{}{}", self.prefix, name.replace(' ', "_").to_uppercase());
+            let tag = self.tag(name);
             if world.cities.iter().any(|c| c.tag.eq_ignore_ascii_case(&tag) || c.name.eq_ignore_ascii_case(name)) {
                 continue;
             }
