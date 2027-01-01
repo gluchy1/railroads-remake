@@ -60,11 +60,7 @@ impl Load {
     }
 }
 
-/// Does the car `file` take the colour chosen for its train? The others keep their own.
-pub(crate) fn takes_colour(file: &str) -> bool {
-    load(file) == Some(Load::Boxed)
-}
-
+/// The colour the car for `file` is sold in.
 pub(crate) fn own_paint(file: &str, wooden: bool) -> Option<[u8; 3]> {
     load(file).map(|l| l.paint(wooden))
 }
@@ -84,7 +80,7 @@ pub(crate) fn make(size: Size, file: &str, wooden: bool) -> Option<Made> {
     let there = |m: Mesh| Some(m).filter(|m| !m.triangles.is_empty());
     let painted = Painted { doors: there(door).map(|d| [d, Mesh::default()]), dark: Mesh::default() };
     let shape = Shape { shell, windows: Mesh::default(), load: there(heap), painted, layers: None, gear: None };
-    let main = size.chosen().filter(|_| takes_colour(file)).unwrap_or(load.paint(wooden));
+    let main = size.chosen().unwrap_or(load.paint(wooden));
     Some(Made { shape: Arc::new(shape), pictures: pictures(size, file, built.baked, [main, load.second(main)]) })
 }
 
@@ -98,12 +94,10 @@ fn pictures(size: Size, file: &str, baked: Baked, [main, second]: [[u8; 3]; 2]) 
     ]
 }
 
-/// One from before 1900, on the game's first car.
-pub(crate) fn make_first(size: Size, file: &str, top: f32, european: bool) -> Option<Made> {
-    use crate::early_freight::{Kind, build, places};
-    use crate::steel::{dot, grey, room};
-    let load = load(file)?;
-    let (kind, paint) = match load {
+/// The kind of a car from before 1900 and the colour it is sold in.
+fn first(load: Load, european: bool) -> (crate::early_freight::Kind, [u8; 3]) {
+    use crate::early_freight::Kind;
+    match load {
         Load::Boxed if european => (Kind::Van, [144, 52, 46]),
         Load::Coal if european => (Kind::Wagon, [106, 112, 118]),
         Load::Ore if european => (Kind::OreWagon, [122, 68, 52]),
@@ -111,14 +105,25 @@ pub(crate) fn make_first(size: Size, file: &str, top: f32, european: bool) -> Op
         Load::Coal => (Kind::Coal, [140, 64, 50]),
         Load::Ore => (Kind::Ore, [92, 92, 88]),
         Load::Oil => (Kind::Oil, [92, 60, 44]),
-    };
+    }
+}
+
+pub(crate) fn first_paint(file: &str, european: bool) -> Option<[u8; 3]> {
+    load(file).map(|l| first(l, european).1)
+}
+
+/// One from before 1900, on the game's first car.
+pub(crate) fn make_first(size: Size, file: &str, top: f32, european: bool) -> Option<Made> {
+    use crate::early_freight::{build, places};
+    use crate::steel::{dot, grey, room};
+    let (kind, paint) = first(load(file)?, european);
     let long = size.len() / SCALE;
     let car = crate::bake::kept(&size.shape(file), || build(kind, long, top));
     let mut meshes = car.meshes.into_iter();
     let [shell, frame, wheels, door, load] = std::array::from_fn(|_| meshes.next().unwrap_or_default());
     let places = places(kind, long, top);
     let name = |map: &str| format!("{}|{map}", size.shape(file));
-    let mut pictures = pictures(size, file, car.baked, [paint; 2]);
+    let mut pictures = pictures(size, file, car.baked, [size.chosen().unwrap_or(paint); 2]);
     let doors = (!places.doors.is_empty()).then(|| {
         pictures.extend([(name("room"), room()), (name("flat"), dot([128, 128, 255, 255])), (name("matt"), dot(grey(0)))]);
         [door, crate::steel::doorways(&places.doors, places.wall)]
@@ -256,7 +261,6 @@ mod tests {
 
     #[test]
     fn food_takes_the_colour_of_its_train_with_letters_one_can_read() {
-        assert!(takes_colour("Food_Car_v2.kfm") && !takes_colour("Coal_Car_v2.kfm") && !takes_colour("Passenger_Car_v2.kfm"));
         let grey = |c: [u8; 3]| c.iter().map(|&v| i32::from(v)).sum::<i32>() / 3;
         let all = crate::car_paint::ALL.iter().map(|p| p.rgb);
         for main in all.chain([true, false].map(|wooden| Load::Boxed.paint(wooden))) {
@@ -266,6 +270,14 @@ mod tests {
             let body = Some(crate::economy::Body { style: style.into(), len: 211.6, back: -105.8, height: 0 });
             Size::of(&Car { body, ..Car::empty(0) }, cars).unwrap()
         };
+        for (style, file) in [
+            ("_freight_1830", "Oil_Car_v1.kfm"),
+            ("_freight_europe_1830", "Coal_Car_v1.kfm"),
+            ("_freight_1900", "Steel_Car_v2.kfm"),
+            ("_freight_1950", "Grain_Car_v2.kfm"),
+        ] {
+            assert!(size(style, None).painted_as(file) && size(style, None).own_paint(file).is_some(), "{file}");
+        }
         for style in ["_freight_1900", "_freight_1935"] {
             assert_eq!([None, Some(1)].map(|c| size(style, c).chosen()), [None, Some(crate::car_paint::MAROON.rgb)]);
         }
@@ -368,7 +380,7 @@ mod tests {
         ] {
             let body = Some(crate::economy::Body { style: style.into(), len, back: -len * 0.5, height: 0 });
             let size = Size::of(&Car { body, ..Car::empty(0) }, Some(3)).unwrap();
-            assert!(size.fits(file) && size.painted_as(file) == file.starts_with("Food"), "{file}");
+            assert!(size.fits(file) && size.painted_as(file), "{file}");
             let made = crate::steel::make(size, file, None).unwrap();
             let mut body = Body::load(&assets, file, &crate::wagons::EVENTS).unwrap();
             let wheels = body.model.parts.iter().filter(|p| !is_body(p)).count();

@@ -2522,10 +2522,12 @@ mod tests {
         // the engines before 1896 keep the first cars
         assert_eq!(style("Coal_Car.kfm", &Engine { year: 1896, ..e.clone() }, 1950), "_freight_1950");
         assert_eq!(style("Coal_Car.kfm", &Engine { car: "_v1".into(), ..e.clone() }, 1950), "_freight_1830");
+        // an old engine gets the newer cars for what there is no older one of ours for
+        let old = Engine { car: "_v1".into(), ..e.clone() };
+        assert_eq!([1899, 1900, 1950].map(|year| style("Steel_Car.kfm", &old, year)), ["_v1", "_freight_1900", "_freight_1900"]);
         let stirling = Engine { kfm: "4_2_2_Stirling.kfm".into(), year: 1868, car: "_v1".into(), ..e.clone() };
         assert_eq!(style("Coal_Car.kfm", &stirling, 1870), "_freight_europe_1830");
         assert_eq!(style("Coal_Car.kfm", &Engine { car: "_TGV".into(), ..e.clone() }, 1985), "_TGV");
-        // the colour of the train is for passenger and mail cars alone
         let short = game.new_car(&e, 2);
         game.rules.long_passenger_cars = true;
         let old = game.new_car(&e, 2);
@@ -2540,7 +2542,7 @@ mod tests {
         drop(after);
         let t = Train::with_cars(&game.net, e, &[0, 1], vec![old.clone()], &[]).unwrap();
         game.trains.push(t);
-        assert!(!game.paints_cars(0));
+        assert!(game.paints_cars(0), "freight cars take the colour of the train too");
         game.calendar.year = 1960;
         game.players[0].cash = 1_000_000;
         game.upgrade_train(0, 0).unwrap();
