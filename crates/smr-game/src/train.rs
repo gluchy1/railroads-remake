@@ -931,8 +931,10 @@ impl Train {
     /// later): an annex whose list of cars has changed since sends it on, or back.
     /// True when it has just come in.
     pub fn check_arrival(&mut self, net: &Network, lead: f32) -> bool {
-        // (one that begins its loop anew, or is new, has not moved)
+        // (one that begins its loop anew, or is new, has not moved; one whose new route has put it right at
+        // its stop has come in all the same, so its next leg counts again for its best speed)
         if !self.arrived || self.moved == 0.0 {
+            self.diverted &= !self.arrived || self.stays;
             return false;
         }
         let serving = self.serving.take();
