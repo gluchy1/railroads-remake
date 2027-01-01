@@ -1824,12 +1824,13 @@ impl Game {
             }
             if old.leg != 0 && t.go_on(&self.net, |p| !taken.contains(&p)) {
                 t.ran.clear();
+                (t.stuck, t.block_limit) = (0, f32::INFINITY);
                 return Some(t);
             }
         }
         t.ran.clear();
-        // (and it waits for the track ahead from the beginning)
-        t.stuck = 0;
+        // (and it waits for the track ahead from the beginning, as it does above; this tick does not count)
+        (t.stuck, t.block_limit) = (0, f32::INFINITY);
         // (as a new train's: past the platforms others stand at when there is such a loop)
         let legs = self.net.whole_loop_past(stops, &taken).or_else(|| self.net.whole_loop(stops))?;
         (t.strict, t.diverted) = (self.routing != 0, true);
@@ -4265,6 +4266,10 @@ pub(crate) mod tests {
         let full = StopPlan { cars: Vec::new(), wait_full: true };
         g.set_route(0, &[0, 1], &[StopPlan::default(), full]).unwrap();
         assert_eq!(g.trains[0].stuck, 100);
+        // more stops after the old ones make its way anew too
+        g.set_route(0, &[0, 1, far], &vec![StopPlan::default(); 3]).unwrap();
+        assert_eq!(g.trains[0].stuck, 0);
+        g.trains[0].stuck = 100;
         g.set_route(0, &[far, 1], &vec![StopPlan::default(); 2]).unwrap();
         assert_eq!(g.trains[0].stuck, 0);
     }
