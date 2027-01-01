@@ -3260,11 +3260,6 @@ impl Game {
         let taken: Vec<usize> = p.recipes.iter().filter_map(|r| r.input).collect();
         if level < old {
             p.recipes.clear();
-            for &g in &taken {
-                if !p.took.contains(&g) {
-                    p.took.push(g);
-                }
-            }
         }
         for r in fresh {
             match p.recipes.iter_mut().find(|o| (o.input, o.output) == (r.input, r.output)) {
