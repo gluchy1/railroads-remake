@@ -671,26 +671,30 @@ pub async fn main_menu(install: &Path, tex: &mut ui::UiTex, song: Option<&crate:
         }
         popmenu::show(tex);
         tips::show(mouse, tex);
-        match picked {
-            Some(0) => return Choice::Tutorial,
-            Some(1) => return Choice::SinglePlayer,
-            Some(2) => return Choice::LoadGame,
-            Some(4) => options_open = Some(opts.open()),
-            Some(5) => {
+        match picked.map(|i| ITEMS[i].0) {
+            Some("Tutorial") => return Choice::Tutorial,
+            Some("Single Player") => return Choice::SinglePlayer,
+            Some("Load Game") => return Choice::LoadGame,
+            Some("Options") => options_open = Some(opts.open()),
+            Some("Mods & Maps") => {
+                options_open = Some(opts.open());
+                crate::options::open_mods();
+            }
+            Some("Hall of Fame") => {
                 check = None;
                 *film = None;
                 crate::fame::hall(tex).await;
                 fresh = true;
                 continue;
             }
-            Some(6) => {
+            Some("Credits") => {
                 check = None;
                 *film = None;
                 crate::fame::credits(install, tex).await;
                 fresh = true;
                 continue;
             }
-            Some(8) => return Choice::Exit,
+            Some("Exit") => return Choice::Exit,
             _ => {}
         }
         frame += u32::from(seen);
