@@ -11,7 +11,7 @@ use smr_game::economy::CAR_LOAD;
 use smr_game::game::Game;
 use smr_game::network::Serves;
 use smr_game::players::{kilometers, speed};
-use smr_game::train::{MAX_STOPS, engine_speed, engine_speed_with};
+use smr_game::train::{MAX_STOPS, USUAL_CARS, engine_speed, engine_speed_with};
 
 /// Half the side of the land in the picture of the ground: half way between the map's and the whole
 /// terrain's.
@@ -75,9 +75,11 @@ fn row_rect(k: usize) -> Rect {
 }
 
 /// The width of a car in a stop's row, twice its height: `most` of them and the engine fill the row, but
-/// not so large that its lower edge cuts them off, as on a wide screen of the original.
+/// not so large that its lower edge cuts them off, as on a wide screen of the original. More than the usual
+/// cars keep off its right edge.
 fn car_width(row: Rect, most: usize) -> f32 {
-    ((row.w - 10.0) / (most + 1) as f32).min(2.0 * (row.h - 28.0)).max(10.0).floor()
+    let edge = if most > USUAL_CARS { 8.0 } else { 0.0 };
+    ((row.w - 10.0 - edge) / (most + 1) as f32).min(2.0 * (row.h - 28.0)).max(10.0).floor()
 }
 
 /// The places for cars at the open stop.
@@ -1108,6 +1110,13 @@ mod tests {
             for most in [8, 12, 16] {
                 let car = car_width(Rect::new(0.0, 0.0, w, h), most);
                 assert!(24.0 + car * 0.5 <= h - 2.0 && 10.0 + (most + 1) as f32 * car <= w, "{w}x{h}: {most} of {car}");
+            }
+        }
+        // whatever the scale of the interface makes of the window, more than eight end before the frame, which is 7 wide
+        for w in (249 * 4..1200 * 4).map(|w| w as f32 * 0.25) {
+            for most in 9..=16 {
+                let car = car_width(Rect::new(0.0, 0.0, w, 50.0), most);
+                assert!(10.0 + (most + 1) as f32 * car <= w - 8.0, "{w}: {most} of {car}");
             }
         }
     }
