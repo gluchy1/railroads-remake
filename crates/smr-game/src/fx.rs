@@ -52,6 +52,19 @@ struct Pull {
     decay: f32,
 }
 
+thread_local!(static WIND: std::cell::Cell<Option<Vec2>> = const { std::cell::Cell::new(None) });
+
+/// One wind for all smoke, with Detailed Towns. In the original what pulls it aside is turned with the
+/// works or the engine it comes from, so that it blows another way at each: None.
+pub fn set_wind(way: Option<Vec2>) {
+    WIND.set(way);
+}
+
+/// A pull of what stands somewhere, the part of it along the ground turned into the wind.
+fn blown(pull: Vec3, wind: Option<Vec2>) -> Vec3 {
+    wind.map_or(pull, |way| (way * pull.truncate().length()).extend(pull.z))
+}
+
 /// What slows the particles along `axis` (NiPSysDragModifier).
 #[derive(Clone, Debug)]
 struct Drag {
@@ -522,7 +535,7 @@ impl System {
         p.angle += p.spin * dt;
         let size = root.scale * self.scale;
         for g in &self.pulls {
-            let axis = Vec3::from(root.apply_dir(g.axis.into()));
+            let axis = blown(Vec3::from(root.apply_dir(g.axis.into())), WIND.get());
             // (it weakens with the distance along the axis)
             let near = if g.decay == 0.0 {
                 1.0
@@ -814,6 +827,16 @@ mod tests {
         let xml = std::fs::read(install.join("Assets/XML/RRT_Effects.xml")).ok()?;
         let e = Effects::load(&assets, &String::from_utf8_lossy(&xml));
         Some((assets, e))
+    }
+
+    #[test]
+    fn all_smoke_goes_with_one_wind() {
+        let (a, b) = (vec3(0.6, 0.0, 0.8), vec3(0.0, -0.6, 0.8));
+        assert_eq!((blown(a, None), blown(b, None)), (a, b));
+        let wind = Some(vec2(-1.0, 0.0));
+        assert!(blown(a, wind).distance(blown(b, wind)) < 1e-6 && blown(a, wind).z == 0.8);
+        // what only falls or rises is not blown aside
+        assert_eq!(blown(Vec3::NEG_Z, wind).truncate().length(), 0.0);
     }
 
     #[test]

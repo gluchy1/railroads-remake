@@ -56,6 +56,8 @@ pub struct Options {
     pub compass: bool,
     /// The game's own cars instead of ours, from the next game that is begun or loaded.
     pub original_cars: bool,
+    /// Streets, trees and smoke in the towns, and large cities that rise higher.
+    pub grand: bool,
     /// Whether water mirrors what stands by it (EnableReflections, which only the original's
     /// Settings.ini has).
     pub reflections: bool,
@@ -134,6 +136,7 @@ impl Default for Options {
             no_clouds: false,
             compass: false,
             original_cars: false,
+            grand: false,
             reflections: true,
             window: (1280, 900),
             samples: 4,
@@ -543,6 +546,11 @@ const SECTIONS: [Section; 9] = [
             ),
             Row::Check("Water Reflections", "Mirror the shoreline in water with Medium or High shader quality.", |o| &mut o.reflections),
             Row::Check("Show Compass", "Shows the compass on the map.", |o| &mut o.compass),
+            Row::Check(
+                "Detailed Towns",
+                "Towns get streets, lanterns, trees and smoking chimneys, and large cities rise higher. They change with the years.",
+                |o| &mut o.grand,
+            ),
             Row::Check("Original Cars", "Uses the original train cars. Load or start a game to see the change.", |o| &mut o.original_cars),
         ],
     ),
@@ -1452,9 +1460,10 @@ mod tests {
     #[test]
     fn our_cars_are_shown_until_the_original_ones_are_asked_for() {
         let mut opts = Options::read(br#"{"compass":true}"#).unwrap();
-        assert!(!opts.original_cars);
-        opts.original_cars = true;
-        assert!(Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().original_cars);
+        assert!(!opts.original_cars && !opts.grand);
+        (opts.original_cars, opts.grand) = (true, true);
+        let read = Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap();
+        assert!(read.original_cars && read.grand);
     }
 
     #[test]

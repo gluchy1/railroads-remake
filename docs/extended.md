@@ -9,6 +9,7 @@ Extended includes everything from Classic. It is experimental and less tested.
 - New passenger, mail and freight cars for most goods, from 1828 on, modelled on photographs of real ones
 - Seven colors for the cars of each train (`Customize Train`)
 - Options for longer cars and for the original cars
+- Optional [detailed towns](towns.md): streets, squares, trees and chimney smoke as in that year, taller city centres, longer station footbridges
 - Experimental: trains of up to 16 cars (*Cars per Train* in the rules)
 - [Mod support](../README.md#mods)
 - Trains plan their way and wait less for each other
