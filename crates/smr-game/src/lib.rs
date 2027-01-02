@@ -58,6 +58,7 @@ pub mod keys;
 pub mod lamps;
 pub mod landscape;
 pub mod lang;
+pub mod lanterns;
 mod late_coach;
 pub mod letters;
 pub mod light;

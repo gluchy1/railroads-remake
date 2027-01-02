@@ -70,6 +70,64 @@ struct Kind {
     /// The building with its footbridge over one track more, two, and so on.
     wide: [std::cell::OnceCell<Option<Rc<Body>>>; WIDEST],
     kfm: String,
+    /// Where its lamps are, and the feet of those that it gets from us, as it has none.
+    lamps: Vec<Vec3>,
+    posts: Vec<Vec3>,
+}
+
+/// The lamps on posts among the parts of a building: thin, as high as a man twice over, and round.
+fn lamps(model: &crate::model::Model) -> Vec<Vec3> {
+    let world = model.worlds(&model.rest_locals());
+    let mut all = Vec::new();
+    for p in &model.parts {
+        let points: Vec<Vec3> = p.rest.iter().map(|&v| world[p.node].apply(v).into()).collect();
+        // what hangs together, by the places of its corners
+        let mut up: Vec<usize> = (0..points.len()).collect();
+        fn root(up: &mut [usize], mut k: usize) -> usize {
+            while up[k] != k {
+                up[k] = up[up[k]];
+                k = up[k];
+            }
+            k
+        }
+        let mut first = HashMap::new();
+        let join = |up: &mut Vec<usize>, a: usize, b: usize| {
+            let (a, b) = (root(up, a), root(up, b));
+            up[a] = b;
+        };
+        for (k, v) in points.iter().enumerate() {
+            let other = *first.entry((*v * 10.0).round().as_ivec3()).or_insert(k);
+            join(&mut up, k, other);
+        }
+        for t in &p.triangles {
+            join(&mut up, t[0] as usize, t[1] as usize);
+            join(&mut up, t[0] as usize, t[2] as usize);
+        }
+        let mut pieces: std::collections::BTreeMap<usize, (Vec3, Vec3, usize)> = Default::default();
+        for (k, v) in points.iter().enumerate() {
+            let b = pieces.entry(root(&mut up, k)).or_insert((Vec3::INFINITY, Vec3::NEG_INFINITY, 0));
+            *b = (b.0.min(*v), b.1.max(*v), b.2 + 1);
+        }
+        for (lo, hi, corners) in pieces.into_values() {
+            let size = hi - lo;
+            if size.x.max(size.y) < 15.0 && (50.0..65.0).contains(&size.z) && lo.z < 30.0 && (150..230).contains(&corners) {
+                all.push(((lo + hi) * 0.5).truncate().extend(hi.z - 8.0));
+            }
+        }
+    }
+    all
+}
+
+/// Places for lanterns on the platforms of Europe's stations, between those who wait there and the doors.
+fn posts(assets: &Assets, nif: &str) -> Vec<Vec3> {
+    const HIGH: f32 = 25.0;
+    let places: &[[f32; 2]] = match nif.to_ascii_lowercase().as_str() {
+        "depoteuro.nif" => &[[72.0, 118.0], [72.0, -74.0]],
+        "stationeuro.nif" => &[[72.0, 112.0], [72.0, -46.0]],
+        "terminaleuro.nif" => &[[72.0, 20.0], [72.0, -66.0]],
+        _ => &[],
+    };
+    places.iter().filter(|_| assets.is_stock(nif)).map(|p| vec3(p[0], p[1], HIGH)).collect()
 }
 
 /// By how many tracks a footbridge is made longer at most.
@@ -499,6 +557,8 @@ impl Stands {
                     span: span.filter(|_| !d.annex),
                     wide: Default::default(),
                     kfm: d.kfm.clone(),
+                    posts: if d.annex { Vec::new() } else { posts(assets, &main.nif) },
+                    lamps: if d.annex { Vec::new() } else { lamps(&main.model) },
                     main,
                 }))
             });
@@ -678,6 +738,16 @@ impl Stands {
         self.stands.iter().map(|s| s.kind.solid.plot(s.root))
     }
 
+    /// Where the lamps in the models of city stations are, and where lanterns stand that we add. A station still
+    /// being built has none.
+    pub fn lamps(&self) -> [Vec<Vec3>; 2] {
+        let all = |of: fn(&Kind) -> &Vec<Vec3>| {
+            let done = self.stands.iter().filter(|s| !s.annex && !s.hidden);
+            done.flat_map(|s| of(&s.kind).iter().map(|&l| s.root.transform_point3(l))).collect()
+        };
+        [all(|k| &k.lamps), all(|k| &k.posts)]
+    }
+
     /// All that water mirrors of stations: the models that make them and the people
     /// on their footbridges.
     pub fn mirrored(&self) -> impl Iterator<Item = Drawn<'_>> {
@@ -846,5 +916,15 @@ mod tests {
             assert!(plain.nif != wide.nif && Rc::ptr_eq(&wide, &kind.body(&assets, 2)));
         }
         assert!(all.kind(&assets, "Oil Well Annex").unwrap().span.is_none());
+    }
+
+    /// America's stations have lamps in their models, Europe's get theirs from us.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn every_station_has_lamps() {
+        let assets = Assets::open(&crate::world::install_dir()).unwrap();
+        let of = |nif: &str| (lamps(&crate::model::Model::load(&assets, nif).unwrap()).len(), posts(&assets, nif).len());
+        assert_eq!(["DepotUS.nif", "StationUS.nif", "TerminalUS.nif"].map(of), [(1, 0), (4, 0), (2, 0)]);
+        assert_eq!(["DepotEuro.nif", "StationEuro.nif", "TerminalEuro.nif"].map(of), [(0, 2), (0, 2), (0, 2)]);
     }
 }

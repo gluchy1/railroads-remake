@@ -548,7 +548,7 @@ const SECTIONS: [Section; 9] = [
             Row::Check("Show Compass", "Shows the compass on the map.", |o| &mut o.compass),
             Row::Check(
                 "Detailed Towns",
-                "Towns get streets, squares, trees and smoking chimneys, and large cities rise higher. They change with the years.",
+                "Towns get streets, lanterns, trees and smoking chimneys, and large cities rise higher. They change with the years.",
                 |o| &mut o.grand,
             ),
             Row::Check("Original Cars", "Uses the original train cars. Load or start a game to see the change.", |o| &mut o.original_cars),

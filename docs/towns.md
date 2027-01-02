@@ -7,6 +7,7 @@ Option: **Options → Graphics → Detailed Towns** (`grand`), off by default. W
 | Streets | A pavement along the houses, a kerb, a street between them, a square around the landmark. They need Medium or High shader quality. | `paving.rs`, `scene3d.rs` |
 | Trees | Rows before a landmark, trees by the houses, trees and shrubs where the town ends. They are the trees of the map. | `avenues.rs` |
 | Chimney smoke | Chimneys are found in the shape of each model. More houses smoke in the evening and in winter. All smoke follows one wind. | `chimneys.rs`, `fx.rs` |
+| Lanterns | Lanterns stand in the streets, before landmarks and on the platforms in Europe (stations in America have lamps in their models). There are more of them as the years go on. They shine with Options → Atmosphere → Night Lights. | `lanterns.rs`, `lamps.rs` |
 | Larger cities | The houses in the middle of a large city and its landmark are drawn up to about a third taller. | `cities.rs`, `towns.rs` |
 | Stations | A footbridge gets longer, by up to six tracks, so that it reaches over all of them. A building with track through it moves to the side if there is room; up to three houses are hidden for that. | `stands.rs` |
 
@@ -36,6 +37,9 @@ S = a source says so, O = our estimate. All colours are estimates: no source giv
 | US Northwest | planks in the 1880s, from the 1890s brick and sandstone (S, Seattle), basalt blocks (S, Portland) | planks, then concrete (O) | |
 | US Southwest | dirt until the first paved streets of Los Angeles in 1887, granite or asphalt (S; another source says 1880) | planks, then concrete (O) | pale dust (O); Phoenix and Tucson not found |
 | Invented maps, maps of mods | Europe or America in general, by the engines sold there | | |
+
+How many lanterns there are is an estimate, from sources on gas light in Berlin (gas on the main streets from 1826, 2,055 lamps in 1847) and nothing certain for
+America.
 
 How many chimneys smoke is an estimate too: most from about 1870 to 1930, then fewer with central heating, gas and oil. So is the width of the pavements,
 about a fifth of the way between two houses on each side.

@@ -57,12 +57,13 @@ impl Chance {
     }
 }
 
-/// Where the trees of a town stand. `others`: what stands there besides its houses. `ground`: whether one can
-/// grow there. `woods`: how wooded the country is there, 0 to 1.
+/// Where the trees of a town stand. `others`: what stands there besides its houses. `lanterns`: which keep their
+/// place. `ground`: whether one can grow there. `woods`: how wooded the country is there, 0 to 1.
 pub fn places(
     plots: &[Plot],
     monuments: &[usize],
     others: &[Plot],
+    lanterns: &[Vec3],
     ground: impl Fn(Vec2) -> bool,
     woods: impl Fn(Vec2) -> f32,
 ) -> Vec<Tree> {
@@ -71,6 +72,7 @@ pub fn places(
         let crown = t.crown();
         !plots.iter().enumerate().any(|(n, q)| inside(q, t.at, crown + if own == Some(n) { 1.0 } else { way }))
             && !others.iter().any(|q| inside(q, t.at, crown + 6.0))
+            && !lanterns.iter().any(|l| l.truncate().distance(t.at) < crown * 0.6 + 6.0)
             && !all.iter().any(|o| o.at.distance(t.at) < (crown + o.crown()) * if t.shrub || o.shrub { 0.7 } else { 0.95 })
             && ground(t.at)
             && (0..8).all(|k| ground(t.at + Vec2::from_angle(k as f32 * std::f32::consts::FRAC_PI_4) * (crown + TRACK)))
@@ -272,7 +274,7 @@ mod tests {
         plots.push(house(900.0, 300.0, 180.0, 50.0));
         let track = |p: Vec2| (p.y - 250.0).abs() > 20.0;
         let yard = ground_of([900.0, 500.0], 90.0);
-        let all = places(&plots, &[25], &[yard], track, |_| 1.0);
+        let all = places(&plots, &[25], &[yard], &[], track, |_| 1.0);
         assert!(all.len() > 25, "{}", all.len());
         for (n, t) in all.iter().enumerate() {
             assert!(!plots.iter().any(|p| inside(p, t.at, t.crown())), "{t:?}");
@@ -281,15 +283,15 @@ mod tests {
             assert!(all[..n].iter().all(|o| o.at.distance(t.at) > 0.6 * (o.crown() + t.crown())));
         }
         // fewer in bare country
-        assert!(places(&plots, &[25], &[yard], track, |_| 0.0).len() < all.len());
+        assert!(places(&plots, &[25], &[yard], &[], track, |_| 0.0).len() < all.len());
         // the same ones again
-        let again = places(&plots, &[25], &[yard], track, |_| 1.0);
+        let again = places(&plots, &[25], &[yard], &[], track, |_| 1.0);
         assert!(all.iter().zip(&again).all(|(a, b)| a.at == b.at && a.seed == b.seed) && all.len() == again.len());
     }
 
     #[test]
     fn two_rows_lead_to_a_monument() {
-        let all = places(&[house(0.0, 0.0, 200.0, 40.0)], &[0], &[], |_| true, |_| 1.0);
+        let all = places(&[house(0.0, 0.0, 200.0, 40.0)], &[0], &[], &[], |_| true, |_| 1.0);
         assert_eq!(all.len(), 4 * LONG);
         assert!(all.chunks(LONG).all(|row| row.iter().all(|t| (t.at.x - row[0].at.x).abs() < 0.01)));
     }

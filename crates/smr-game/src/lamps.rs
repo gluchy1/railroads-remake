@@ -75,6 +75,8 @@ pub enum Lit {
     House(Vec3, f32, f32),
     /// The red lamp on the block at the end of a track.
     Stop(Vec3),
+    /// A lantern in a street or on a platform: its light, and the ground below.
+    Lantern(Vec3, f32),
 }
 
 /// A lamp as the eye sees it.
@@ -328,6 +330,14 @@ impl Lamps {
                     }
                 }
                 Lit::Stop(at) => self.glows.push(Glow { at, ahead: None, radius: 4.0, colour: vec3(1.0, 0.07, 0.03) * on }),
+                Lit::Lantern(at, below) => {
+                    let reach = 95.0 + 45.0 * night.electric;
+                    self.glows.push(Glow { at, ahead: None, radius: 2.2, colour: window * 0.75 * on });
+                    if at.z - below < 140.0 && near(at, reach) {
+                        let corner = |(x, y): (f32, f32)| ((at.truncate() + vec2(x, y) * reach).extend(0.0), vec2(x, y) * reach);
+                        quad(&mut mesh, SQUARE.map(corner), (window * on).extend(0.34), vec4(2.0, reach, 0.0, 0.0));
+                    }
+                }
                 Lit::Engine(..) => {}
             }
         }

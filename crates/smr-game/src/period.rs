@@ -7,10 +7,22 @@ use smr_game::paving::Laid;
 /// start, most from about 1870 to 1930, then central heating, gas and oil.
 pub fn smoke(year: i32) -> f32 {
     const YEARS: [(i32, f32); 5] = [(1830, 0.75), (1870, 1.0), (1930, 1.0), (1960, 0.45), (1990, 0.25)];
-    let k = YEARS.iter().position(|y| y.0 > year).unwrap_or(YEARS.len());
-    match (k.checked_sub(1).map(|k| YEARS[k]), YEARS.get(k)) {
+    between(&YEARS, year)
+}
+
+/// The part of the places for lanterns in the streets that have one: few oil and gas lamps at first, gas in
+/// every town by and by, electric light from the eighties on.
+pub fn lanterns(year: i32) -> f32 {
+    const YEARS: [(i32, f32); 6] = [(1828, 0.1), (1850, 0.22), (1880, 0.36), (1910, 0.5), (1935, 0.6), (1970, 0.7)];
+    between(&YEARS, year)
+}
+
+/// What lies between the years of a list.
+fn between(years: &[(i32, f32)], year: i32) -> f32 {
+    let k = years.iter().position(|y| y.0 > year).unwrap_or(years.len());
+    match (k.checked_sub(1).map(|k| years[k]), years.get(k)) {
         (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (year - a.0) as f32 / (b.0 - a.0) as f32,
-        _ => YEARS[k.min(YEARS.len() - 1)].1,
+        _ => years[k.min(years.len() - 1)].1,
     }
 }
 
@@ -179,6 +191,12 @@ mod tests {
         assert_eq!(of(&["Metropolis", "TAG_UK_NAME_LONDON", "TAG_UK_NAME_POOLE"], true), Region::Britain);
         assert_eq!(of(&["TAG_US_NORTHEAST_NAME_BALTIMORE"], false), Region::Northeast);
         assert_eq!((of(&["TAG_MP01_NAME_ALEXIA"], false), of(&[], true)), (Region::America, Region::Europe));
+    }
+
+    #[test]
+    fn there_are_ever_more_lanterns() {
+        let all = [1700, 1828, 1870, 1900, 1950, 2000].map(lanterns);
+        assert!(all.is_sorted() && (all[0], all[5]) == (0.1, 0.7), "{all:?}");
     }
 
     #[test]
