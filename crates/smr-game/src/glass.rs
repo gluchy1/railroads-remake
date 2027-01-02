@@ -45,7 +45,8 @@ pub fn metal(name: &str, tint: Color) -> Color {
         "report/competition/CS_dark_plate.tga" | "report/competition/CS_darker_plate.tga" => {
             ([0.27, 0.267, 0.264, 0.4], [0.15, 0.148, 0.146, 0.44])
         }
-        "panel_bevel_highlighted.tga" | "panel_button.tga" => ([0.4, 0.396, 0.392, 0.58], [0.24, 0.237, 0.234, 0.62]),
+        "panel_bevel_highlighted.tga" => ([0.33, 0.326, 0.32, 0.5], [0.18, 0.177, 0.174, 0.58]),
+        "panel_button.tga" => ([0.4, 0.396, 0.392, 0.58], [0.24, 0.237, 0.234, 0.62]),
         // the field under a train's buttons, and the lines between the rows
         "panel_color.tga" => ([0.72, 0.72, 0.72, 0.8], [0.52, 0.52, 0.52, 0.8]),
         "report_separator.tga" | "report_separator_thin.tga" => ([0.8, 0.795, 0.79, 0.55], [0.6, 0.595, 0.59, 0.5]),
@@ -107,6 +108,16 @@ pub fn ink(c: Color) -> Color {
 /// What lies under the letters: light no more.
 pub fn shade(c: Color) -> Color {
     if on() { Color::new(0.0, 0.0, 0.0, 0.8 * c.a) } else { c }
+}
+
+/// The chosen row: `lighter` than the others, with a bright edge and a bar at its left. Nothing on the light pages,
+/// whose own pictures show it.
+pub fn mark(r: Rect, lighter: f32) {
+    if on() {
+        draw_rectangle(r.x, r.y, r.w, r.h, Color::new(1.0, 0.97, 0.9, lighter));
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, Color::new(0.95, 0.9, 0.78, 0.55));
+        draw_rectangle(r.x, r.y, 4.0, r.h, Color::new(0.97, 0.88, 0.66, 0.95));
+    }
 }
 
 #[cfg(test)]

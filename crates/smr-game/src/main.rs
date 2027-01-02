@@ -3885,12 +3885,17 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             pointers = labels::pointers(&game, &eye, &trade, &panels, middle);
         }
+        // a report lies over all of this; behind a dark one only the map is seen
+        let covered = reports.open.is_some() && buy.is_none();
+        let bare_map = covered && opts.glass;
         let mut panels = hud.panels().to_vec();
         panels.push(list.rect(&game));
         panels.extend(top_buttons.iter().filter_map(|&(rect, button)| matches!(button, TopButton::Window).then_some(rect)));
-        labels::names(&game, &mut uitex, &eye, focus, chosen, &panels, &pointers);
-        labels::draw_pointers(&game, &mut uitex, &pointers);
-        for (p, text, gain, since) in &floats {
+        if !bare_map {
+            labels::names(&game, &mut uitex, &eye, focus, chosen, &panels, &pointers);
+            labels::draw_pointers(&game, &mut uitex, &pointers);
+        }
+        for (p, text, gain, since) in floats.iter().filter(|_| !bare_map) {
             if let Some(s) = project(&matrix, *p) {
                 toolui::rising(text, s, *gain, get_time() - since);
             }
@@ -3908,12 +3913,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
             _ => None,
         };
-        if let Some((price, p, h)) = price
+        if let Some((price, p, h)) = price.filter(|_| !bare_map)
             && let Some(s) = project(&matrix, p)
         {
             toolui::track_price(&price, s, h);
         }
-        if let Some(d) = &depot {
+        if let Some(d) = depot.as_ref().filter(|_| !bare_map) {
             toolui::depot_price(d, mouse);
         }
 
@@ -3935,7 +3940,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         } else {
             toolui::Step::Click
         };
-        toolui::hint(tool, step);
+        if !bare_map {
+            toolui::hint(tool, step);
+        }
         let gone = format!("Your railroad was taken over. Game over ({} loads the quick save).", keys::by_system("Cmd+Shift+L", "F12"));
         // our own messages go after ten seconds
         if message != message_seen.0 {
@@ -3953,7 +3960,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         alert_rows.clear();
         let mut alert_y = 47.0;
         let own = (!line.is_empty()).then_some((line.as_str(), None));
-        for (line, k) in own.into_iter().chain(game.column.iter().map(|a| (game.news[a.message].as_str(), Some(a.message)))) {
+        let column = game.column.iter().map(|a| (game.news[a.message].as_str(), Some(a.message)));
+        for (line, k) in own.into_iter().chain(column).filter(|_| !bare_map) {
             let icon = k.map(|_| alert_icon(line));
             let row = toolui::alert(&game, &mut uitex, icon, line, alert_y, mouse);
             if let Some(k) = k {
@@ -3963,7 +3971,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         }
         top_buttons.clear();
         //
-        let plates_left = if !game.level().train_table {
+        let plates_left = if !game.level().train_table && !bare_map {
             tradeui::draw_plates(&game, &mut uitex, &shares_open, mouse, &mut top_buttons)
         } else {
             screen_width()
@@ -3972,7 +3980,6 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             tradeui::compass(plates_left, view.yaw, mouse, &mut top_buttons);
         }
         let painting = buy.is_none() && customize.as_ref().is_some_and(|c| c.report == reports.open.is_some());
-        let covered = reports.open.is_some() && buy.is_none();
         if covered {
             tips::none();
             top_buttons.clear();

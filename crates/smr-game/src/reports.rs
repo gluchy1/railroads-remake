@@ -212,6 +212,9 @@ fn entry(tex: &mut UiTex, r: Rect, state: usize) {
             glass::metal("panel_button.tga", WHITE),
         );
     }
+    if state == 1 {
+        glass::mark(r, 0.14);
+    }
 }
 
 /// Panel_Huge: a frame with curved top right and bottom left corners; without the lower one it
@@ -1161,6 +1164,7 @@ impl Reports {
                 let (from, to) = (era.begin.1 as f32, era.end.1 as f32);
                 year_at = Some(block.y + ((now as f32 - from) * block.h / (to - from).max(1.0)).round());
                 skin(tex, "panel_bevel_highlighted.tga", block, [12.0, 11.0, 12.0, 11.0], Fill::Stretch, WHITE);
+                glass::mark(block, 0.0);
             } else {
                 bevel(tex, block);
             }
