@@ -66,6 +66,7 @@ pub mod lists;
 pub mod locate;
 #[cfg(test)]
 mod long_trains;
+pub mod mapengines;
 pub mod maps;
 pub mod meshes;
 pub mod mirror;

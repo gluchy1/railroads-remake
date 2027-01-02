@@ -126,6 +126,17 @@ impl Assets {
         }
     }
 
+    /// Recordings of `file`: `-000`, `-001` and so on up to the first missing, or else the one without a
+    /// number.
+    pub fn recordings(&self, file: &str) -> Vec<String> {
+        let base = file.to_lowercase();
+        let mut all: Vec<String> = (0..1000).map(|n| format!("{base}-{n:03}.wav")).take_while(|w| self.contains(w)).collect();
+        if all.is_empty() && !base.is_empty() {
+            all.extend(Some(format!("{base}.wav")).filter(|w| self.contains(w)));
+        }
+        all
+    }
+
     /// The small picture of a good for lines of text: the game has them in a folder of their own
     /// (`folder`), mods also among the rest.
     pub fn good_icon(&self, folder: &crate::files::Folder, name: &str) -> Option<crate::dds::Rgba> {

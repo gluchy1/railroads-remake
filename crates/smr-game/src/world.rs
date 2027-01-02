@@ -1118,8 +1118,8 @@ pub fn brought_engines(install: &Path) -> Vec<(String, std::collections::BTreeSe
     let mut known = crate::lists::without_mods(install, "RRT_Trains.xml").map(|t| names(&t)).unwrap_or_default();
     let mut all = Vec::new();
     for m in crate::files::mods(install) {
-        let Some(list) = m.list("RRT_Trains.xml").and_then(|p| read_xml(&p).ok()) else { continue };
-        let new: std::collections::BTreeSet<String> = names(&list.tree).difference(&known).cloned().collect();
+        let lists = m.lists("RRT_Trains.xml").into_iter().filter_map(|p| read_xml(&p).ok());
+        let new: std::collections::BTreeSet<String> = lists.flat_map(|l| names(&l.tree)).filter(|n| !known.contains(n)).collect();
         if !new.is_empty() {
             known.extend(new.iter().cloned());
             all.push((m.title, new));
