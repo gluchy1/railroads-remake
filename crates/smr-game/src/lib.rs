@@ -62,6 +62,8 @@ pub mod letters;
 pub mod light;
 pub mod lists;
 pub mod locate;
+#[cfg(test)]
+mod long_trains;
 pub mod maps;
 pub mod meshes;
 pub mod mirror;

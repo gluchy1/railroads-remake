@@ -1934,6 +1934,7 @@ impl Game {
         ensure!(stops.iter().all(|&s| self.net.stations[s].owner == self.actor), "Trains can only stop at your stations");
         if let Some(mut t) = self.rerouted(i, stops).filter(|_| asked.unwrap_or(0) == 0) {
             *t.waiting.as_mut().map_or(&mut t.plan, |w| &mut w.1) = plan.to_vec();
+            t.make_room(&self.net);
             (t.unlisted, t.chooses) = (false, false);
             self.trains[i] = t;
             self.list_anew(self.actor);
@@ -1954,6 +1955,7 @@ impl Game {
             .ok_or_else(|| anyhow::anyhow!("The stops are not connected"))?;
         self.spend("Transfer Train".to_string(), cost)?;
         t.plan = plan.to_vec();
+        t.make_room(&self.net);
         let strict = self.routing != 0;
         let old = &mut self.trains[i];
         t.moved_from(&self.net, old);
@@ -2394,6 +2396,7 @@ impl Game {
         train.slot = self.free_slot(self.actor);
         train.strict = self.routing != 0;
         train.plan = plan.to_vec();
+        train.make_room(&self.net);
         let price = self.train_price(&train.engine);
         self.spend(format!("Train {}", train.engine.name), price)?;
         let paint = self.players[self.actor].paint;
@@ -2947,7 +2950,7 @@ impl Game {
     /// The pieces a train stands on. The original does not see those behind the start of its route; more
     /// cars than its eight reach far back there.
     fn under_cars(&self, t: &Train) -> Vec<usize> {
-        let tail = if t.cars.len() > 8 { t.under_tail(&self.net) } else { Vec::new() };
+        let tail = if t.cars.len() > crate::train::USUAL_CARS { t.under_tail(&self.net) } else { Vec::new() };
         t.pieces_between(t.dist - t.length(), t.dist).map(|x| x.0).chain(tail).collect()
     }
 
