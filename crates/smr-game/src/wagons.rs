@@ -170,4 +170,15 @@ mod tests {
         e.tick(true, 0.1);
         assert_eq!(e.act(), (0, 0.0));
     }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn wheels_roll_as_far_as_they_are_round() {
+        let assets = crate::assets::Assets::open(&crate::world::install_dir()).unwrap();
+        for (kfm, high) in [("Goods_Car_v1.kfm", 9.95), ("Passenger_Car_TGV.kfm", 15.25), ("4_2_0_Norris_Tender_Car.kfm", 3.97)] {
+            let body = crate::actors::Body::load(&assets, kfm, &super::EVENTS).unwrap();
+            let way = body.rolls(super::WHEELS).unwrap();
+            assert!((way / std::f32::consts::TAU - high).abs() < 0.1, "{kfm}: {way}");
+        }
+    }
 }

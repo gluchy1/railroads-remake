@@ -1,6 +1,6 @@
 //! What our cars run on. Every bogie turns to where its rails go, every single axle of a long car keeps
 //! on them, and the wheels turn by the way they roll. In the game bogies are fast to their car, so that in
-//! a bend the wheels of a long one leave the rails, and all wheels turn twice as fast as they should.
+//! a bend the wheels of a long one leave the rails.
 use crate::meshes::Pose;
 use crate::model::{Binding, Model, SubMesh};
 use macroquad::math::{Mat4, Vec3, vec3};
