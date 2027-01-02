@@ -39,6 +39,8 @@ pub struct Options {
     pub weather: usize,
     pub intensity: f32,
     pub lamps: bool,
+    /// Herds on the meadows, wolves and bears by the woods.
+    pub animals: bool,
     pub anisotropy: u8,
     pub mirror_quality: usize,
     pub fxaa: bool,
@@ -121,6 +123,7 @@ impl Default for Options {
             weather: 0,
             intensity: 0.65,
             lamps: true,
+            animals: false,
             anisotropy: 1,
             mirror_quality: 0,
             fxaa: false,
@@ -544,6 +547,11 @@ const SECTIONS: [Section; 9] = [
             Row::Check("Water Reflections", "Mirror the shoreline in water with Medium or High shader quality.", |o| &mut o.reflections),
             Row::Check("Show Compass", "Shows the compass on the map.", |o| &mut o.compass),
             Row::Check("Original Cars", "Uses the original train cars. Load or start a game to see the change.", |o| &mut o.original_cars),
+            Row::Check(
+                "Animals",
+                "Cattle and sheep graze around the towns, and wolves and bears live by the woods as in that year.",
+                |o| &mut o.animals,
+            ),
         ],
     ),
     (

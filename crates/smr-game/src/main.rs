@@ -1,6 +1,7 @@
 // a program with a window, not one with a console
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod animalsound;
 mod atmosphere;
 mod finder;
 mod headless;
@@ -1627,9 +1628,13 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // sounds (not for scripted screenshots)
     let mut ambience = sound::Ambience::new(install);
     let mut train_sounds = trainsound::TrainSounds::new(install);
+    let mut animal_sounds = animalsound::AnimalSounds::default();
     let mut sfx = (!headless::on() && args.iter().all(|a| a != "--screenshot")).then(|| {
         let plain = sound::SCRIPTS.iter().map(|s| s.to_string());
-        sound::Sfx::load(install, plain.chain(ambience.scripts()).chain(train_sounds.scripts()).collect())
+        sound::Sfx::load(
+            install,
+            plain.chain(ambience.scripts()).chain(train_sounds.scripts()).chain(animalsound::AnimalSounds::scripts()).collect(),
+        )
     });
     let mut music = if sfx.is_some() { Some(sound::Music::new(install)) } else { None };
     let mut heard = (game.players[0].ledger.len(), false, 0i64, game.players[0].delivered.iter().sum::<u32>());
@@ -2828,6 +2833,9 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 train_sounds.call(sfx, &script, at, &ears);
             }
             train_sounds.tick(sfx, &game, matrix, &ears, get_frame_time());
+            let herds = models.as_ref().map(|m| &m.animals);
+            let near = |sort, at, reach| herds.into_iter().flat_map(move |a| a.near(sort, at, reach));
+            animal_sounds.tick(sfx, &ears, (world, atmosphere.night(&opts, game.calendar.year).dark), near, get_frame_time());
         }
         if !held && let Some(m) = models.as_mut() {
             m.settle(&mut game, lived);
@@ -3574,6 +3582,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             m.works.update(&mut m.cache, &m.assets, &game, &mut m.fx, matrix, lived);
             m.scenery.update(&mut m.cache, &m.assets, &game.world, &mut m.fx, matrix, lived);
             m.sync_track(&game);
+            if opts.animals {
+                m.live(&game, (matrix, camera.position), lived);
+            } else if !m.animals.is_empty() {
+                m.animals.clear();
+            }
             // Space held: no trees, buildings or other clutter in the way
             let bare = free_keys && is_key_down(KeyCode::Space);
             if std::mem::replace(&mut m.bare, bare) != bare {
@@ -3670,7 +3683,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             if get_time() - shade_of_plan.0 > 0.5 {
                 shade_of_plan = (get_time(), m.buildings.as_ref().map_or(0, |b| b.0), m.works.version + m.yards.version);
             }
-            (clutter_built, m.town, shade_of_plan.1, shade_of_plan.2, m.stands.version, m.track_key, m.bare).hash(&mut state);
+            (clutter_built, m.town, shade_of_plan.1, shade_of_plan.2, m.stands.version, m.track_key, m.bare, m.animals.version)
+                .hash(&mut state);
             // the lights of signals change without changing the shadows
             small.iter().for_each(|s| s.0.split('#').next().hash(&mut state));
             m.place_trains(&game, matrix);
@@ -3681,6 +3695,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                 smr_game::light::set_sky(sun, night);
             }
             m.cache.set_eye(None);
+            let moving = !game.trains.is_empty() || !m.animals.is_empty();
             // neither the two shadow pictures nor the two of the water are drawn at once
             let shared = std::cell::RefCell::new(&mut *m);
             shadows.update(
@@ -3694,8 +3709,12 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                     shared.borrow_mut().draw_standing(view, &small);
                     shared.borrow().shade_of_track(view);
                     shared.borrow().draw_scenery(view);
+                    shared.borrow().draw_animals(view, camera.position, false);
                 },
-                (!game.trains.is_empty()).then_some(|view| shared.borrow().shade_of_trains(view)),
+                moving.then_some(|view| {
+                    shared.borrow().shade_of_trains(view);
+                    shared.borrow().draw_animals(view, camera.position, true);
+                }),
             );
             terrain.set_shadows(&shadows);
             shared.borrow_mut().cache.set_shadows(&shadows);
@@ -3819,6 +3838,8 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         perf::mark("grain");
         if let Some(m) = models.as_mut() {
             m.draw_scenery(matrix);
+            m.draw_animals(matrix, camera.position, false);
+            m.draw_animals(matrix, camera.position, true);
             m.draw_faint(matrix, camera.position);
             perf::mark("faint");
             if let Some(d) = lay.disk {
@@ -4147,6 +4168,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         let closing = !others && !monkey::on() && quit::take();
         if others || closing {
             train_sounds.hold();
+            animal_sounds.hold();
             // A button held through a window does not turn the view or lay track.
             drag = None;
             lay = Lay::default();
@@ -4533,6 +4555,7 @@ struct Models {
     works: smr_game::works::Works,
     /// Rocks, rapids, animals and the like.
     scenery: smr_game::decor::Scenery,
+    animals: smr_game::animals::Animals,
 }
 
 /// What lights a model.
@@ -4595,6 +4618,7 @@ impl Models {
             yards: Default::default(),
             works: Default::default(),
             scenery: Default::default(),
+            animals: Default::default(),
             engines: Default::default(),
             frame: 0,
             vehicles: Default::default(),
@@ -4885,6 +4909,7 @@ impl Models {
         self.yards.clear();
         self.works.clear();
         self.scenery.clear();
+        self.animals.clear();
         self.stands.clear();
         self.pulled.clear();
         self.later.clear();
@@ -5342,6 +5367,31 @@ impl Models {
     fn draw_scenery(&self, view_proj: Mat4) {
         let f = smr_game::frustum::Frustum::new(view_proj);
         self.cache.draw(self.scenery.drawn().filter(|d| d.model.seen_at(&f, d.at)));
+    }
+
+    /// The animals go on by `dt` seconds.
+    fn live(&mut self, game: &Game, seen: (Mat4, Vec3), dt: f32) {
+        const STEP: f32 = 40.0;
+        let year = (game.calendar.year as i32).div_euclid(5) * 5;
+        let of = year as u32 * 1000 + game.world.cities.iter().map(|c| c.level).sum::<u32>() + game.world.industries.len() as u32;
+        self.animals.settle(
+            &mut self.cache,
+            &self.assets,
+            &game.world,
+            (of, smr_game::animals::fauna(year, smr_game::animals::Region::of(&game.world))),
+        );
+        self.animals.clear_way(self.track_key, || {
+            let along = |c: &smr_game::network::Curve| c.polyline((c.length / STEP).ceil() as usize + 1);
+            game.net.pieces.iter().flat_map(|p| along(&p.curve)).map(|p| vec2(p[0], p[1])).collect()
+        });
+        let trains: Vec<_> = game.trains.iter().filter(|t| t.speed > 0.0).map(|t| Vec2::from_slice(&t.pose(&game.net, t.dist).0)).collect();
+        self.animals.update(&game.world, &mut self.fx, seen, &trains, dt);
+    }
+
+    /// The herds, or the wild ones, seen by an eye.
+    fn draw_animals(&self, view_proj: Mat4, eye: Vec3, wild: bool) {
+        let f = smr_game::frustum::Frustum::new(view_proj);
+        self.cache.draw_living(self.animals.drawn(wild, eye).filter(|d| d.model.seen_at(&f, d.at)));
     }
 
     /// The bridges near water, for its pictures.

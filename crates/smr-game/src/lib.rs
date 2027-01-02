@@ -4,6 +4,7 @@ pub mod actors;
 pub mod ai;
 pub mod ani;
 pub mod anim;
+pub mod animals;
 pub mod assets;
 mod bake;
 pub mod bigmap;

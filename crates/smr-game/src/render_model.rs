@@ -85,6 +85,8 @@ pub struct ModelCache {
     /// Track: with the shadows cast on it, and without any.
     rails: Shade,
     built: Shade,
+    /// Animals: lit as the scene, with the shadows cast on them.
+    living: Shade,
     /// For parts without a texture.
     white: Texture2D,
     textures: HashMap<String, Texture2D>,
@@ -180,6 +182,7 @@ impl ModelCache {
             studio: shade(Light::Studio, 0.0),
             rails: shade(Light::Track, 1.0),
             built: shade(Light::Track, 0.0),
+            living: shade(Light::Scene, 1.0),
             white,
             textures: HashMap::new(),
             workshop: Default::default(),
@@ -211,19 +214,37 @@ impl ModelCache {
         Some(t)
     }
 
+    /// Keep a picture under another name as well, each of its points in the colour `f` makes of
+    /// its colour and its place (both 0 to 1).
+    pub fn repaint(&mut self, assets: &Assets, name: &str, to: &str, f: impl Fn(Vec3, Vec2) -> Vec3) {
+        if self.textures.contains_key(to) {
+            return;
+        }
+        let Some(mut levels) = decode_texture(assets, name) else { return };
+        for l in &mut levels {
+            let size = vec2(l.width as f32, l.height as f32);
+            for (i, p) in l.pixels.chunks_exact_mut(4).enumerate() {
+                let at = (vec2((i % l.width) as f32, (i / l.width) as f32) + 0.5) / size;
+                let c = f(vec3(p[0] as f32, p[1] as f32, p[2] as f32) / 255.0, at).clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
+                (0..3).for_each(|k| p[k] = c[k].round() as u8);
+            }
+        }
+        self.textures.insert(to.to_string(), crate::scene3d::upload_levels(&levels, true));
+    }
+
     /// Where the camera is, for shine and reflections; call before drawing a frame. None: only
     /// shadows are drawn from now on.
     pub fn set_eye(&mut self, eye: Option<Vec3>) {
-        [&self.world, &self.rails, &self.built].into_iter().for_each(|s| s.eye(eye));
+        [&self.world, &self.rails, &self.built, &self.living].into_iter().for_each(|s| s.eye(eye));
     }
 
     /// Cast shadows to show from now on.
     pub fn no_shadows(&mut self) {
-        self.rails.shadows(crate::passes::NOWHERE, None);
+        [&self.rails, &self.living].into_iter().for_each(|s| s.shadows(crate::passes::NOWHERE, None));
     }
 
     pub fn set_shadows(&mut self, s: &crate::passes::Shadows) {
-        self.rails.shadows(s.matrix(), Some(s.texture().clone()));
+        [&self.rails, &self.living].into_iter().for_each(|r| r.shadows(s.matrix(), Some(s.texture().clone())));
     }
 
     /// The picture and the shader maps of a part, of a train if it is dressed.
@@ -589,6 +610,11 @@ impl ModelCache {
     /// Draw rails in the open.
     pub fn draw_rails<'a>(&self, all: impl IntoIterator<Item = Drawn<'a>>) {
         self.rails.draw(all, false);
+    }
+
+    /// Draw animals, with the shadows cast on them.
+    pub fn draw_living<'a>(&self, all: impl IntoIterator<Item = Drawn<'a>>) {
+        self.living.draw(all, false);
     }
 
     /// Draw bridges, tunnels and the rails in them.
