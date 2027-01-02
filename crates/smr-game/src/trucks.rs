@@ -267,8 +267,8 @@ mod tests {
             ("_v2", "_steel", COACHES),
             ("_v2", "_europe_early", COACHES),
             ("_v2", "_europe_late", COACHES),
-            ("_v1", "_freight_1830", &["Food", "Coal", "Ore", "Oil"]),
-            ("_v1", "_freight_europe_1830", &["Food", "Coal", "Ore"]),
+            ("_v1", "_freight_1830", &["Food", "Coal", "Ore", "Oil", "Steel", "Goods", "Lumber"]),
+            ("_v1", "_freight_europe_1830", &["Food", "Coal", "Ore", "Steel", "Goods", "Lumber"]),
             (
                 "_v2",
                 "_freight_1900",
@@ -363,6 +363,23 @@ mod tests {
                     let inner = now.iter().filter(|v| v.z < 2.0).map(|v| (v.x - mid.x).abs()).fold(f32::MAX, f32::min);
                     assert!(r < 1e5 || (19.5..21.4).contains(&inner), "{name}: {inner}");
                 }
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn the_old_cars_have_a_box_at_each_end_of_an_axle() {
+        all_cars(|name, _, body, _| {
+            if !name.contains("_freight") || !name.contains("_v1") {
+                return;
+            }
+            let axles: Vec<&Axle> = body.trucks.iter().flat_map(|t| &t.axles).collect();
+            let own: Vec<Bone> = axles.iter().flat_map(|a| a.bones).flatten().collect();
+            let still = corners(&body.model, &body.pose(&[(crate::wagons::WHEELS, 0.0)]), |b| !own.contains(&b));
+            for (a, side) in axles.iter().flat_map(|a| [(a, -1.0), (a, 1.0)]) {
+                let of_box = |v: Vec3| (v.y - a.at).abs() < 3.5 && (v.z - a.high).abs() < 3.5 && (26.0..32.5).contains(&(v.x * side));
+                assert!(still.iter().filter(|c| of_box(c.1)).count() > 8, "{name}: {}", a.at);
             }
         });
     }

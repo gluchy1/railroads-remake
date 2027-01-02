@@ -10,6 +10,7 @@ use crate::cues::{BEFORE, Coming, Played};
 pub const EVENTS: [i32; 9] = [1, 5100, 5200, 5101, 5201, 3550, 3650, 3750, 5300];
 pub const WHEELS: usize = 0;
 const STAND: usize = 1;
+pub const EMPTY: usize = STAND + 1;
 const GO: usize = 3;
 pub const LOAD: usize = 5;
 const UNLOAD: usize = 8;

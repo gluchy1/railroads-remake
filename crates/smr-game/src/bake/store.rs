@@ -425,7 +425,7 @@ mod tests {
 
     #[test]
     fn the_cars_look_as_their_number_says() {
-        const SUM: u64 = 0x2562d9e96e190412;
+        const SUM: u64 = 0xa409aca5a41637fe;
         let now = sum_of_the_cars();
         assert_eq!(now, SUM, "Do cars look otherwise now? Then raise LOOKS. In any case put {now:#x} here.");
     }

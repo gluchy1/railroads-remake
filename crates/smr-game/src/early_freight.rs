@@ -604,11 +604,11 @@ pub(crate) fn build(kind: Kind, length: f32, top: f32) -> Built {
     Built { meshes: vec![shell, frame, wheels, doors, load], baked, more: Vec::new() }
 }
 
-const WHITE: Rgb = [214, 208, 192];
-const BARE: Rgb = [156, 138, 114];
+pub(crate) const WHITE: Rgb = [214, 208, 192];
+pub(crate) const BARE: Rgb = [156, 138, 114];
 
 /// Planks once painted, here and there bare and grey.
-fn worn(p: &mut Canvas, parts: &[u8], boards: Boards, bare: f32) {
+pub(crate) fn worn(p: &mut Canvas, parts: &[u8], boards: Boards, bare: f32) {
     p.all(parts, |d, s| {
         d.paint(s);
         d.boards(s, boards);
