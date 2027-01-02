@@ -216,8 +216,8 @@ impl Family {
             "_v2" => Self::LateFreight,
             _ => return None,
         };
-        // (before 1900 there are only cars for what all of them carry)
-        let ours = if family.is_first() { crate::freight::load(car).is_some() } else { is_freight(car) };
+        // (before 1900 there are not cars for all of it)
+        let ours = if family.is_first() { is_first_freight(car) } else { is_freight(car) };
         ours.then_some(family)
     }
 
@@ -362,7 +362,7 @@ impl Size {
     pub fn fits(self, file: &str) -> bool {
         let first = crate::assets::stem(file).to_ascii_lowercase().ends_with("_v1");
         if self.family.is_freight() {
-            return if self.family.is_first() { first && crate::freight::load(file).is_some() } else { !first && is_freight(file) };
+            return if self.family.is_first() { first && is_first_freight(file) } else { !first && is_freight(file) };
         }
         if self.family.is_first() {
             return is_mail(file).is_some() && first;
@@ -521,7 +521,12 @@ pub(crate) fn is_mail(file: &str) -> Option<bool> {
 
 /// Is `file` a freight car of the game that ours take the place of?
 fn is_freight(file: &str) -> bool {
-    crate::freight::load(file).is_some() || crate::shown::kind(file).is_some()
+    is_first_freight(file) || crate::shown::kind(file).is_some()
+}
+
+/// Has it one of ours from before 1900?
+fn is_first_freight(file: &str) -> bool {
+    crate::freight::load(file).is_some() || crate::early_flat::load(file).is_some()
 }
 
 /// Is the car `file` as the game came with it? One of a mod or a map is left alone, also where it
@@ -542,7 +547,8 @@ pub fn is_stock(assets: &crate::assets::Assets, file: &str) -> bool {
 pub(crate) fn make(size: Size, file: &str, known: Option<Arc<Shape>>) -> Option<Made> {
     if size.family.is_freight() && size.family.is_first() {
         let top = FIRST_ROOFS[usize::from(size.height)] / SCALE;
-        return crate::freight::make_first(size, file, top, size.family == Family::EuropeFreight);
+        let european = size.family == Family::EuropeFreight;
+        return crate::early_shown::make(size, file, top, european).or_else(|| crate::freight::make_first(size, file, top, european));
     }
     if size.family.is_freight() {
         if crate::shown::kind(file).is_some() {
@@ -798,7 +804,9 @@ fn clothe(body: &mut crate::actors::Body, size: Size, by: [f32; 2], file: &str, 
         for p in m.parts.iter_mut().filter(|p| !crate::freight::is_body(p)) {
             wheels(p, by);
         }
-        if crate::shown::kind(file).is_some() {
+        if size.family.is_first() && crate::early_flat::load(file).is_some() {
+            crate::early_shown::dress(body, size, file, made);
+        } else if crate::shown::kind(file).is_some() {
             crate::shown::dress(body, size, file, made);
         } else {
             crate::freight::dress(m, size, file, made);

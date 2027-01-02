@@ -79,16 +79,7 @@ pub(crate) fn dress(body: &mut Body, size: Size, file: &str, made: &Shape) {
     let lie = |k: usize, was: &SubMesh, load: &Mesh, turn: f32| match was.binding {
         Binding::Rigid(node) => laid(was, load, node, turn),
         Binding::Skin(..) if whole => laid(was, load, sways, turn),
-        Binding::Skin(..) => {
-            let mut p = laid(was, load, sways, turn);
-            let mut of = bodies(&p);
-            if kind(file) == Some(Kind::Logs) {
-                only_long(&mut p, &of);
-            } else {
-                together(&p, &mut of);
-            }
-            scattered(body, k, p, &of)
-        }
+        Binding::Skin(..) => falling(body, k, laid(was, load, sways, turn), kind(file) == Some(Kind::Logs)),
     };
     let mut parts = Vec::new();
     for (k, was) in m.parts.iter().enumerate() {
@@ -121,6 +112,17 @@ pub(crate) fn dress(body: &mut Body, size: Size, file: &str, made: &Shape) {
     m.parts = parts;
     m.min = [-42.0, size.back(), -0.3];
     m.max = [42.0, size.back() + size.len(), 112.0];
+}
+
+/// The load `p` in place of the game's, its part `k`, whose pieces fall into the car one by one.
+pub(crate) fn falling(body: &Body, k: usize, mut p: SubMesh, logs: bool) -> SubMesh {
+    let mut of = bodies(&p);
+    if logs {
+        only_long(&mut p, &of);
+    } else {
+        together(&p, &mut of);
+    }
+    scattered(body, k, p, &of)
 }
 
 /// The bodies a mesh is made of: for each corner the number of its own.

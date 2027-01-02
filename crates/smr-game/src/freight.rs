@@ -84,7 +84,7 @@ pub(crate) fn make(size: Size, file: &str, wooden: bool) -> Option<Made> {
     Some(Made { shape: Arc::new(shape), pictures: pictures(size, file, built.baked, [main, load.second(main)]) })
 }
 
-fn pictures(size: Size, file: &str, baked: Baked, [main, second]: [[u8; 3]; 2]) -> Vec<(String, Picture)> {
+pub(crate) fn pictures(size: Size, file: &str, baked: Baked, [main, second]: [[u8; 3]; 2]) -> Vec<(String, Picture)> {
     let name = |map: &str| format!("{}|{map}", size.shape(file));
     vec![
         (format!("{}|diff", size.key(file)), baked.layers.colour(main, second)),
@@ -109,7 +109,8 @@ fn first(load: Load, european: bool) -> (crate::early_freight::Kind, [u8; 3]) {
 }
 
 pub(crate) fn first_paint(file: &str, european: bool) -> Option<[u8; 3]> {
-    load(file).map(|l| first(l, european).1)
+    let flat = || crate::early_flat::load(file).map(|l| l.paint(european));
+    load(file).map(|l| first(l, european).1).or_else(flat)
 }
 
 /// One from before 1900, on the game's first car.

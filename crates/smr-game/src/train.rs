@@ -2577,8 +2577,8 @@ mod tests {
         let late = ["_freight_1900", "_freight_1900", "_freight_1935", "_freight_1935", "_freight_1950"];
         for kfm in ["Food_Car.kfm", "Coal_Car.kfm", "Ore_Car.kfm", "Oil_Car.kfm", "Steel_Car.kfm", "Grain_Car.Kfm"] {
             assert_eq!([1900, 1934, 1935, 1949, 1950].map(|y| style(kfm, &e, y)), late);
-            // before 1900 there are none for what lies on a car
-            let own = !matches!(kfm, "Steel_Car.kfm" | "Grain_Car.Kfm");
+            // before 1900 there are none for some of it
+            let own = kfm != "Grain_Car.Kfm";
             assert_eq!(style(kfm, &e, 1899), if own { "_freight_1830" } else { "_v2" });
         }
         for kfm in ["Gold_Car.kfm", "Pharm_Car.kfm"] {
@@ -2589,12 +2589,19 @@ mod tests {
         assert_eq!(style("Coal_Car.kfm", &Engine { car: "_v1".into(), ..e.clone() }, 1950), "_freight_1830");
         // an old engine gets the newer cars for what there is no older one of ours for
         let old = Engine { car: "_v1".into(), ..e.clone() };
-        assert_eq!([1899, 1900, 1950].map(|year| style("Steel_Car.kfm", &old, year)), ["_v1", "_freight_1900", "_freight_1900"]);
+        assert_eq!([1899, 1900, 1950].map(|year| style("Grain_Car.Kfm", &old, year)), ["_v1", "_freight_1900", "_freight_1900"]);
+        // and for steel, goods and wood, which lay on flat cars before 1900
+        for kfm in ["Steel_Car.kfm", "Goods_Car.kfm", "Lumber_Car.kfm"] {
+            let years = [1835, 1880, 1899, 1900, 1950].map(|year| style(kfm, &old, year));
+            assert_eq!(years, ["_freight_1830", "_freight_1830", "_freight_1830", "_freight_1900", "_freight_1900"], "{kfm}");
+        }
         // a mod's own cars stay, and where it has none ours come
         let bnsf = Engine { car: "_bnsf".into(), ..e.clone() };
         assert_eq!(style("Goods_Car.kfm", &bnsf, 1995), "_bnsf");
         let stirling = Engine { kfm: "4_2_2_Stirling.kfm".into(), year: 1868, car: "_v1".into(), ..e.clone() };
-        assert_eq!(style("Coal_Car.kfm", &stirling, 1870), "_freight_europe_1830");
+        for kfm in ["Coal_Car.kfm", "Steel_Car.kfm", "Goods_Car.kfm", "Lumber_Car.kfm"] {
+            assert_eq!([1870, 1899].map(|year| style(kfm, &stirling, year)), ["_freight_europe_1830"; 2], "{kfm}");
+        }
         assert_eq!(style("Coal_Car.kfm", &Engine { car: "_TGV".into(), ..e.clone() }, 1985), "_TGV");
         game.world.car_types[2].lent = vec!["_bnsf".into()];
         assert_eq!(game.new_car(&bnsf, 2).body.unwrap().style, "_freight_1950");

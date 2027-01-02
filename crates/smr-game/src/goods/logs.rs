@@ -15,12 +15,12 @@ const STAKE: u8 = 12;
 const BARK: u8 = 20;
 const CUT: u8 = 30;
 
-struct Log {
+pub(crate) struct Log {
     /// Its middle line from end to end, and how thick it is at both.
-    from: Vec3,
-    to: Vec3,
-    r: [f32; 2],
-    seed: f32,
+    pub from: Vec3,
+    pub to: Vec3,
+    pub r: [f32; 2],
+    pub seed: f32,
 }
 
 struct LogCar {
@@ -105,9 +105,8 @@ fn stake(m: &mut Mesh, c: &LogCar, x: f32, s: f32) {
     }
 }
 
-const SIDES: usize = 14;
-
-fn log(m: &mut Mesh, l: &Log, k: u8) {
+/// `sides`: how many faces it has around it. `parts`: its bark and its ends.
+pub(crate) fn log(m: &mut Mesh, l: &Log, sides: usize, parts: [u8; 2]) {
     // knots and flat places, and it is never quite straight
     let ring = |k: usize| {
         let t = [0.0, 0.03, 0.2, 0.42, 0.63, 0.84, 0.97, 1.0][k];
@@ -115,17 +114,17 @@ fn log(m: &mut Mesh, l: &Log, k: u8) {
         let bend = 0.8 * NOISE.at(t * 2.2 + l.seed, l.seed) - 0.4;
         let r = l.r[0] + (l.r[1] - l.r[0]) * t;
         let round = |i: usize| {
-            let a = TAU * i as f32 / SIDES as f32;
+            let a = TAU * i as f32 / sides as f32;
             let (sin, cos) = a.sin_cos();
             let own = r * (0.93 + 0.14 * NOISE.at(cos * 1.3 + l.seed * 3.0 + t * 5.0, sin * 1.3 + l.seed));
             // the bark is gone at the very ends
             let own = if k == 0 || k == 7 { own * 0.965 } else { own };
             mid + vec3(0.0, cos * own + bend, sin * own + bend * 0.4)
         };
-        (0..SIDES).map(round).collect::<Vec<_>>()
+        (0..sides).map(round).collect::<Vec<_>>()
     };
     let rings: Vec<_> = (0..8).map(ring).collect();
-    skin(m, &rings, |_, _| mark(BARK + k), mark(CUT + k));
+    skin(m, &rings, |_, _| mark(parts[0]), mark(parts[1]));
 }
 
 fn load(c: &LogCar) -> Mesh {
@@ -133,7 +132,7 @@ fn load(c: &LogCar) -> Mesh {
     let m = &mut mesh;
     let f = &c.f;
     for (k, l) in c.logs.iter().enumerate() {
-        log(m, l, k as u8);
+        log(m, l, 14, [BARK + k as u8, CUT + k as u8]);
     }
     let xs = c.stakes();
     let base = f.top + BUNK;
@@ -161,7 +160,7 @@ pub fn build(length: f32) -> Built {
 
 /// Furrowed bark: plates longer along the log than across it, dark between them. `a` goes along the log
 /// and `b` around it.
-fn bark(d: &mut Dab, s: &Spot, l: &Log) {
+pub(crate) fn bark(d: &mut Dab, s: &Spot, l: &Log) {
     let t = ((s.at.x - l.from.x) / (l.to.x - l.from.x)).clamp(0.0, 1.0);
     let mid = l.from.lerp(l.to, t);
     let turn = (s.at.y - mid.y).atan2(s.at.z - mid.z);
@@ -193,7 +192,7 @@ fn bark(d: &mut Dab, s: &Spot, l: &Log) {
 }
 
 /// Year rings around the heart, a crack or two, the bark around it all.
-fn cut(d: &mut Dab, s: &Spot, l: &Log) {
+pub(crate) fn cut(d: &mut Dab, s: &Spot, l: &Log) {
     let front = s.n.x > 0.0;
     let (mid, r) = if front { (l.to, l.r[1]) } else { (l.from, l.r[0]) };
     let (y, z) = (s.at.y - mid.y + 0.5, s.at.z - mid.z - 0.3);

@@ -23,15 +23,15 @@ const BRIGHT: u8 = 25;
 const THICK: f32 = 0.6;
 const DEEP: f32 = 1.2;
 
-struct Crate {
-    mid: Vec3,
-    size: Vec3,
+pub(crate) struct Crate {
+    pub mid: Vec3,
+    pub size: Vec3,
     /// How it is made: 0 with a frame, 1 with a frame and a slanting board, 2 of plain boards with two
     /// cleats.
-    style: u8,
+    pub style: u8,
     /// How much sun it saw, and what is written on it.
-    tint: f32,
-    text: [&'static str; 2],
+    pub tint: f32,
+    pub text: [&'static str; 2],
 }
 
 struct Gondola {
@@ -48,7 +48,8 @@ struct Gondola {
     engine: [f32; 2],
 }
 
-const CASK: [f32; 2] = [3.9, 11.6];
+/// The radius of a barrel and how high it is.
+pub(crate) const CASK: [f32; 2] = [3.9, 11.6];
 
 impl Gondola {
     fn new(length: f32) -> Self {
@@ -155,23 +156,28 @@ fn load(c: &Gondola) -> Mesh {
     for b in &c.crates {
         block(m, b.mid, b.size, mark(CRATE));
     }
-    let [r, high] = CASK;
     for &b in &c.barrels {
-        // the lid lies a little below the rim
-        let rings = [
-            (0.0, 0.0),
-            (0.0, r * 0.82),
-            (high * 0.3, r),
-            (high * 0.7, r),
-            (high, r * 0.82),
-            (high, r * 0.74),
-            (high - 0.5, r * 0.74),
-            (high - 0.5, 0.0),
-        ];
-        turned(m, b, Vec3::Z, &rings, 11, |k| if k < 5 { mark(BARREL) } else { mark(HEAD) });
+        barrel(m, b, [BARREL, HEAD]);
     }
     engine(m, c);
     mesh
+}
+
+/// One that stands on `foot`, its staves and its lid marked as these parts.
+pub(crate) fn barrel(m: &mut Mesh, foot: Vec3, [staves, lid]: [u8; 2]) {
+    let [r, high] = CASK;
+    // the lid lies a little below the rim
+    let rings = [
+        (0.0, 0.0),
+        (0.0, r * 0.82),
+        (high * 0.3, r),
+        (high * 0.7, r),
+        (high, r * 0.82),
+        (high, r * 0.74),
+        (high - 0.5, r * 0.74),
+        (high - 0.5, 0.0),
+    ];
+    turned(m, foot, Vec3::Z, &rings, 11, |k| if k < 5 { mark(staves) } else { mark(lid) });
 }
 
 /// An engine for a workshop on its two beams: a bed with a cylinder lying on it, and a flywheel.
@@ -264,8 +270,8 @@ fn paint(p: &mut Canvas, c: &Gondola) {
         d.mix([92, 84, 78], 0.8 * ramp(NOISE.rough(a * 0.35, b * 0.5 + 4.0), 0.4, 0.62));
         d.mix(RUST, 0.6 * ramp(NOISE.rough(a * 0.5 + 9.0, b * 0.4), 0.5, 0.75));
     });
-    p.all(&[CRATE], |d, s| planked(d, s, c));
-    p.all(&[BARREL, HEAD], |d, s| cask(d, s, c));
+    p.all(&[CRATE], |d, s| planked(d, s, &c.crates));
+    p.all(&[BARREL, HEAD], |d, s| cask(d, s, &c.barrels));
     p.all(&[BED], |d, s| d.painted(s, [38, 92, 66]));
     p.all(&[WHEEL], |d, s| d.painted(s, [168, 40, 32]));
     p.all(&[BRIGHT], |d, s| {
@@ -273,7 +279,7 @@ fn paint(p: &mut Canvas, c: &Gondola) {
         d.light(1.1);
     });
     side(p, c);
-    letters(p, c);
+    letters(p, CRATE, &c.crates);
 }
 
 fn side(p: &mut Canvas, c: &Gondola) {
@@ -316,16 +322,16 @@ fn on_face(b: &Crate, s: &Spot) -> [f32; 4] {
     }
 }
 
-fn of_point(c: &Gondola, at: Vec3) -> &Crate {
+fn of_point(crates: &[Crate], at: Vec3) -> &Crate {
     let off = |b: &Crate| {
         let d = (at - b.mid).abs() - b.size * 0.5;
         d.x.max(d.y).max(d.z).abs()
     };
-    c.crates.iter().min_by(|a, b| off(a).total_cmp(&off(b))).expect("there are crates")
+    crates.iter().min_by(|a, b| off(a).total_cmp(&off(b))).expect("there are crates")
 }
 
-fn planked(d: &mut Dab, s: &Spot, c: &Gondola) {
-    let b = of_point(c, s.at);
+pub(crate) fn planked(d: &mut Dab, s: &Spot, crates: &[Crate]) {
+    let b = of_point(crates, s.at);
     let [u, v, w, h] = on_face(b, s);
     let pine = [[196, 162, 110], [180, 146, 98], [204, 176, 128]][(b.tint * 2.99) as usize];
     fresh(d, s, pine, 2.6);
@@ -364,13 +370,14 @@ fn planked(d: &mut Dab, s: &Spot, c: &Gondola) {
 
 const STENCIL: Rgb = [44, 38, 34];
 
-fn letters(p: &mut Canvas, c: &Gondola) {
-    if p.part() != CRATE {
+/// What is written on the crates, which are all of the same part.
+pub(crate) fn letters(p: &mut Canvas, part: u8, crates: &[Crate]) {
+    if p.part() != part {
         return;
     }
-    for b in &c.crates {
-        let l = p.lay_by(&[CRATE], |s| {
-            let own = std::ptr::eq(of_point(c, s.at), b) && s.n.z.abs() < 0.7;
+    for b in crates {
+        let l = p.lay_by(&[part], |s| {
+            let own = std::ptr::eq(of_point(crates, s.at), b) && s.n.z.abs() < 0.7;
             let [u, v, ..] = on_face(b, s);
             if own { [u, v] } else { [u + 5000.0, v + 5000.0] }
         });
@@ -387,9 +394,9 @@ fn letters(p: &mut Canvas, c: &Gondola) {
 }
 
 /// Staves of oak in iron hoops.
-fn cask(d: &mut Dab, s: &Spot, c: &Gondola) {
+pub(crate) fn cask(d: &mut Dab, s: &Spot, barrels: &[Vec3]) {
     let off = |b: &Vec3| (s.at.x - b.x).hypot(s.at.y - b.y);
-    let b = c.barrels.iter().min_by(|a, b| off(a).total_cmp(&off(b))).expect("there are barrels");
+    let b = barrels.iter().min_by(|a, b| off(a).total_cmp(&off(b))).expect("there are barrels");
     let (x, y) = (s.at.x - b.x, s.at.y - b.y);
     let oak = if chance(b.x, b.y) > 0.6 { [150, 104, 62] } else { [172, 124, 76] };
     if s.n.z.abs() > 0.8 {

@@ -9,9 +9,9 @@ use macroquad::math::{Quat, Vec3, vec3};
 use std::f32::consts::TAU;
 
 mod autos;
-mod crates;
+pub(crate) mod crates;
 mod grain;
-mod logs;
+pub(crate) mod logs;
 mod milk;
 mod old_autos;
 mod paper;
@@ -189,7 +189,7 @@ impl Frame {
 /// A skin over rings of as many points each, from one end to the other: logs, canvas, bodies of motor
 /// cars. It is smooth where it bends less than some 45 degrees. Turning the same way round as a right
 /// hand that points along.
-fn skin(m: &mut Mesh, rings: &[Vec<Vec3>], side: impl Fn(usize, usize) -> [f32; 2], ends: [f32; 2]) {
+pub(crate) fn skin(m: &mut Mesh, rings: &[Vec<Vec3>], side: impl Fn(usize, usize) -> [f32; 2], ends: [f32; 2]) {
     let n = rings[0].len();
     let quad = |r: usize, k: usize| [rings[r][k], rings[r][(k + 1) % n], rings[r + 1][(k + 1) % n], rings[r + 1][k]];
     let flat = |r: usize, k: usize| {
@@ -292,7 +292,7 @@ fn deck(d: &mut Dab, s: &Spot, bolts: f32) {
 }
 
 /// Sawn wood that was never painted, its grain along the longer side of the face: `wide` is a board.
-fn fresh(d: &mut Dab, s: &Spot, rgb: Rgb, wide: f32) {
+pub(crate) fn fresh(d: &mut Dab, s: &Spot, rgb: Rgb, wide: f32) {
     d.planks(s, Boards { wide, upright: false, joint: 0.22 });
     let [a, b] = s.flat;
     let light = (d.rgb.x / 128.0).clamp(0.3, 1.5);

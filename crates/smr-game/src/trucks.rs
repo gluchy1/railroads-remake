@@ -267,8 +267,8 @@ mod tests {
             ("_v2", "_steel", COACHES),
             ("_v2", "_europe_early", COACHES),
             ("_v2", "_europe_late", COACHES),
-            ("_v1", "_freight_1830", &["Food", "Coal", "Ore", "Oil"]),
-            ("_v1", "_freight_europe_1830", &["Food", "Coal", "Ore"]),
+            ("_v1", "_freight_1830", &["Food", "Coal", "Ore", "Oil", "Steel", "Goods", "Lumber"]),
+            ("_v1", "_freight_europe_1830", &["Food", "Coal", "Ore", "Steel", "Goods", "Lumber"]),
             (
                 "_v2",
                 "_freight_1900",
