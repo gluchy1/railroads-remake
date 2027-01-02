@@ -357,7 +357,7 @@ impl Chart {
     fn axes(&self, ground: Color, edge: Color, grid: Color, upright: bool) {
         let p = self.plot;
         let marks = |a: [f32; 3]| (0..=((a[1] - a[0]) / a[2]).round() as i32).map(move |k| a[0] + k as f32 * a[2]);
-        draw_rectangle(p.x, p.y, p.w, p.h, glass::paper(ground));
+        draw_rectangle(p.x, p.y, p.w, p.h, glass::paper(if glass::on() { WHITE } else { ground }));
         let (black, grid) = (glass::ink(BLACK), if glass::on() { Color::new(1.0, 1.0, 1.0, 0.14) } else { grid });
         let mut widest = 0.0f32;
         for v in marks(self.y) {
@@ -413,7 +413,7 @@ fn chart_shade(tex: &mut UiTex, r: Rect) {
 
 pub fn swatch(x: f32, y: f32, c: Color) {
     draw_rectangle(x, y - 5.0, 10.0, 10.0, c);
-    draw_rectangle_lines(x, y - 5.0, 10.0, 10.0, 2.0, BLACK);
+    draw_rectangle_lines(x, y - 5.0, 10.0, 10.0, 2.0, glass::ink(BLACK));
 }
 
 /// Move what stands at `tops`, from the top down, `step` apart between `from` and `to`; closer
@@ -997,7 +997,7 @@ impl Reports {
             at[at.len() - 1] - 20.0,
             names.len().div_ceil(3) as f32 * 17.0 + 17.0,
         );
-        draw_rectangle_lines(b.x, b.y, b.w, b.h, 2.0, BLACK);
+        draw_rectangle_lines(b.x, b.y, b.w, b.h, 2.0, glass::ink(BLACK));
         for (k, name) in names.iter().enumerate() {
             let (x, y) = (b.x + at[k % 3], b.y + 17.0 + (k / 3) as f32 * 17.0);
             swatch(x, y, ui::owner_color(live[k]));
@@ -1393,7 +1393,7 @@ impl Reports {
             c.line(spread(v, years), 3.0, color(g));
         }
         put("Goods", o.x + 300.0, o.y + 19.0, 29.0, Face::Sans, BLACK, At::Mid);
-        draw_rectangle_lines(key.x, key.y, key.w, key.h, 2.0, BLACK);
+        draw_rectangle_lines(key.x, key.y, key.w, key.h, 2.0, glass::ink(BLACK));
         self.key = if more {
             let bar = Rect::new(key.x + key.w - 17.0, key.y + 1.0, 16.0, key.h - 2.0);
             ui::scroll(tex, bar, Rect::new(o.x, o.y, 600.0, 300.0), shown.len(), ROWS, self.key, mouse)
