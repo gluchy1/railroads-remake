@@ -491,21 +491,16 @@ impl Game {
         }
     }
 
-    /// 1 January: the game ends at End Year, or when the years
-    /// granted by "Continue playing" run out, and from then on every New Year. False when that
-    /// is all the news of the day.
-    pub(crate) fn new_year_end_check(&mut self) -> bool {
-        self.goals.years_left = self.goals.years_left.map(|n| n.saturating_sub(1));
-        if self.level().train_table {
-            return true;
+    /// 1 January: the game ends at End Year, and once more when the years
+    /// granted by "Continue playing" run out. (The original ends it every New Year from then on, and
+    /// has no other news of the day any more.)
+    pub(crate) fn new_year_end_check(&mut self) {
+        let left = self.goals.years_left;
+        self.goals.years_left = left.map(|n| n.saturating_sub(1));
+        let past_end = self.goals.end_year > 0 && self.calendar.year >= self.goals.end_year;
+        if !self.level().train_table && (left == Some(1) || left.is_none() && past_end) {
+            self.goals.over = true;
         }
-        let ends = self.goals.end_year > 0 && self.calendar.year >= self.goals.end_year;
-        match self.goals.years_left {
-            Some(0) => self.goals.over = true,
-            None if ends => self.goals.over = true,
-            _ => {}
-        }
-        self.goals.years_left != Some(0)
     }
 
     /// "Continue playing": another 100 years.
@@ -956,17 +951,26 @@ mod end_tests {
         g.continue_playing();
         assert_eq!(g.goals.years_left, Some(100));
         assert!(!g.goals.over);
-        // when they have run out, it ends again every New Year
+        // when they have run out, it ends once more
         g.goals.years_left = Some(1);
-        for year in [1832, 1833] {
-            while g.calendar.year < year {
-                assert!(!g.goals.over);
-                g.step();
-            }
-            assert!(g.goals.over);
-            g.continue_playing();
-            assert_eq!((g.goals.over, g.goals.years_left), (false, Some(0)));
+        while g.calendar.year < 1832 {
+            assert!(!g.goals.over);
+            g.step();
         }
+        assert!(g.goals.over);
+        g.continue_playing();
+        assert_eq!((g.goals.over, g.goals.years_left), (false, Some(0)));
+        // and never again, in a game loaded after that as well; the other news of a New Year still comes
+        let path = std::env::current_exe().unwrap().with_file_name(format!("end-{}.json", std::process::id()));
+        g.save_game(&path).unwrap();
+        g = Game::load_game(World::load_us_east(&install).unwrap(), &path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let prices = g.events.prices[0].len();
+        while g.calendar.year < 1834 {
+            g.step();
+            assert!(!g.goals.over, "over again in {}", g.calendar.year);
+        }
+        assert_eq!(g.events.prices[0].len(), prices + 2);
         g.retire();
         assert!(g.goals.over);
     }
