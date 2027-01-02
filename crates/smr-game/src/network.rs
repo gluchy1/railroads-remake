@@ -262,6 +262,15 @@ impl Curve {
         self.profile = z;
     }
 
+    /// A ball that all of it is in: its middle and how far that reaches. No point of a line is further
+    /// from the middle between its ends than half of its length.
+    fn around(&self) -> ([f32; 3], f32) {
+        let (a, b) = (self.point(0.0), self.point(1.0));
+        let middle = [0, 1, 2].map(|k| (a[k] + b[k]) / 2.0);
+        let up = self.profile.iter().map(|z| (z - middle[2]).abs()).fold((a[2] - middle[2]).abs(), f32::max);
+        (middle, (self.length / 2.0).hypot(up))
+    }
+
     pub fn point(&self, t: f32) -> [f32; 3] {
         let mut p: [f32; 3] = std::array::from_fn(|a| {
             let c = self.coeff[a];
@@ -1041,14 +1050,29 @@ impl Network {
         best.map(|b| (b.0, b.1))
     }
 
-    /// The track seen under the mouse: the first piece of `owner` the
-    /// ray from `o` along `d` meets, by its boxes, one around each copy of the 90 units long rail
-    /// model ([`SLEEPERS`], [`BED`]). Gives the piece, the arc length of the box the ray leaves
+    /// The track seen under the mouse: of the pieces of `owner` the ray from `o` along `d` meets, by
+    /// their boxes, one around each copy of the 90 units long rail model ([`SLEEPERS`], [`BED`]),
+    /// the one whose middle it passes closest: the boxes of slanted track are wide, and where
+    /// tracks merge several lie over each other. One well in front, as a bridge over another
+    /// track, goes first where the ray is on it. Gives the piece, the arc length of the box the ray leaves
     /// first (box k of n stands for k/(n - 1) of the piece, so the first and the last for its ends)
     /// and how many times `d` away it leaves it.
     pub fn under_ray(&self, structures: &structures::Structures, o: [f32; 3], d: [f32; 3], owner: usize) -> Option<(PieceId, f32, f32)> {
-        self.pieces.iter().enumerate().filter(|x| x.1.owner == owner).find_map(|(k, piece)| {
+        let long = d.iter().map(|x| x * x).sum::<f32>().sqrt();
+        // how far the ray passes a point
+        let off = |p: [f32; 3]| {
+            let v = [0, 1, 2].map(|a| p[a] - o[a]);
+            let t = (0..3).map(|a| v[a] * d[a]).sum::<f32>() / (long * long);
+            (0..3).map(|a| (v[a] - d[a] * t).powi(2)).sum::<f32>().sqrt()
+        };
+        // (most pieces are nowhere near it, and the boxes of all of them took a tenth of every frame)
+        let near = |c: &Curve| {
+            let (middle, reach) = c.around();
+            off(middle) <= reach + TILE * 1.5
+        };
+        let hits = self.pieces.iter().enumerate().filter(|x| x.1.owner == owner && near(&x.1.curve)).filter_map(|(k, piece)| {
             let c = &piece.curve;
+            let mut miss = f32::MAX;
             let on_bridge = |x: f32| {
                 piece.spans.iter().any(|s| s.kind == structures::Kind::Bridge && (s.start..=s.start + structures.span_len(s)).contains(&x))
             };
@@ -1076,12 +1100,21 @@ impl Network {
                     let (x, y) = ((lo[a] - o[a]) / d[a], (hi[a] - o[a]) / d[a]);
                     (near, far) = (near.max(x.min(y)), far.min(x.max(y)));
                 }
-                if near <= far && best.is_none_or(|b| far < b.0) {
-                    best = Some((far, i));
+                if near <= far {
+                    for n in 0..=12 {
+                        miss = miss.min(off(c.point(((from + n as f32 * TILE / 12.0) / c.length).min(1.0))));
+                    }
+                    if best.is_none_or(|b| far < b.0) {
+                        best = Some((far, i));
+                    }
                 }
             }
-            best.map(|(far, i)| (k, if i == 0 { 0.0 } else { c.arc_at(i as f32 / last as f32) }, far))
-        })
+            best.map(|(far, i)| (miss, (k, if i == 0 { 0.0 } else { c.arc_at(i as f32 / last as f32) }, far)))
+        });
+        let hits: Vec<_> = hits.collect();
+        let &(_, closest) = hits.iter().min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let over = hits.iter().filter(|h| h.0 <= HALF_TRACK && (closest.2 - h.1.2) * long > WELL_IN_FRONT);
+        Some(over.min_by(|a, b| a.1.2.total_cmp(&b.1.2)).map_or(closest, |h| h.1))
     }
 
     /// Where an end of `owner`'s new track catches on its own track, whatever the zoom: a track end with room left within 75 units in space, the
@@ -2498,6 +2531,73 @@ mod tests {
         assert!(half.derivative(1.0)[2].abs() < 0.01, "level at the cut");
     }
 
+    /// Two tracks that leave a merge side by side: each is taken where the mouse is on its rails,
+    /// whichever was built first; and a bridge before the track under it.
+    #[test]
+    fn each_track_of_a_merge_can_be_picked() {
+        let structures = structures::Structures::default();
+        for turn in [0.0f32, 0.4, 0.8, 1.2, 2.0, 2.9] {
+            let at = |along: f32, aside: f32| [along * turn.cos() - aside * turn.sin(), along * turn.sin() + aside * turn.cos(), 0.0];
+            let main = Curve::new(at(0.0, 0.0), turn, at(1200.0, 0.0), turn).unwrap();
+            let branch = Curve::new(at(0.0, 0.0), turn, at(1100.0, 300.0), turn + 0.5).unwrap();
+            for first in [0, 1] {
+                let mut net = Network::default();
+                let from = net.add_node(at(0.0, 0.0), 0.0);
+                let ends = [net.add_node(at(1200.0, 0.0), 0.0), net.add_node(at(1100.0, 300.0), 0.0)];
+                for k in [first, 1 - first] {
+                    net.add_piece(from, ends[k], if k == 0 { main.clone() } else { branch.clone() });
+                }
+                let (mut wrong, mut all) = (0, 0);
+                for (k, c, other) in [(0, &main, &branch), (1, &branch, &main)] {
+                    for i in 1..40 {
+                        let p = c.point(i as f32 / 40.0);
+                        if closest_arc(other, [p[0], p[1]]).1 < 16.0 {
+                            continue;
+                        }
+                        // as the camera looks: from above and aside
+                        let d = [0.3, 0.6, -0.74];
+                        let o = [0, 1, 2].map(|a| p[a] - d[a] * 1500.0);
+                        all += 1;
+                        wrong += usize::from(net.under_ray(&structures, o, d, 0).map(|r| r.0) != Some(if k == first { 0 } else { 1 }));
+                    }
+                }
+                assert!(all > 40 && wrong == 0, "turned {turn}, {first} built first: {wrong} of {all} wrong");
+            }
+        }
+        // a bridge 150 above, pointed at a little beside its middle, whichever was built first: looked
+        // at from straight above, and slanted with the track under it right behind the pointer
+        for d in [[1e-6, 1e-6, -1.0], [0.0, 0.6, -0.8f32]] {
+            // where the ray has come down to the lower track
+            let under = 15.0 - d[1] / d[2] * 150.0;
+            for bridge in [0, 1] {
+                let mut net = Network::default();
+                for k in [0, 1] {
+                    let (y, z) = if k == bridge { (0.0, 150.0) } else { (under, 0.0) };
+                    let ends = [[-500.0, y, z], [500.0, y, z]].map(|p| net.add_node(p, 0.0));
+                    net.add_piece(ends[0], ends[1], Curve::new([-500.0, y, z], 0.0, [500.0, y, z], 0.0).unwrap());
+                }
+                let o = [0, 1, 2].map(|a| [1.0, 15.0, 150.0][a] - d[a] * 1500.0);
+                let seen = net.under_ray(&structures, o, d, 0).map(|r| r.0);
+                assert_eq!(seen, Some(bridge), "along {d:?}, the bridge built {bridge}.");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ball_holds_the_whole_curve() {
+        for turn in 0..12 {
+            for (x, y, z) in [(900.0, 0.0, 0.0), (700.0, 500.0, 120.0), (300.0, 260.0, -60.0), (2500.0, -900.0, 300.0)] {
+                let Some(c) = Curve::new([5.0, -3.0, 40.0], 0.0, [x, y, z], turn as f32 * 0.2 - 1.1) else { continue };
+                let (middle, reach) = c.around();
+                for i in 0..=200 {
+                    let p = c.point(i as f32 / 200.0);
+                    let off = (0..3).map(|a| (p[a] - middle[a]).powi(2)).sum::<f32>().sqrt();
+                    assert!(off <= reach + 1.0, "{off} of {reach} at {i}");
+                }
+            }
+        }
+    }
+
     /// A terminal of a saved game of 1.0, on track that its own signal cut 750 on: it still has its
     /// place on the whole of it, so trains stop short of it. One past the cut joins the rest.
     #[test]
@@ -2888,6 +2988,11 @@ const SLEEPERS: [(f32, f32, f32, f32); 6] = [
     (90.1, 26.21, 4.829, 0.0),
 ];
 const BED: [(f32, f32, f32, f32); 2] = [(0.03, 45.017, 21.0955, 7.2), (90.07, 45.017, 21.0955, 7.2)];
+
+/// Half the width of the sleepers.
+const HALF_TRACK: f32 = 34.08;
+/// How much nearer to the camera a track must be to cover another: more than two of a merge are apart.
+const WELL_IN_FRONT: f32 = 100.0;
 
 /// How far the rails and their bed (`track.nif`) reach below the curve: their top lies on it.
 const RAILS: f32 = 21.1;
