@@ -45,6 +45,9 @@ lamps at the ends of the track after dark. Their light falls on the ground and i
 (**Water Reflections**). Oil lamps give way to electric light from 1880 on. An engine, a building or a
 car that a mod brings has no lamps of its own. Uncheck it for a dark night.
 
+**Low Sun** (off by default, needs Dynamic Lighting) lights dawn and sunset by what the sun reaches: walls and ground in its light turn
+warm, the shade stays cool, and a morning has some haze far off. Without it one orange color lies over the whole picture.
+
 Choose clear skies, mist, rain, snow or changing weather and adjust the intensity.
 The clock and weather pause with play. Their phase belongs to the current session and is excluded from saves.
 Loading another save within that session keeps the phase. The effects are cosmetic.

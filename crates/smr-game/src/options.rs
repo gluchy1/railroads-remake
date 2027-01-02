@@ -39,6 +39,8 @@ pub struct Options {
     pub weather: usize,
     pub intensity: f32,
     pub lamps: bool,
+    /// At dawn and sunset only what the sun reaches is warm.
+    pub low_sun: bool,
     pub anisotropy: u8,
     pub mirror_quality: usize,
     pub fxaa: bool,
@@ -121,6 +123,7 @@ impl Default for Options {
             weather: 0,
             intensity: 0.65,
             lamps: true,
+            low_sun: false,
             anisotropy: 1,
             mirror_quality: 0,
             fxaa: false,
@@ -584,6 +587,11 @@ const SECTIONS: [Section; 9] = [
                 |_| names(&["Noon", "Dawn", "Sunset", "Night", "Cycle (3 min)", "Cycle (10 min)", "Cycle (30 min)"]),
                 |o| o.daylight.min(6),
                 |o, k| o.daylight = k,
+            ),
+            Row::Check(
+                "Low Sun",
+                "At dawn and sunset the sun colors what it reaches and leaves the rest cool, not one color over all. Needs Dynamic Lighting.",
+                |o| &mut o.low_sun,
             ),
             Row::Check("Night Lights", "Windows, passenger cars and headlights are lit after sunset.", |o| &mut o.lamps),
             Row::Choice(

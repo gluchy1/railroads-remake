@@ -118,6 +118,14 @@ impl Glare {
     }
 }
 
+/// The light of a low sun: what it does to the colours where it falls, with how strong it is, and
+/// where it does not, with the haze of a morning; and the shadows with their view.
+pub struct LowSun<'a> {
+    pub warm: [f32; 4],
+    pub cool: [f32; 4],
+    pub shadows: (&'a Texture2D, Mat4),
+}
+
 fn enabled(o: &Options) -> bool {
     o.fxaa || o.fog > 0.0 || o.volumetrics > 0 || o.motion_blur > 0.0 || o.focus_blur > 0.0
 }
@@ -129,14 +137,24 @@ fn needs_depth(o: &Options, moved: bool) -> bool {
 
 fn material() -> anyhow::Result<Paint> {
     use UniformType::{Float4, Mat4};
-    let uniforms =
-        [("back", Mat4), ("last", Mat4), ("eye", Float4), ("sun", Float4), ("effects", Float4), ("viewport", Float4), ("haze", Float4)]
-            .map(|(name, kind)| UniformDesc::new(name, kind))
-            .to_vec();
+    let uniforms = [
+        ("back", Mat4),
+        ("last", Mat4),
+        ("shade", Mat4),
+        ("eye", Float4),
+        ("sun", Float4),
+        ("effects", Float4),
+        ("viewport", Float4),
+        ("haze", Float4),
+        ("warm", Float4),
+        ("cool", Float4),
+    ]
+    .map(|(name, kind)| UniformDesc::new(name, kind))
+    .to_vec();
     Paint::new(
         "#version 150\nin vec3 position; uniform mat4 Projection, Model; void main(){ gl_Position=Projection*Model*vec4(position,1.0); }",
         include_str!("optics.glsl"),
-        MaterialParams { uniforms, textures: vec!["Depth".into(), "Clouds".into()], ..Default::default() },
+        MaterialParams { uniforms, textures: vec!["Depth".into(), "Clouds".into(), "Shade".into()], ..Default::default() },
     )
 }
 
@@ -219,23 +237,34 @@ impl Lens {
         }
     }
 
+    /// True if the light of the `low` sun is in the picture.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, o: &Options, camera: &Camera3D, sun: [f32; 3], night: Night, clouds: &Texture2D, time: f32, dt: f32) {
+    pub fn draw(
+        &mut self,
+        o: &Options,
+        camera: &Camera3D,
+        sun: [f32; 3],
+        night: Night,
+        clouds: &Texture2D,
+        time: f32,
+        dt: f32,
+        low: Option<LowSun>,
+    ) -> bool {
         let (w, h) = screen::pixels();
         // the glare of lamps needs the picture too, whether the lens is on or not
         let glare = night.windows > 0.0;
-        if !(enabled(o) || glare) || self.failed || w == 0 || h == 0 {
+        if !(enabled(o) || glare || low.is_some()) || self.failed || w == 0 || h == 0 {
             self.scene = None;
             self.forget_glare();
             self.previous = None;
-            return;
+            return false;
         }
         let matrix = camera.matrix();
         let last = self.previous_matrix(matrix, (w, h));
-        let depth = needs_depth(o, last != matrix) && !self.no_depth && !self.no_shader;
+        let depth = (low.is_some() || needs_depth(o, last != matrix)) && !self.no_depth && !self.no_shader;
         let lens = depth || o.fxaa && !self.no_shader;
         if !lens && !glare {
-            return;
+            return false;
         }
         if lens && self.shader.is_none() {
             match material() {
@@ -243,7 +272,7 @@ impl Lens {
                 Err(e) => {
                     eprintln!("Optics: {e:#}");
                     self.no_shader = true;
-                    return;
+                    return false;
                 }
             }
         }
@@ -253,12 +282,12 @@ impl Lens {
         let Some(scene) = self.scene.as_ref() else {
             self.failed = true;
             eprintln!("Optics: depth attachment unavailable");
-            return;
+            return false;
         };
         if !resolve(scene, w as i32, h as i32, depth) {
             // without the depth it may still do; the next frame tries
             (self.no_depth, self.failed) = (self.no_depth || depth, !depth);
-            return;
+            return false;
         }
         crate::perf::mark("resolve");
         if let Some(shader) = self.shader.as_ref().filter(|_| lens) {
@@ -276,6 +305,11 @@ impl Lens {
             shader.set_uniform("viewport", vec4(1. / w as f32, 1. / h as f32, drift.x, drift.y));
             let [r, g, b] = at_night([0.76, 0.84, 0.91], night.dark);
             shader.set_uniform("haze", vec4(r, g, b, 1.0 - 0.85 * night.dark));
+            let (warm, cool) = low.as_ref().filter(|_| depth).map_or(([0.0; 4], [0.0; 4]), |l| (l.warm, l.cool));
+            shader.set_uniform("warm", warm);
+            shader.set_uniform("cool", cool);
+            shader.set_uniform("shade", low.as_ref().map_or(Mat4::IDENTITY, |l| l.shadows.1));
+            shader.set_texture("Shade", low.as_ref().map_or(clouds, |l| l.shadows.0).clone());
             gl_use_material(shader);
             draw_texture_ex(
                 &scene.texture,
@@ -286,15 +320,17 @@ impl Lens {
             );
             gl_use_default_material();
         }
+        let lit = depth && low.is_some();
         if !glare {
             self.forget_glare();
-            return;
+            return lit;
         }
         // (one that failed once would fail every frame)
         let made = self.glare.get_or_insert_with(|| Glare::new().map_err(|e| eprintln!("Glare: {e:#}")).ok());
         if let Some(g) = made {
             g.draw(&scene.texture, night.dark, 0.42 * (night.windows * 4.0).min(1.0) * night.dark);
         }
+        lit
     }
 }
 
