@@ -1274,6 +1274,8 @@ impl Terrain3d {
     ) {
         let Some((towns, of, squares, laid)) = towns.filter(|_| self.quality > 0) else {
             self.ground.uniforms.paved = [0.0; 4];
+            // (it is a large picture)
+            self.paving = None;
             return;
         };
         let paving = self.paving.get_or_insert_with(|| crate::paving::Paving::new(world));

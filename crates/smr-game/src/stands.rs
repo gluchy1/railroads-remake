@@ -319,7 +319,7 @@ impl Stand {
             if takes.iter().any(|t| rails.iter().any(|&(p, _)| off(t, p) <= TRACK)) {
                 return None;
             }
-            let level = |p: &Vec2| (-140.0..45.0).contains(&(game.world.height_at([p.x, p.y]) - at.z));
+            let level = |p: &Vec2| (-140.0..45.0).contains(&(game.world.height_at([p.x, p.y]) - at.z)) && !game.world.is_wet_at([p.x, p.y]);
             let free = by == 0.0 || takes.iter().all(|t| t.iter().all(level) && fixed.iter().all(|h| apart(h, t)));
             let gone = if by == 0.0 { 0 } else { houses.iter().filter(|h| takes.iter().any(|t| !apart(h, t))).count() };
             (free && gone <= GIVES_WAY).then_some(gone)
@@ -465,6 +465,8 @@ pub struct Stands {
     stands: Vec<Stand>,
     /// Whether there was a game before this frame: its stations are not new.
     known: bool,
+    /// Whether the last frame had the houses of the towns.
+    town: bool,
     /// Goes up whenever what stands there changes its shape for good.
     pub version: usize,
 }
@@ -521,6 +523,8 @@ impl Stands {
         view: Mat4,
         dt: f32,
     ) {
+        // (all stations look anew at once, or some would stand aside for a while with the option off)
+        let turned = std::mem::replace(&mut self.town, town.is_some()) != town.is_some();
         let looks = self.walkers.get_or_insert_with(|| {
             let over =
                 ["passenger_opass_man_A.kfm", "passenger_opass_man_B.kfm", "passenger_opass_woman_A.kfm", "passenger_opass_woman_B.kfm"];
@@ -562,10 +566,12 @@ impl Stands {
             let bigger = (s.def != def).then(|| self.kind(assets, &def)).flatten();
             s.place = place;
             // (a few stations at a time, and a new one at once)
-            let look = same.is_none() || tick && (self.ticks + si).is_multiple_of(8);
+            let look = same.is_none() || turned || tick && (self.ticks + si).is_multiple_of(8);
             if look {
-                let others: Vec<_> = old.iter().chain(&self.stands).map(|s| s.kind.solid.plot(s.root)).collect();
-                s.aside = town.as_ref().map_or(0.0, |t| s.aside(game, t, &others));
+                s.aside = town.as_ref().map_or(0.0, |t| {
+                    let others: Vec<_> = old.iter().chain(&self.stands).map(|s| s.kind.solid.plot(s.root)).collect();
+                    s.aside(game, t, &others)
+                });
             }
             let root = place * Mat4::from_translation(vec3(s.aside, 0.0, 0.0));
             if s.root != root {
