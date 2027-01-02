@@ -668,6 +668,8 @@ pub(crate) fn roll(was: &SubMesh, m: &crate::model::Model, world: &[Xf], size: S
     let still = m.nodes.iter().position(|n| n.name == "WHEEL_Layer").unwrap_or(was.node);
     let mut frame = was.clone();
     put(&mut frame, &gear.frame, world, still, centre, "", 1.0);
+    // (`wheels` has moved those of the game, ours are made for the length)
+    frame.spread.clear();
     let mut wheels = was.clone();
     put(&mut wheels, &gear.wheels, world, still, 0.0, "", 1.0);
     let one = wheels.clone();

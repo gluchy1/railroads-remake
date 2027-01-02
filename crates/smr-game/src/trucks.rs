@@ -369,6 +369,23 @@ mod tests {
 
     #[test]
     #[ignore = "needs the original game"]
+    fn the_old_cars_have_a_box_at_each_end_of_an_axle() {
+        all_cars(|name, _, body, _| {
+            if !name.contains("_freight") || !name.contains("_v1") {
+                return;
+            }
+            let axles: Vec<&Axle> = body.trucks.iter().flat_map(|t| &t.axles).collect();
+            let own: Vec<Bone> = axles.iter().flat_map(|a| a.bones).flatten().collect();
+            let still = corners(&body.model, &body.pose(&[(crate::wagons::WHEELS, 0.0)]), |b| !own.contains(&b));
+            for (a, side) in axles.iter().flat_map(|a| [(a, -1.0), (a, 1.0)]) {
+                let of_box = |v: Vec3| (v.y - a.at).abs() < 3.5 && (v.z - a.high).abs() < 3.5 && (26.0..32.5).contains(&(v.x * side));
+                assert!(still.iter().filter(|c| of_box(c.1)).count() > 8, "{name}: {}", a.at);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
     fn nothing_of_a_car_is_in_the_way_of_its_wheels() {
         all_cars(|name, _, body, _| {
             let m = &body.model;
