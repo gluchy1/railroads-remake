@@ -66,6 +66,130 @@ struct Kind {
     others: Vec<String>,
     /// The box of the building without its footbridge and far platforms.
     solid: crate::frustum::Solid,
+    span: Option<Span>,
+    /// The building with its footbridge over one track more, two, and so on.
+    wide: [std::cell::OnceCell<Option<Rc<Body>>>; WIDEST],
+    kfm: String,
+}
+
+/// By how many tracks a footbridge is made longer at most.
+const WIDEST: usize = 6;
+/// How far a building is moved off tracks that run through it at most, in steps of a quarter track.
+const ASIDE: usize = 16;
+/// How many houses of a town make room for it then at most.
+const GIVES_WAY: usize = 3;
+
+/// What stands in the towns, for the stations to keep off: the houses by city, and what never gives way.
+pub struct Town<'a> {
+    pub houses: &'a [Vec<crate::paving::Plot>],
+    /// Those that gave way to a station and are not to be seen.
+    pub gone: &'a [crate::paving::Plot],
+    pub fixed: Vec<crate::paving::Plot>,
+}
+
+/// A station's footbridge, in the space of its model: where its deck begins to be made longer and
+/// where the platform at its far end begins, the corners of the stairs and the platform there, and those of
+/// the stairs beside the building.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    from: f32,
+    to: f32,
+    ground: [[Vec2; 2]; 2],
+    near: [Vec2; 2],
+}
+
+impl Span {
+    /// Of a model whose parts under the nodes `bridge` are its footbridge.
+    fn of(model: &crate::model::Model, bridge: &[crate::anim::Of]) -> Option<Self> {
+        let world = model.worlds(&model.rest_locals());
+        let parts = model.parts.iter().filter(|p| model.hangs(p, bridge));
+        let points: Vec<Vec3> = parts.flat_map(|p| p.rest.iter().map(|&v| Vec3::from(world[p.node].apply(v)))).collect();
+        // (the first track runs through the model's middle, its platforms are lower than a car)
+        let far: Vec<Vec2> = points.iter().filter(|p| p.x < -100.0 && p.z < 60.0).map(|p| p.truncate()).collect();
+        // (the stairs are beside the platform: before -107 along the track)
+        let around = |stairs: bool| {
+            let some = far.iter().filter(|p| (p.y < -106.0) == stairs);
+            some.fold([Vec2::MAX, Vec2::MIN], |[l, h], p| [l.min(*p), h.max(*p)])
+        };
+        let ground = [around(true), around(false)];
+        let near = points.iter().filter(|p| p.x > 20.0 && p.z < 60.0).map(|p| p.truncate());
+        let near = near.fold([Vec2::MAX, Vec2::MIN], |[l, h], p| [l.min(p), h.max(p)]);
+        let to = ground[0][1].x.max(ground[1][1].x);
+        ground.iter().chain([&near]).all(|[l, h]| l.x < h.x).then_some(Self { from: -20.0, to, ground, near })
+    }
+
+    /// Where something at `x` is once the bridge is longer by `more`.
+    fn moved(&self, x: f32, more: f32) -> f32 {
+        x - more * ((self.from - x) / (self.from - self.to)).clamp(0.0, 1.0)
+    }
+
+    /// The ground its far end takes then, for a station at `root`.
+    fn plots(&self, root: Mat4, more: f32) -> [crate::paving::Plot; 2] {
+        self.ground.map(|c| corners(root, c, -more))
+    }
+}
+
+/// What lies between two corners in the space of a model at `root`, `by` further along its x.
+fn corners(root: Mat4, [lo, hi]: [Vec2; 2], by: f32) -> crate::paving::Plot {
+    [(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)].map(|(x, y)| root.transform_point3(vec3(x + by, y, 0.0)).truncate())
+}
+
+/// Whether two plots have nothing in common: then one side of them has all of the other beyond it.
+pub fn apart(a: &crate::paving::Plot, b: &crate::paving::Plot) -> bool {
+    let beyond = |a: &crate::paving::Plot, b: &crate::paving::Plot| {
+        let sides = (0..4).map(|k| (a[k], a[(k + 1) % 4] - a[k]));
+        sides.filter(|s| s.1.length_squared() > 1e-6).any(|(from, d)| b.iter().all(|&p| d.perp_dot(p - from) < 0.0))
+    };
+    beyond(a, b) || beyond(b, a)
+}
+
+/// Points of all tracks nearer than `reach` to `at`, about as high, and which way the track runs there.
+fn rails(game: &Game, at: Vec3, reach: f32) -> Vec<(Vec2, Vec2)> {
+    let mut rails = Vec::new();
+    for c in game.net.pieces.iter().map(|p| &p.curve) {
+        // no point of it is further from the middle between its ends than half of its length
+        let middle = (Vec3::from(c.point(0.0)) + Vec3::from(c.point(1.0))) * 0.5;
+        if middle.distance(at) < c.length * 0.5 + reach + 250.0 {
+            let n = (c.length / 25.0).ceil().max(1.0) as usize;
+            let on = (0..=n)
+                .map(|k| c.length * k as f32 / n as f32)
+                .map(|s| (Vec3::from(c.point_at(s)), Vec2::from_angle(c.heading(c.t_at(s)))));
+            rails.extend(on.filter(|(p, _)| (p.z - at.z).abs() < 150.0).map(|(p, way)| (p.truncate(), way)));
+        }
+    }
+    rails
+}
+
+/// Half of what a track is wide, without the slope of its bed.
+const TRACK: f32 = 32.0;
+
+/// The distance from `p` to a plot, 0 within it.
+fn off(plot: &crate::paving::Plot, p: Vec2) -> f32 {
+    let side = |k: usize| (plot[k], plot[(k + 1) % 4] - plot[k]);
+    if (0..4).all(|k| side(k).1.perp_dot(p - side(k).0) >= 0.0) {
+        return 0.0;
+    }
+    let to = |k: usize| {
+        let (a, d) = side(k);
+        p.distance(a + d * ((p - a).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0))
+    };
+    (0..4).map(to).fold(f32::MAX, f32::min)
+}
+
+impl Kind {
+    /// The building with its footbridge over `n` tracks more.
+    fn body(&self, assets: &Assets, n: usize) -> Rc<Body> {
+        let make = || {
+            let mut b = Body::load(assets, &self.kfm, &EVENTS)?;
+            let (span, more) = (self.span?, n as f32 * crate::parallel::SPACING);
+            let bridge = b.acts[BRIDGE_OFF].as_ref()?.hidden.clone();
+            b.model.bend(&bridge, |p| [span.moved(p[0], more), p[1], p[2]]);
+            b.nif = format!("{}+{n}", b.nif);
+            Some(Rc::new(b))
+        };
+        let wide = n.checked_sub(1).and_then(|k| self.wide.get(k)?.get_or_init(make).clone());
+        wide.unwrap_or_else(|| self.main.clone())
+    }
 }
 
 /// One station: the animation of each layer of its building, and of the model that makes it.
@@ -76,6 +200,8 @@ struct Stand {
     kind: Rc<Kind>,
     def: String,
     annex: bool,
+    /// Where the game has it, and where it is drawn.
+    place: Mat4,
     root: Mat4,
     tracks: usize,
     /// While the building itself is not to be seen.
@@ -86,6 +212,10 @@ struct Stand {
     bags: usize,
     heap: Act,
     bridge: Act,
+    /// By how many tracks its footbridge is longer; None: there is no room for it.
+    longer: Option<usize>,
+    /// How far it stands beside its place, off the tracks that run through that.
+    aside: f32,
     load: Act,
     far: [Act; 2],
     /// People on the bridge: model, what they do.
@@ -109,6 +239,7 @@ impl Stand {
             kind,
             def,
             annex,
+            place: root,
             root,
             tracks,
             hidden: false,
@@ -117,6 +248,8 @@ impl Stand {
             bags,
             heap: (heap(bags), BEFORE),
             bridge: (if tracks > 1 { BRIDGE_ON } else { BRIDGE_OFF }, BEFORE),
+            longer: Some(0),
+            aside: 0.0,
             load: (IDLE, BEFORE),
             far,
             people: Vec::new(),
@@ -158,6 +291,70 @@ impl Stand {
                 _ => vec![(FAR[1][2], BEFORE), (ANNEX_CREATED, BEFORE), (FAR[0][3], BEFORE)],
             };
         }
+    }
+
+    /// The ground its building and the stairs beside it take, for a station at `root`.
+    fn takes(&self, root: Mat4) -> Vec<crate::paving::Plot> {
+        let stairs = self.kind.span.filter(|_| self.tracks > 1).map(|s| corners(root, s.near, 0.0));
+        std::iter::once(self.kind.solid.plot(root)).chain(stairs).collect()
+    }
+
+    /// How far its building has to go to the side for it and the stairs beside it to keep off all tracks,
+    /// at the cost of [`GIVES_WAY`] houses of the town at most; 0 where that does not help, where the tracks
+    /// run another way than the station, or where a landmark, a works, another station or a slope is in the way.
+    fn aside(&self, game: &Game, town: &Town, others: &[crate::paving::Plot]) -> f32 {
+        if self.annex {
+            return 0.0;
+        }
+        let at = self.place.w_axis.truncate();
+        let step = crate::parallel::SPACING / 4.0;
+        let reach = 400.0 + ASIDE as f32 * step;
+        let rails = rails(game, at, reach);
+        let near = |h: &&crate::paving::Plot| h[0].distance(at.truncate()) < reach + 400.0;
+        let fixed: Vec<_> = town.fixed.iter().chain(others).filter(near).collect();
+        let houses: Vec<_> = town.houses.iter().flatten().chain(town.gone).filter(near).collect();
+        // how many houses give way; None: it cannot stand there
+        let cost = |by: f32| {
+            let takes = self.takes(self.place * Mat4::from_translation(vec3(by, 0.0, 0.0)));
+            if takes.iter().any(|t| rails.iter().any(|&(p, _)| off(t, p) <= TRACK)) {
+                return None;
+            }
+            let level = |p: &Vec2| (-140.0..45.0).contains(&(game.world.height_at([p.x, p.y]) - at.z));
+            let free = by == 0.0 || takes.iter().all(|t| t.iter().all(level) && fixed.iter().all(|h| apart(h, t)));
+            let gone = if by == 0.0 { 0 } else { houses.iter().filter(|h| takes.iter().any(|t| !apart(h, t))).count() };
+            (free && gone <= GIVES_WAY).then_some(gone)
+        };
+        // beyond a track that runs another way it would stand by itself
+        let along = self.place.y_axis.truncate().truncate().normalize();
+        let within = self.takes(self.place);
+        if rails.iter().any(|&(p, way)| way.dot(along).abs() < 0.94 && within.iter().any(|t| off(t, p) <= TRACK)) {
+            return 0.0;
+        }
+        // (it stays where it has gone while that will do)
+        if cost(0.0).is_some() {
+            return 0.0;
+        }
+        if self.aside > 0.0 && cost(self.aside).is_some() {
+            return self.aside;
+        }
+        let all = (1..=ASIDE).filter_map(|n| Some((cost(n as f32 * step)?, n)));
+        all.min().map_or(0.0, |(_, n)| n as f32 * step)
+    }
+
+    /// How much longer its footbridge has to be for its far end to keep off all tracks and houses; None
+    /// where nothing helps.
+    fn room(&self, game: &Game, houses: &[Vec<crate::paving::Plot>]) -> Option<usize> {
+        let Some(span) = self.kind.span.filter(|_| !self.annex && self.tracks > 1) else { return Some(0) };
+        let at = self.root.w_axis.truncate();
+        let reach = span.ground.as_flattened().iter().map(|p| p.length()).fold(0.0, f32::max) * self.root.x_axis.length()
+            + WIDEST as f32 * crate::parallel::SPACING;
+        let rails = rails(game, at, reach);
+        let near: Vec<_> = houses.iter().flatten().filter(|h| h[0].distance(at.truncate()) < reach + 400.0).collect();
+        (0..=WIDEST).find(|&n| {
+            span.plots(self.root, n as f32 * crate::parallel::SPACING)
+                .iter()
+                .all(|plot| rails.iter().all(|&(p, _)| off(plot, p) > TRACK) && (n == 0 || near.iter().all(|h| apart(h, plot))))
+        })
     }
 
     /// Places for people on the platform, for `n` of them at most.
@@ -245,7 +442,9 @@ impl Stand {
             let [a, b] = &mut self.far;
             vec![load, go(a), go(b)]
         } else {
-            [&mut self.mail, &mut self.heap, &mut self.bridge].map(go).into()
+            let mut none = (BRIDGE_OFF, self.bridge.1);
+            let bridge = if self.longer.is_some() { &mut self.bridge } else { &mut none };
+            [&mut self.mail, &mut self.heap, bridge].map(go).into()
         };
         self.people.iter_mut().for_each(|(_, a)| a.1 += dt);
         self.plays = [own, made];
@@ -261,6 +460,7 @@ pub struct Stands {
     walkers: Option<(Looks, Looks)>,
     /// Seconds since the last world tick.
     clock: f32,
+    ticks: usize,
     /// Those the last frame has seen; a station whose model is missing is not among them.
     stands: Vec<Stand>,
     /// Whether there was a game before this frame: its stations are not new.
@@ -291,11 +491,15 @@ impl Stands {
                 let hidden: Vec<_> =
                     [BRIDGE_OFF, FAR[1][0]].iter().filter_map(|&k| main.acts[k].as_ref()).flat_map(|a| a.hidden.iter().cloned()).collect();
                 let points = main.model.plain_points(&hidden);
+                let span = main.acts[BRIDGE_OFF].as_ref().and_then(|a| Span::of(&main.model, &a.hidden));
                 Some(Rc::new(Kind {
-                    main,
                     make,
                     others: d.others.clone(),
                     solid: crate::frustum::Solid::new(points.into_iter().map(Vec3::from).collect()),
+                    span: span.filter(|_| !d.annex),
+                    wide: Default::default(),
+                    kfm: d.kfm.clone(),
+                    main,
                 }))
             });
             self.kinds.insert(name.to_string(), kind);
@@ -304,6 +508,7 @@ impl Stands {
     }
 
     /// Go on by `dt` seconds, seen in `view`. `places`: where each station's building stands;
+    /// `houses`: those of each town, for footbridges to reach over all tracks (None: as the original's).
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -311,6 +516,7 @@ impl Stands {
         assets: &Assets,
         game: &mut Game,
         places: &[(usize, Mat4)],
+        town: Option<Town>,
         fx: &mut Effects,
         view: Mat4,
         dt: f32,
@@ -326,16 +532,17 @@ impl Stands {
         let tick = self.clock >= TICK;
         if tick {
             self.clock %= TICK;
+            self.ticks += 1;
         }
         // whose is whose: pieces and stations are numbered anew when one goes
         let mut old = std::mem::take(&mut self.stands);
         let calls = std::mem::take(&mut game.handled);
-        for &(si, root) in places {
+        for &(si, place) in places {
             let st = &game.net.stations[si];
             let annex = matches!(st.serves, Serves::Industry(_));
             let def = if annex { st.name.clone() } else { st.def.name.clone() };
             let tracks = game.net.station_tracks(si).len();
-            let near = |s: &Stand| s.root.w_axis.distance(root.w_axis);
+            let near = |s: &Stand| s.place.w_axis.distance(place.w_axis);
             let same = (0..old.len())
                 .filter(|&k| old[k].serves == st.serves && near(&old[k]) < 500.0)
                 .min_by(|&a, &b| near(&old[a]).total_cmp(&near(&old[b])));
@@ -343,7 +550,7 @@ impl Stands {
                 Some(k) => old.swap_remove(k),
                 None => {
                     let Some(kind) = self.kind(assets, &def) else { continue };
-                    let mut s = Stand::new(st.serves, kind, def.clone(), root, tracks, game.mail_bags(si).unwrap_or(0));
+                    let mut s = Stand::new(st.serves, kind, def.clone(), place, tracks, game.mail_bags(si).unwrap_or(0));
                     if self.known {
                         s.create();
                     }
@@ -353,6 +560,14 @@ impl Stands {
             };
             calls.iter().filter(|c| c.station == si).for_each(|c| s.call(game, c, &looks));
             let bigger = (s.def != def).then(|| self.kind(assets, &def)).flatten();
+            s.place = place;
+            // (a few stations at a time, and a new one at once)
+            let look = same.is_none() || tick && (self.ticks + si).is_multiple_of(8);
+            if look {
+                let others: Vec<_> = old.iter().chain(&self.stands).map(|s| s.kind.solid.plot(s.root)).collect();
+                s.aside = town.as_ref().map_or(0.0, |t| s.aside(game, t, &others));
+            }
+            let root = place * Mat4::from_translation(vec3(s.aside, 0.0, 0.0));
             if s.root != root {
                 (s.root, s.actor, s.maker) = (root, None, None);
                 (s.over, s.crowd) = Default::default();
@@ -362,7 +577,15 @@ impl Stands {
                 s.tracks = tracks;
                 s.add_track(tracks);
             } else if tracks < s.tracks {
-                s = Stand { actor: s.actor, crowd: s.crowd, ..Stand::new(s.serves, s.kind, s.def, root, tracks, s.bags) };
+                s = Stand {
+                    actor: s.actor,
+                    crowd: s.crowd,
+                    place,
+                    aside: s.aside,
+                    // (as the bridge of that actor is)
+                    longer: s.longer,
+                    ..Stand::new(s.serves, s.kind, s.def, root, tracks, s.bags)
+                };
                 self.version += 1;
             }
             if bigger.is_some() && !s.make.iter().any(|a| a.0 == DECAY) {
@@ -377,8 +600,16 @@ impl Stands {
             if changed {
                 self.version += 1;
             }
+            if look {
+                let longer = town.as_ref().map_or(Some(0), |t| s.room(game, t.houses));
+                if longer != s.longer {
+                    (s.longer, s.actor) = (longer, None);
+                    s.people.clear();
+                    self.version += 1;
+                }
+            }
             // people come and go over the bridge while there is one
-            let bridge = !annex && !s.hidden && s.bridge.0 == BRIDGE_ON;
+            let bridge = !annex && !s.hidden && s.bridge.0 == BRIDGE_ON && s.longer.is_some();
             if bridge && s.people.is_empty() && !walkers.is_empty() {
                 s.people = PEOPLE
                     .map(|act| (rand::gen_range(0, walkers.len()), act))
@@ -393,7 +624,13 @@ impl Stands {
             if s.hidden {
                 s.actor = None;
             } else {
-                s.actor.get_or_insert_with(|| Actor::new(cache, assets, s.kind.main.clone(), root)).play(fx, &s.plays[0], None, &sees, dt);
+                s.actor.get_or_insert_with(|| Actor::new(cache, assets, s.kind.body(assets, s.longer.unwrap_or(0)), root)).play(
+                    fx,
+                    &s.plays[0],
+                    None,
+                    &sees,
+                    dt,
+                );
             }
             match s.kind.make.as_ref().filter(|_| !s.make.is_empty()) {
                 Some(make) => {
@@ -405,6 +642,10 @@ impl Stands {
                 s.over = s.people.iter().map(|p| Actor::new(cache, assets, walkers[p.0].clone(), root)).collect();
             }
             for (a, p) in s.over.iter_mut().zip(&s.people) {
+                if let (Some(span), Some(n @ 1..)) = (s.kind.span, s.longer) {
+                    let x = a.body.stands(p.1).x;
+                    a.root = root * Mat4::from_translation(vec3(span.moved(x, n as f32 * crate::parallel::SPACING) - x, 0.0, 0.0));
+                }
                 a.pose(&[p.1], &sees);
             }
             if tick && !annex {
@@ -425,6 +666,16 @@ impl Stands {
     pub fn under_ray(&self, o: Vec3, d: Vec3) -> Option<(usize, f32)> {
         let hits = self.stands.iter().filter_map(|s| Some((s.station, s.kind.solid.met(s.root, o, d)?)));
         hits.min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// The ground of those that stand aside, where houses give way.
+    pub fn cleared(&self) -> Vec<crate::paving::Plot> {
+        self.stands.iter().filter(|s| s.aside > 0.0).flat_map(|s| s.takes(s.root)).collect()
+    }
+
+    /// The ground plans of the buildings, without their footbridges and far platforms.
+    pub fn plots(&self) -> impl Iterator<Item = crate::paving::Plot> {
+        self.stands.iter().map(|s| s.kind.solid.plot(s.root))
     }
 
     /// All that water mirrors of stations: the models that make them and the people
@@ -456,6 +707,16 @@ mod tests {
     }
 
     /// The mouse finds the building it points at, the nearer of two, and not the rails beside one.
+    #[test]
+    fn plots_that_cross_are_not_apart() {
+        let plot = |x: [f32; 2], y: [f32; 2]| [vec2(x[0], y[0]), vec2(x[1], y[0]), vec2(x[1], y[1]), vec2(x[0], y[1])];
+        let wall = plot([-100.0, 100.0], [-5.0, 5.0]);
+        // no corner of one is in the other
+        assert!(!apart(&wall, &plot([-5.0, 5.0], [-100.0, 100.0])));
+        assert!(!apart(&wall, &plot([-1.0, 1.0], [-1.0, 1.0])));
+        assert!(apart(&wall, &plot([-5.0, 5.0], [6.0, 100.0])) && apart(&plot([101.0, 110.0], [-5.0, 5.0]), &wall));
+    }
+
     #[test]
     #[ignore = "needs the original game"]
     fn a_building_is_found_under_the_mouse() {
@@ -544,5 +805,46 @@ mod tests {
         s.add_track(3);
         assert_eq!(go(&mut s, 30.0), 1);
         assert!(s.make.is_empty() && s.far[1].0 == FAR[1][1]);
+    }
+
+    /// A longer footbridge leaves the building where it is and takes its far platform along.
+    #[test]
+    fn a_footbridge_reaches_further() {
+        let span = Span {
+            from: -20.0,
+            to: -250.0,
+            ground: [[vec2(-440.0, -319.0), vec2(-250.0, -107.0)], [vec2(-365.0, -100.0), vec2(-250.0, 119.0)]],
+            near: [vec2(82.0, -319.0), vec2(223.0, -132.0)],
+        };
+        assert_eq!([223.0, -20.0, -135.0, -250.0, -440.0].map(|x| span.moved(x, 100.0)), [223.0, -20.0, -185.0, -350.0, -540.0]);
+        let [stairs, platform] = span.plots(Mat4::from_translation(vec3(1000.0, 0.0, 0.0)), 97.5);
+        assert_eq!(off(&platform, vec2(600.0, 0.0)), 0.0);
+        assert!((off(&platform, vec2(707.5, 0.0)) - 55.0).abs() < 1e-3 && off(&stairs, vec2(600.0, 0.0)) > 100.0);
+    }
+
+    #[test]
+    fn plots_side_by_side_are_apart() {
+        let plot = |x: f32| corners(Mat4::from_rotation_z(0.4), [vec2(0.0, 0.0), vec2(100.0, 200.0)], x);
+        assert!(apart(&plot(0.0), &plot(101.0)) && !apart(&plot(0.0), &plot(60.0)));
+    }
+
+    #[test]
+    #[ignore = "needs the original game"]
+    fn every_city_station_can_reach_further() {
+        let install = crate::world::install_dir();
+        if !install.exists() {
+            return;
+        }
+        let assets = Assets::open(&install).unwrap();
+        let mut all = Stands::new(Depots::load(&install, None).unwrap());
+        for name in ["Depot", "Station", "Terminal"] {
+            let kind = all.kind(&assets, name).unwrap();
+            let span = kind.span.unwrap();
+            assert!((-360.0..-245.0).contains(&span.to), "{name}: {span:?}");
+            let (plain, wide) = (kind.body(&assets, 0), kind.body(&assets, 2));
+            assert!((plain.model.min[0] - wide.model.min[0] - 195.0).abs() < 0.1 && plain.model.max == wide.model.max, "{name}");
+            assert!(plain.nif != wide.nif && Rc::ptr_eq(&wide, &kind.body(&assets, 2)));
+        }
+        assert!(all.kind(&assets, "Oil Well Annex").unwrap().span.is_none());
     }
 }

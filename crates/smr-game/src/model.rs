@@ -801,6 +801,23 @@ impl Model {
         parts.flat_map(|p| p.rest.iter().map(|&v| world[p.node].apply(v))).collect()
     }
 
+    /// Move the vertices of what hangs on these nodes as `to` says, in the space of the model at rest.
+    pub(crate) fn bend(&mut self, on: &[crate::anim::Of], to: impl Fn([f32; 3]) -> [f32; 3]) {
+        let world = self.worlds(&self.rest_locals());
+        let of: Vec<bool> = self.parts.iter().map(|p| self.hangs(p, on)).collect();
+        for p in self.parts.iter_mut().zip(of).filter(|p| p.1).map(|p| p.0) {
+            let w = world[p.node].matrix();
+            let back = w.inverse();
+            for v in &mut p.rest {
+                *v = back.transform_point3(to(w.transform_point3((*v).into()).into()).into()).into();
+            }
+            p.positions.iter_mut().for_each(|v| *v = to(*v));
+            for v in &p.positions {
+                (0..3).for_each(|k| (self.min[k], self.max[k]) = (self.min[k].min(v[k]), self.max[k].max(v[k])));
+            }
+        }
+    }
+
     /// Put the nodes that keep to the ground of `map` on it, with the model standing at `root`; where all of them are on the map then.
     fn settle(&self, locals: &mut [Xf], root: macroquad::prelude::Mat4, map: &crate::world::World) -> Vec<macroquad::prelude::Mat4> {
         use macroquad::prelude::{Mat3, Vec3};

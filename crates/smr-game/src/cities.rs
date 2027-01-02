@@ -231,6 +231,20 @@ impl CityPlan {
     }
 }
 
+/// How much wider and taller than its model a building is drawn in a city of this size (0 to 3) that
+/// shows its rank: the middle of a large one rises over the rest, and its landmark is one. `out`: how
+/// far from the middle it stands, 1 at the edge; `any`: 0 to 1, that not all are alike.
+pub fn stature(size: u32, kind: Kind, out: f32, any: f32) -> [f32; 2] {
+    let rank = [0.0, 0.15, 0.5, 1.0][size.min(3) as usize];
+    let inner = (1.0 - out).clamp(0.0, 1.0);
+    match kind {
+        Kind::Landmark => [1.0 + 0.35 * rank; 2],
+        Kind::Large => [1.0, 1.0 + rank * (0.06 + 0.12 * inner + 0.06 * any)],
+        Kind::Medium => [1.0, 1.0 + rank * (0.12 * inner + 0.06 * any)],
+        Kind::Small => [1.0, 1.0 + rank * inner * (0.06 + 0.1 * any)],
+    }
+}
+
 /// A building on the city grid; `centre` is relative to the city position.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placed {
@@ -488,6 +502,15 @@ pub(crate) fn corners<'a>(models: &CityModels, city: &'a City, middle: f32) -> i
 mod tests {
     use super::*;
     use crate::world::install_dir;
+
+    #[test]
+    fn rank_shows_in_large_cities_alone() {
+        for kind in [Kind::Large, Kind::Medium, Kind::Small, Kind::Landmark] {
+            assert_eq!(stature(0, kind, 0.0, 1.0), [1.0, 1.0]);
+            let tall: Vec<f32> = (0..4).map(|size| stature(size, kind, 0.2, 0.5)[1]).collect();
+            assert!(tall.is_sorted() && tall[3] < 1.4, "{tall:?}");
+        }
+    }
 
     #[test]
     fn room_is_looked_for_from_the_middle_out() {

@@ -158,7 +158,7 @@ fn survey(wish: &Wish) -> anyhow::Result<Survey> {
         Ok(mut towns) => {
             go_on(stop)?;
             towns.tick(&mut world, &net);
-            houses = towns.groups(&world);
+            houses = towns.groups(&world, false);
         }
         Err(e) => eprintln!("cities: {e:#}"),
     }

@@ -214,6 +214,17 @@ fn instance(world: &World, m: &ClutterModel, col: usize, row: usize, seed: u32) 
     Instance { rows, tint }
 }
 
+/// One piece at a place of its own, upright and turned any way.
+pub fn single(m: &ClutterModel, at: [f32; 3], scale: f32, seed: u32) -> Instance {
+    let mut r = Lcg(seed);
+    r.next();
+    let (sin, cos) = (r.next() / 32768.0 * std::f32::consts::TAU).sin_cos();
+    let (a, b, t) = (r.pick(4), r.pick(4), r.next() / 32768.0);
+    let tint = std::array::from_fn(|c| if c < 3 { (1.0 - t) * m.tints[b][c] + t * m.tints[a][c] } else { 0.0 });
+    let rows = [[cos * scale, -sin * scale, 0.0, at[0]], [sin * scale, cos * scale, 0.0, at[1]], [0.0, 0.0, scale, at[2]]];
+    Instance { rows, tint }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

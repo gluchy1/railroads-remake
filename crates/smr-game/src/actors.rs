@@ -69,6 +69,15 @@ impl Body {
         self.model.posed(&playing, on)
     }
 
+    /// Where someone who does this is, in the space of the model.
+    pub fn stands(&self, (act, t): Act) -> Vec3 {
+        let Some(s) = &self.acts[act] else { return Vec3::ZERO };
+        let mut locals = self.model.rest_locals();
+        s.sample(&self.model, t, &mut locals);
+        let hips = ["MD NonAccum", "MD"].iter().find_map(|n| self.model.node(n)).unwrap_or(0);
+        self.model.place(&locals, hips).trans.into()
+    }
+
     /// Seconds an animation takes, 0 of one it does not have.
     pub fn lasts(&self, act: usize) -> f32 {
         self.acts[act].as_ref().map_or(0.0, |s| s.stop - s.start)

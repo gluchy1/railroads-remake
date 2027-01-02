@@ -302,6 +302,86 @@ uniform vec3 deep;
 uniform vec3 sun;
 // the mesh's own texture: cast shadows
 uniform sampler2D Texture;
+// the towns (see paving.rs): how much of the ground is theirs, how far it is to the next house, and
+// how large the town is
+uniform sampler2D Streets;
+// one over the width of the map (0: no streets), and the parts of cobbles, pavements and asphalt
+uniform vec4 paved;
+uniform vec3 setts;
+uniform vec3 flagged;
+uniform vec3 gravel;
+uniform vec3 soil;
+float rough(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    vec4 h = fract(sin(vec4(dot(i, vec2(127.1, 311.7)), dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7)),
+        dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7)), dot(i + vec2(1.0), vec2(127.1, 311.7)))) * 43758.5453);
+    return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
+}
+// how much of this spot is the square's stone, which takes neither the meadow's tint nor its bumps
+float hewn = 0.0;
+vec3 streets(vec3 c) {
+    vec4 s = texture2D(Streets, wpos.xy * paved.x + 0.5);
+    if (s.r < 0.01) return c;
+    float d = s.g * 180.0 - 20.0;
+    float patchy = rough(wpos.xy / 37.0);
+    float fine = rough(wpos.xy / 7.0);
+    // the stones that lie there anyway keep their pattern
+    float grain = clamp(dot(c, vec3(0.3, 0.59, 0.11)) / 0.11, 0.45, 1.7);
+    // by the years all this comes from the middle of the large towns out to the villages
+    float far = 1.0 - s.b + 0.12 * (patchy - 0.5);
+    float walks = smoothstep(-0.05, 0.05, paved.z - far);
+    // a fifth of the way between two houses, the street has the rest
+    float edge = 6.5 + 0.6 * (fine - 0.5);
+    float walk = (1.0 - smoothstep(edge - 0.8, edge + 0.8, d)) * walks;
+    float kerb = smoothstep(edge - 0.8, edge, d) * (1.0 - smoothstep(edge + 0.9, edge + 1.8, d)) * walks;
+    float gutter = smoothstep(edge + 0.9, edge + 2.0, d) * (1.0 - smoothstep(edge + 2.6, edge + 5.0, d)) * max(walks, 0.4);
+    // earth, broken stone, set stones; asphalt only between houses, not around the last of them
+    float tar = mix(20.0, 90.0, s.b * s.b) + 2.0 * (fine - 0.5);
+    vec3 earth = soil * mix(1.0, grain, 0.5);
+    // rows of set stones; from afar, where they are smaller than a pixel, one calm tone
+    vec2 sett = wpos.xy / vec2(7.5, 5.5);
+    float seen = 1.0 - smoothstep(0.18, 0.55, length(fwidth(wpos.xy)) / 5.5);
+    sett.x += 0.5 * mod(floor(sett.y), 2.0);
+    vec2 to = abs(fract(sett) - 0.5);
+    float gap = smoothstep(0.34, 0.48, max(to.x, to.y));
+    float own = fract(sin(dot(floor(sett), vec2(12.99, 78.23))) * 43758.5);
+    float set = mix(1.0, (0.84 + 0.4 * own) * (1.0 - 0.45 * gap), seen);
+    vec3 cobbles = setts * mix(1.0, grain, 0.45) * set;
+    vec3 broken = gravel * mix(1.0, grain, 0.4) * (0.92 + 0.16 * fine);
+    vec3 road = mix(earth, broken, smoothstep(-0.12, 0.12, paved.y + 0.3 - far));
+    road = mix(road, cobbles, smoothstep(-0.04, 0.04, paved.y - far));
+    road = mix(road, vec3(0.062, 0.061, 0.06) * mix(1.0, grain, 0.25), smoothstep(-0.03, 0.03, paved.w - far) * (1.0 - smoothstep(tar, tar + 3.0, d)) * smoothstep(0.1, 0.35, s.a));
+    // worn lighter in the middle
+    road *= 1.0 + 0.16 * smoothstep(20.0, 45.0, d);
+    road *= 0.88 + 0.24 * patchy;
+    road *= 1.0 - 0.35 * gutter;
+    vec3 flags = flagged * mix(1.0, grain, 0.35) * (0.9 + 0.2 * fine);
+    vec3 there = mix(road, flags, walk);
+    there = mix(there, vec3(0.3, 0.28, 0.245), 0.8 * kerb);
+    // a wider pavement of granite slabs around a landmark, about a metre each, worn and with grass in
+    // the joints, and a kerb as the houses have
+    vec2 slab = wpos.xy / vec2(13.0, 9.0);
+    slab.x += 0.5 * mod(floor(slab.y), 2.0);
+    vec2 joint = abs(fract(slab) - 0.5);
+    float close = 1.0 - smoothstep(0.12, 0.4, length(fwidth(wpos.xy)) / 9.0);
+    float seam = smoothstep(0.42, 0.48, max(joint.x, joint.y));
+    float tone = fract(sin(dot(floor(slab), vec2(12.99, 78.23))) * 43758.5);
+    float worn = rough(wpos.xy / 90.0) * 0.6 + patchy * 0.4;
+    vec3 plaza = vec3(0.259, 0.231, 0.183) * mix(1.0, grain, 0.27) * (0.87 + 0.26 * worn);
+    plaza *= mix(1.0, (0.9 + 0.2 * tone) * (1.0 - 0.28 * seam), close);
+    plaza = mix(plaza, c, 0.21 * seam * close + 0.18 * smoothstep(0.5, 0.8, worn));
+    float end = s.a + 0.02 * (fine - 0.5);
+    plaza = mix(vec3(0.3, 0.28, 0.245), plaza, smoothstep(0.52, 0.55, end));
+    float square = smoothstep(0.48, 0.5, end) * smoothstep(0.3, 0.7, paved.z);
+    there = mix(there, plaza, square);
+    // the town ends in its own ground, not with an edge; the larger, the farther
+    float reach = mix(24.0, 110.0, s.b * s.b);
+    float ends = 1.0 - smoothstep(0.8 * reach, 1.3 * reach, d + 0.3 * reach * (patchy - 0.5));
+    hewn = square * smoothstep(0.2, 0.3, s.r);
+    return mix(c, there, max(hewn, 0.92 * ends * smoothstep(0.35, 0.75, s.r + 0.2 * (fine - 0.5))));
+}
 vec2 proj(float m) {
     if (m < 0.5) return vec2(wpos.x, -wpos.y) * scale;
     if (m < 1.5) return vec2(wpos.x, wpos.z) * scale;
@@ -370,10 +450,13 @@ void main() {
     float total = max(acc.a, 0.0001);
     vec3 c = acc.rgb / total;
 #if QUALITY > 0
+    if (paved.x > 0.0) c = streets(c);
+#endif
+#if QUALITY > 0
     // the bed under water has no bumps (`TerrainWaterShaderPS20`)
     vec2 bump = vec2(0.5);
 #if QUALITY > 1
-    if (acc.a > 0.0001 && wpos.z > 585.6) bump = bumps / total;
+    if (acc.a > 0.0001 && wpos.z > 585.6) bump = mix(bumps / total, vec2(0.5), 0.6 * hewn);
 #endif
     c *= light(bump);
 #else
@@ -388,6 +471,7 @@ void main() {
         c *= s.rgb;
     }
     vec3 tint = texture2D(Tint, vec2(clamp(map_uv.x, 0.001, 0.999) * 601.0 / 857.0, map_uv.y)).rgb;
+    tint = mix(tint, vec3(dot(tint, vec3(0.3, 0.59, 0.11))), 0.6 * hewn);
     c *= tint * tint;
     // the bed seen through the water (TerrainDepthColor): WATER_HEIGHT 48.8 * 12, MAX_WATER_DEPTH 500
     float depth = clamp((585.6 - wpos.z) / sqrt(max(normalize(cam - wpos).z, 0.01)) / 500.0, 0.0, 1.0);
@@ -610,6 +694,11 @@ struct GroundUniforms {
     modes_b: [f32; 2],
     slots: f32,
     night: Night,
+    paved: [f32; 4],
+    setts: [f32; 3],
+    flagged: [f32; 3],
+    gravel: [f32; 3],
+    soil: [f32; 3],
 }
 
 impl Ground {
@@ -617,7 +706,7 @@ impl Ground {
         use UniformType as T;
         let mut images = vec!["S0", "S1", "S2", "S3", "S4", "S5"];
         images.extend(["N01", "N23", "N45"].iter().filter(|_| bumps));
-        images.extend(["Tint", "Texture", "Pools"]);
+        images.extend(["Tint", "Texture", "Pools", "Streets"]);
         let uniforms = [
             ("Projection", T::Mat4),
             ("shadow_matrix", T::Mat4),
@@ -631,6 +720,11 @@ impl Ground {
             ("slots", T::Float1),
             ("night", T::Float4),
             ("pools", T::Float4),
+            ("paved", T::Float4),
+            ("setts", T::Float3),
+            ("flagged", T::Float3),
+            ("gravel", T::Float3),
+            ("soil", T::Float3),
         ];
         let line = pipeline(vertex, fragment, solid(), &images, &uniforms)?;
         let uniforms = GroundUniforms {
@@ -645,6 +739,11 @@ impl Ground {
             modes_b: [0.0; 2],
             slots: 0.0,
             night: Night::default(),
+            paved: [0.0; 4],
+            setts: [0.0; 3],
+            flagged: [0.0; 3],
+            gravel: [0.0; 3],
+            soil: [0.0; 3],
         };
         Ok(Self {
             line,
@@ -817,6 +916,7 @@ pub struct Terrain3d {
     /// Cast shadows, set each frame.
     shadow: Option<Texture2D>,
     _tint: Texture2D,
+    paving: Option<crate::paving::Paving>,
 }
 
 fn solid() -> PipelineParams {
@@ -969,6 +1069,7 @@ impl Terrain3d {
             hide: pipeline(TERRAIN_VS, &shader(HIDE_FS), solid(), &[], &[("Projection", UniformType::Mat4)])?,
             shadow: None,
             _tint: tint,
+            paving: None,
         })
     }
 
@@ -1016,6 +1117,7 @@ impl Terrain3d {
             hide: pipeline(TERRAIN_VS, &shader(HIDE_FS), solid(), &[], &[("Projection", UniformType::Mat4)])?,
             shadow: None,
             _tint: tint,
+            paving: None,
         })
     }
 
@@ -1119,6 +1221,7 @@ impl Terrain3d {
         u.projection = view_proj;
         u.cam = eye.to_array();
         let shade = self.shade();
+        let streets = picture(self.paving.as_ref().map_or(&self.ground.unshaded, |p| &p.sheet));
         let tiles = self.shown().iter().enumerate().filter(|(k, _)| which(*k));
         let mut seen: Vec<_> = tiles.flat_map(|(_, t)| t).flat_map(|b| b.seen(&frustum)).collect();
         // those with the same textures one after another
@@ -1137,12 +1240,12 @@ impl Terrain3d {
                 u.modes_b = [m[4], m[5]];
                 u.slots = b.slots;
                 pen.numbers(&u);
-                // Six diffuse maps, up to three packed normals, then tint, shadow and lamplight.
-                let mut images = [0; 12];
+                // Six diffuse maps, up to three packed normals, then tint, shadow, lamplight and streets.
+                let mut images = [0; 13];
                 let n = b.images.len();
                 images[..n].copy_from_slice(&b.images);
-                images[n..n + 3].copy_from_slice(&[self.ground.tint, shade, crate::light::pools()]);
-                pen.pictures(&images[..n + 3], n + 3);
+                images[n..n + 4].copy_from_slice(&[self.ground.tint, shade, crate::light::pools(), streets]);
+                pen.pictures(&images[..n + 4], n + 4);
                 mesh.draw(pen);
             }
         });
@@ -1160,6 +1263,24 @@ impl Terrain3d {
             self.water(view_proj, eye, true);
         }
         self.draw_waves(view_proj);
+    }
+
+    /// Streets in the towns, by their houses, which the number stands for: the parts of cobbles, pavements and asphalt; or none.
+    pub fn pave(
+        &mut self,
+        world: &World,
+        track: u64,
+        towns: Option<(&[Vec<crate::paving::Plot>], u64, &[Option<[f32; 2]>], crate::paving::Laid)>,
+    ) {
+        let Some((towns, of, squares, laid)) = towns.filter(|_| self.quality > 0) else {
+            self.ground.uniforms.paved = [0.0; 4];
+            return;
+        };
+        let paving = self.paving.get_or_insert_with(|| crate::paving::Paving::new(world));
+        paving.lay(world, towns, squares, of, track);
+        self.ground.uniforms.paved = [paving.scale(), laid.stones, laid.walks, laid.asphalt];
+        let u = &mut self.ground.uniforms;
+        (u.setts, u.flagged, u.gravel, u.soil) = (laid.color, laid.flags, laid.broken, laid.earth);
     }
 
     /// Whether there is water in this view.

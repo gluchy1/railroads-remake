@@ -541,25 +541,43 @@ impl Towns {
         rect
     }
 
-    /// Every building but the industries: its model, where it stands and how it is turned.
-    pub fn buildings<'a>(&'a self, world: &'a World) -> impl Iterator<Item = (usize, &'a str, [f32; 2], f32)> {
+    /// Every building but the industries: its model, where it stands, how it is turned and how much
+    /// wider and taller it is, if cities show their rank (`grand`).
+    pub fn buildings<'a>(&'a self, world: &'a World, grand: bool) -> impl Iterator<Item = (usize, &'a str, [f32; 2], f32, [f32; 2])> {
         world.cities.iter().zip(&self.list).enumerate().flat_map(move |(k, (city, town))| {
+            let half = cities::half_diagonal(&self.models, &town.placed).max(1.0);
+            let size = world.city_type(city.level).map_or(city.level, |t| t.size);
             town.placed.iter().filter_map(move |p| {
                 let (at, yaw) = stand(city, p);
-                Some((k, self.models.models.get(p.model)?.nif.as_str(), at, yaw))
+                let model = self.models.models.get(p.model)?;
+                let any = ((p.cell.0 * 7 + p.cell.1 * 13) % 11) as f32 / 10.0;
+                let out = p.centre[0].hypot(p.centre[1]) / half;
+                let larger = if grand { cities::stature(size, model.kind, out, any) } else { [1.0; 2] };
+                Some((k, model.nif.as_str(), at, yaw, larger))
             })
         })
     }
 
+    /// Where the landmark of each city stands.
+    pub fn landmarks(&self, world: &World) -> Vec<Option<[f32; 2]>> {
+        let of = |(city, town): (&City, &Town)| {
+            let mark = self.models.landmark(city)?;
+            town.placed.iter().find(|p| p.model == mark).map(|p| stand(city, p).0)
+        };
+        world.cities.iter().zip(&self.list).map(of).collect()
+    }
+
     /// The same by model, to be drawn.
-    pub fn groups(&self, world: &World) -> Vec<InstGroup> {
+    pub fn groups(&self, world: &World, grand: bool) -> Vec<InstGroup> {
         let mut groups: Vec<InstGroup> = Vec::new();
-        for (city, nif, p, yaw) in self.buildings(world) {
+        for (city, nif, p, yaw, [wide, tall]) in self.buildings(world, grand) {
             let z = crate::structures::surface(world, p).0;
             let (s, c) = yaw.sin_cos();
-            let (s, c) = (s * CITY_SCALE, c * CITY_SCALE);
-            let inst =
-                Instance { rows: [[c, -s, 0.0, p[0]], [s, c, 0.0, p[1]], [0.0, 0.0, CITY_SCALE, z]], tint: [1.0, 1.0, 1.0, city as f32] };
+            let (s, c) = (s * CITY_SCALE * wide, c * CITY_SCALE * wide);
+            let inst = Instance {
+                rows: [[c, -s, 0.0, p[0]], [s, c, 0.0, p[1]], [0.0, 0.0, CITY_SCALE * tall, z]],
+                tint: [1.0, 1.0, 1.0, city as f32],
+            };
             match groups.iter_mut().find(|g| g.nif == nif) {
                 Some(g) => g.instances.push(inst),
                 None => groups.push(InstGroup { nif: nif.to_string(), instances: vec![inst], shading: InstShading::City }),
