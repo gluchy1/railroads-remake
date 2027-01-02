@@ -1424,6 +1424,7 @@ impl Network {
                 let d = c.derivative(t);
                 sign * d[2] / d[0].hypot(d[1]).max(1.0)
             });
+        let steepest = if owner == 0 { world.structures.grade.max(structures::STEEPEST) } else { structures::STEEPEST }.to_radians();
         let mut q = Quote { plan: Vec::new(), h0, track: 0, earthworks: 0, bridges: 0, tunnels: 0, total: 0, through: None };
         for (mut curve, overlap, top) in pieces {
             if follow && !top {
@@ -1437,7 +1438,7 @@ impl Network {
             let bent = |i: usize, j: usize| turn(samples[i].heading, samples[j].heading) >= PI / 2.0;
             let sharp = (0..=last).any(|i| bent(i, i.saturating_sub(10)) || bent(i, (i + 10).min(last)));
             // the first piece that cannot be says why
-            why = why.or(if samples.iter().any(|s| s.pitch.abs() > 40f32.to_radians()) {
+            why = why.or(if samples.iter().any(|s| s.pitch.abs() > steepest) {
                 Some("Grade too steep")
             } else {
                 sharp.then_some("Turn too sharp")

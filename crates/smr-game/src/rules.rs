@@ -48,6 +48,8 @@ pub struct Rules {
     pub long_passenger_cars: bool,
     /// The most cars on a train of the player; the original's 8 as a rule.
     pub most_cars: f32,
+    /// The steepest track the player may lay, in degrees.
+    pub grade: f32,
     /// Trains go by the original's rules.
     pub old_ways: u8,
     /// Rivals play by the original's rules.
@@ -98,6 +100,7 @@ impl Default for Rules {
             ageing: 1.0,
             long_passenger_cars: false,
             most_cars: CARS.values[0],
+            grade: GRADE.values[0],
             old_ways: 0,
             old_rivals: 0,
             choice: BEST,
@@ -149,6 +152,8 @@ const SOLD: Scale = Scale { values: &[0.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 5
 const MOST: Scale =
     Scale { values: &[0.0, 1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 75.0, 100.0], zero: "No Limit", unit: Some("") };
 
+/// The steepest track, in degrees: as it always was, and a step or two more.
+const GRADE: Scale = Scale { values: &[crate::structures::STEEPEST, 45.0, 50.0], zero: "", unit: Some("degrees") };
 const CARS: Scale = Scale { values: &[8.0, 12.0, 16.0], zero: "", unit: Some("") };
 
 impl Scale {
@@ -194,7 +199,7 @@ pub struct Row {
 impl Row {
     /// May "Surprise Me" change it? Neither how trains and rivals think nor what is experimental.
     fn by_chance(&self) -> bool {
-        self.label != MORE_CARS && !matches!(self.kind, Kind::Choice(c, _) if c.contains(&ORIGINAL))
+        ![MORE_CARS, STEEP].contains(&self.label) && !matches!(self.kind, Kind::Choice(c, _) if c.contains(&ORIGINAL))
     }
 }
 
@@ -252,6 +257,11 @@ pub const PAGES: [(&str, &[Row]); 4] = [
             row("Speed", "Top speed of all engines.", Kind::One(&FORCE, |r| &mut r.speed)),
             row("Power", "How much engines can pull before they slow down.", Kind::One(&FORCE, |r| &mut r.power)),
             row("Hills", "How much hills slow trains down.", Kind::One(&EFFECT, |r| &mut r.hills)),
+            row(
+                STEEP,
+                "Experimental. How steep your track can be. Cars stand further apart on steep hills.",
+                Kind::One(&GRADE, |r| &mut r.grade),
+            ),
             row("Curves", "How much curves slow trains down.", Kind::One(&EFFECT, |r| &mut r.curves)),
             row("Loading Time", "How long it takes to load and unload cars.", Kind::One(&EFFECT, |r| &mut r.loading)),
             row(LONGER_CARS, "Use longer cars on new trains and when adding cars.", Kind::Check(|r| &mut r.long_passenger_cars)),
@@ -312,6 +322,7 @@ pub const PAGES: [(&str, &[Row]); 4] = [
 /// The rule that needs cars of ours.
 pub const LONGER_CARS: &str = "Longer cars";
 const MORE_CARS: &str = "Cars per Train";
+const STEEP: &str = "Steepest Track";
 /// As the original has it, where that is a choice.
 const ORIGINAL: &str = "Classic";
 
@@ -460,6 +471,7 @@ impl Game {
     pub fn set_rules(&mut self, rules: Rules) {
         let old = std::mem::replace(&mut self.rules, rules.tidy());
         let r = &self.rules;
+        self.world.structures.grade = r.grade;
         for (e, &(top, speed, power)) in self.world.engines.iter_mut().zip(&self.plain) {
             (e.max_speed, e.speed0, e.power, e.wear) = (top * r.speed, speed * r.speed, power * r.power, r.ageing);
         }
@@ -841,5 +853,85 @@ mod tests {
         let back = &g.world.engines[0];
         assert_eq!((back.max_speed, back.power, g.calendar.turns, g.turn_time(4)), (engine.max_speed, engine.power, turns, 4));
         assert_eq!((prices(&g, 0), prices(&g, 1)), (you, them));
+    }
+
+    /// Track too steep for a plain game is the player's alone to lay, up to what the rule says. With
+    /// the rule as it comes nothing is laid or priced otherwise, and rivals never notice it.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn steeper_track_is_for_the_player_only() {
+        use crate::network::{Quote, Target};
+        use crate::structures::{STEEPEST, sample};
+        let Some(mut plain) = game() else { return };
+        let most = *GRADE.values.last().unwrap();
+        plain.add_ai(1);
+        plain.players.iter_mut().for_each(|p| p.cash = 100_000_000);
+        let mut steep = game().unwrap();
+        steep.add_ai(1);
+        steep.players.iter_mut().for_each(|p| p.cash = 100_000_000);
+        steep.set_rules(Rules { grade: most, ..Default::default() });
+        let (a, d) = plain.dry_line(1_500.0).unwrap();
+        let climb = |g: &Game, q: &Quote| {
+            let all = q.plan.iter().flat_map(|p| sample(&g.world, &g.world.structures, &p.curve));
+            all.map(|s| s.pitch.abs().to_degrees()).fold(0.0, f32::max)
+        };
+        let said = |q: Result<Quote>| q.map(|q| (q.total, q.plan.len())).map_err(|e| e.to_string());
+        let (mut flat, mut more, mut none) = (0, 0, 0);
+        for k in 0..400 {
+            let (far, up) = (200.0 + 50.0 * (k % 20) as f32, 60.0 * (k / 20) as f32);
+            let p = [a[0] + d[0] * far, a[1] + d[1] * far];
+            let to = Target::At(p, plain.world.surface_at(p).0 + up);
+            for actor in [1, 0] {
+                (plain.actor, steep.actor) = (actor, actor);
+                let (was, now) = (plain.quote_free(a, to), steep.quote_free(a, to));
+                match (was, now) {
+                    (Ok(was), now) => {
+                        assert!(climb(&plain, &was) <= STEEPEST + 0.01);
+                        assert_eq!(said(Ok(was)), said(now));
+                        flat += 1;
+                    }
+                    (Err(was), Ok(now)) => {
+                        let at = climb(&steep, &now);
+                        assert!(actor == 0 && was.to_string() == "Grade too steep" && at > STEEPEST && at <= most + 0.01, "{actor}: {at}");
+                        more += 1;
+                    }
+                    (Err(was), Err(now)) => {
+                        // (what is not too steep any more may still turn too sharply)
+                        assert!(was.to_string() == now.to_string() || actor == 0 && was.to_string() == "Grade too steep");
+                        none += 1;
+                    }
+                }
+            }
+        }
+        assert!(flat > 100 && more > 10 && none > 50, "{flat} {more} {none}");
+    }
+
+    /// Rivals build and earn to the last digit alike whether the player may lay steeper track or not, and
+    /// the rule comes back with a saved game.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn steeper_track_leaves_the_rivals_and_the_dice_alone() {
+        let _smart = crate::ways::Smart::on();
+        let play = |grade: f32| {
+            let mut g = game()?;
+            g.set_rules(Rules { grade, ..Default::default() });
+            g.rng = 11;
+            g.add_ai(3);
+            g.start_cities(None);
+            (0..4_000).for_each(|_| _ = g.step());
+            Some(g)
+        };
+        let (Some(a), Some(b)) = (play(GRADE.values[0]), play(*GRADE.values.last().unwrap())) else { return };
+        let at = |g: &Game| {
+            let track: Vec<_> = g.net.pieces.iter().map(|p| (p.owner, p.curve.length.to_bits(), p.value)).collect();
+            (g.rng, track, g.players.iter().map(|p| p.cash).collect::<Vec<_>>())
+        };
+        assert_eq!(at(&a), at(&b));
+        assert!(!a.net.pieces.is_empty(), "the rivals have built");
+        let path = std::env::temp_dir().join(format!("smr-steep-{}.json", std::process::id()));
+        b.save_game(&path).unwrap();
+        let back = Game::load_game(crate::world::World::load_us_east(&install_dir()).unwrap(), &path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(back.world.structures.grade, *GRADE.values.last().unwrap());
     }
 }
