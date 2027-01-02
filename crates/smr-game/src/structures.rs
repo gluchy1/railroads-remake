@@ -45,6 +45,8 @@ pub struct Structures {
     pub bridge_tol: f32,
     /// `nTolerance`: cut up to this cover, tunnel above (300).
     pub tunnel_tol: f32,
+    /// Steepest track the player may lay, in degrees (a rule); never less than `STEEPEST`.
+    pub grade: f32,
     pub bridges: Vec<StructType>,
     pub tunnels: Vec<StructType>,
 }
@@ -88,6 +90,9 @@ pub struct Span {
     #[serde(default)]
     pub side: usize,
 }
+
+/// Track steeper than this, in degrees, is refused ("Grade too steep").
+pub const STEEPEST: f32 = 40.0;
 
 /// Sample classes of the original.
 pub const GROUND: u8 = 0;
@@ -159,7 +164,7 @@ impl Structures {
         let none = Path::new("");
         let (bridge_tol, bridges) = load_types(install, &assets, "RRT_Bridges.xml", "Bridge", bridges.unwrap_or(none), 125.0)?;
         let (tunnel_tol, tunnels) = load_types(install, &assets, "RRT_Tunnels.xml", "Tunnel", tunnels.unwrap_or(none), 500.0)?;
-        Ok(Self { bridge_tol, tunnel_tol, bridges, tunnels })
+        Ok(Self { bridge_tol, tunnel_tol, grade: STEEPEST, bridges, tunnels })
     }
 
     pub fn types(&self, kind: Kind) -> &[StructType] {
