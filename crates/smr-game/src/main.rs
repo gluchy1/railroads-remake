@@ -61,6 +61,7 @@ mod log;
 mod mapsui;
 mod monkey;
 mod naming;
+mod north;
 mod nowui;
 mod pace;
 mod paper;
@@ -292,6 +293,13 @@ impl Cam {
     fn turn(&mut self, by: f32) {
         self.yaw -= by;
         self.goal.2 = self.yaw;
+    }
+
+    /// The same to a heading; one that glides there goes on where it stays as it is.
+    fn face(&mut self, yaw: f32) {
+        if yaw != self.yaw {
+            (self.yaw, self.goal.2) = (yaw, yaw);
+        }
     }
 
     fn eye(&self) -> Vec3 {
@@ -1518,6 +1526,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
     // where the left and the right button went down on the map, until they come up
     let mut held_from = [None::<Vec2>; 2];
     let mut right_hold: Option<RightHold> = None;
+    let mut catch = north::Catch::default();
     // height chosen for the free end of the track being laid, and when a held key repeats
     let mut raised: Option<f32> = None;
     let mut raise_again = 0.0f64;
@@ -1844,15 +1853,24 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         } else if is_mouse_button_pressed(MouseButton::Right) {
             right_hold = (!on_message).then_some(RightHold { x: mouse.x, turns: false });
         }
+        let mut pulled = is_mouse_button_down(MouseButton::Right) && right_hold.is_some();
         let mut turn = right_hold.as_mut().filter(|_| is_mouse_button_down(MouseButton::Right)).map_or(0.0, |h| h.turn(mouse.x));
         if orbit && (!on_message || drag.is_some()) && is_mouse_button_down(MouseButton::Middle) {
             turn = drag.map_or(0.0, |from| mouse.x - from.x);
             drag = Some(mouse);
+            pulled = true;
         } else if flying.is_none() {
             drag = None;
         }
-        if turn != 0.0 {
-            if riding { &mut ride } else { &mut cam }.turn(turn * 0.5f32.to_radians());
+        let turned = if riding { &mut ride } else { &mut cam };
+        let by = turn * 0.5f32.to_radians();
+        if opts.catch_north && orbit {
+            turned.face(catch.turn(turned.yaw, pulled.then_some(by), dt));
+        } else {
+            catch = north::Catch::default();
+            if turn != 0.0 {
+                turned.turn(by);
+            }
         }
         // on a Mac, Command does what Ctrl does (`keys.rs`)
         let cmd = keys::MAC && (is_key_down(KeyCode::LeftSuper) || is_key_down(KeyCode::RightSuper));

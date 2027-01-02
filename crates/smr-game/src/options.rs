@@ -56,6 +56,8 @@ pub struct Options {
     pub no_clouds: bool,
     /// Whether the compass is on the map (ours).
     pub compass: bool,
+    /// The view turned with the mouse catches lightly at north (ours).
+    pub catch_north: bool,
     /// The game's own cars instead of ours, from the next game that is begun or loaded.
     pub original_cars: bool,
     /// The report pages are smoked glass over the map.
@@ -138,6 +140,7 @@ impl Default for Options {
             copy_consists: true,
             no_clouds: false,
             compass: false,
+            catch_north: false,
             original_cars: false,
             glass: false,
             reflections: true,
@@ -440,6 +443,11 @@ const SECTIONS: [Section; 9] = [
                 |_| names(&["Default", "Far", "Whole Map"]),
                 |o| o.zoom_out.into(),
                 |o, k| o.zoom_out = k as u8,
+            ),
+            Row::Check(
+                "Settle on North",
+                "If selected, the view comes to rest facing north when you turn it close to north with the mouse.",
+                |o| &mut o.catch_north,
             ),
         ],
     ),
@@ -793,8 +801,12 @@ fn place(i: usize) -> (Option<Vec2>, Rect) {
         }
         "Controls" => {
             let (y, wide) = (130.0 + k * (LINE + BOX + 100.0), 500.0 + more(630.0));
-            // (the list is ours)
-            if i < 2 { slider(130.0, y, wide) } else { list(130.0, y - 50.0, wide) }
+            match i {
+                0 | 1 => slider(130.0, y, wide),
+                // (ours)
+                2 => list(130.0, y - 50.0, wide),
+                _ => check(130.0, 130.0 + 2.0 * (LINE + BOX + 100.0) - 50.0 + LINE + LIST + 20.0, wide),
+            }
         }
         "Graphics" => {
             let wide = 300.0 + more(700.0) * 0.5;
@@ -1452,6 +1464,15 @@ mod tests {
             assert_eq!(opts.ui_scale, percent);
             assert_eq!(Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().ui_scale, percent);
         }
+    }
+
+    #[test]
+    fn the_view_catches_at_north_only_when_asked() {
+        assert!(!Options::default().catch_north);
+        let mut opts = Options::read(b"{}").unwrap();
+        assert!(!opts.catch_north, "options of an older version");
+        opts.catch_north = true;
+        assert!(Options::read(&serde_json::to_vec(&opts).unwrap()).unwrap().catch_north);
     }
 
     #[test]
