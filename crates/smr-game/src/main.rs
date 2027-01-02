@@ -4660,7 +4660,7 @@ impl Models {
         })
     }
 
-    /// A tender or wagon (its bounding box where its hookups are missing), with its `RunLength`.
+    /// A tender or wagon (its bounding box where its hookups are missing).
     fn vehicle(&mut self, files: &VehicleFiles, logo: u8) -> Option<Rc<Rolling>> {
         let (kfm, dummies, turn, steel) = files;
         let key = vehicle_key(files, logo);
@@ -4676,6 +4676,7 @@ impl Models {
                     c.pivots = p;
                 }
                 let couplings = hooks.unwrap_or(smr_game::model::Couplings { front: max, back: min, pivots: [max * 0.6, min * 0.6] });
+                let turn = body.rolls(wagons::WHEELS).unwrap_or(*turn);
                 Rc::new(Rolling { body, gpu, couplings, turn: turn.max(1.0), ours: ours.is_some() })
             });
             self.vehicles.insert(key.clone(), v);
@@ -5680,7 +5681,7 @@ impl Models {
             };
             // (ours turn their wheels themselves)
             let ours = !r.body.trucks.is_empty();
-            let rolled = if ours { 0.0 } else { t.shown / r.turn * r.body.lasts(wagons::WHEELS) };
+            let rolled = if ours { 0.0 } else { t.shown / (r.turn * scale) * r.body.lasts(wagons::WHEELS) };
             let mut acts = vec![(wagons::WHEELS, rolled)];
             acts.extend(&wagon.acts);
             let mut pose = r.body.pose(&acts);
