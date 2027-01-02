@@ -17,6 +17,8 @@ Herds of cattle and sheep graze around the towns. Wolves and bears live at the e
 
 Animals in the way of a new track disappear.
 
+Herds call now and then with the game's own sounds of cattle and sheep, when the camera is within 1700 units. At night they call about a third as often.
+
 ## The models
 
 All four are the game's own models. The game has cattle and sheep only in groups of three at its farms; here each of the three stands by
@@ -45,7 +47,8 @@ Sources: [USGS on wolves](https://www.usgs.gov/publications/extermination-and-re
 
 ## Known limits
 
-- The animals make no sounds yet.
+- Wolves and bears are silent, the game has no sounds of them.
+- Far from the camera (14,000 units and more) the animals stand still. Still farther out they shrink away one by one, where they are about a dot large.
 - Cattle and sheep do not walk: the game has no such movement for them.
 - There are no birds, deer, horses or bison yet: the game has no models for them.
 - Start the game with `SMR_ANIMALS=1` to print the place of every animal to the log.

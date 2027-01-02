@@ -40,8 +40,11 @@ const TRACK: f32 = 46.0;
 /// A train that comes so near is run from, so far.
 const AFRAID: f32 = 620.0;
 const FLIGHT: [f32; 2] = [500.0, 800.0];
-/// Further from the eye than this they are too small to see. (The map's camera is at most 8250 from what it looks at.)
-const SEEN: f32 = 14_000.0;
+/// Further from the eye than this they are smaller than a dot of the screen: by then each has shrunk away, one
+/// sooner than the other, or whole herds would vanish at once. (Camera Distance on Far: 16 500 from what it looks at.)
+const SEEN: f32 = 42_000.0;
+/// From here on they stand still.
+const STILL: f32 = 14_000.0;
 /// From here on they move on every third frame only.
 const AFAR: f32 = 6000.0;
 
@@ -549,8 +552,9 @@ impl Animals {
             }
             b.since += dt;
             let afar = !b.near(eye, AFAR);
-            if b.near(eye, SEEN) && !(afar && !(turn + k).is_multiple_of(3) && b.actor.drawn().is_some()) {
-                let dt = std::mem::take(&mut b.since);
+            let waits = afar && !(turn + k).is_multiple_of(3) || !b.near(eye, STILL);
+            if b.near(eye, SEEN) && !(waits && b.actor.drawn().is_some()) {
+                let dt = std::mem::take(&mut b.since).min(1.0);
                 let pace = b.rests(dt);
                 let played = Played::on(b.act.0, &mut b.act.1, dt * pace);
                 b.actor.play(fx, &[played], None, &sees, dt);
@@ -560,8 +564,19 @@ impl Animals {
 
     /// Those that stand still, or those that may run.
     pub fn drawn(&self, wild: bool, eye: Vec3) -> impl Iterator<Item = Drawn<'_>> {
-        self.all.iter().filter(move |b| !b.gone && b.sort.wild() == wild && b.near(eye, SEEN)).filter_map(|b| b.actor.drawn())
+        self.all.iter().filter(move |b| !b.gone && b.sort.wild() == wild && b.near(eye, SEEN)).filter_map(move |b| {
+            let foot = b.actor.root.transform_point3(b.foot);
+            let much = left(foot.distance(eye), (b.home.x * 0.0137 + b.home.y * 0.0071).rem_euclid(1.0));
+            let small = Mat4::from_translation(foot) * Mat4::from_scale(Vec3::splat(much)) * Mat4::from_translation(-foot);
+            b.actor.drawn().filter(|_| much > 0.0).map(|d| if much < 1.0 { Drawn { at: small * d.at, ..d } } else { d })
+        })
     }
+}
+
+/// How much is left of the size of one so far from the eye; `own`: a number from 0 to 1 that it has for itself.
+fn left(far: f32, own: f32) -> f32 {
+    let end = SEEN * (0.7 + 0.3 * own);
+    ((end - far) / (0.25 * end)).clamp(0.0, 1.0)
 }
 
 impl Beast {
@@ -728,5 +743,13 @@ mod tests {
                 assert!(size.max_element() < 120.0, "{sort:?} {look}: one alone: {size}");
             }
         }
+    }
+
+    /// Nothing changes as near as the camera comes on Far, and a herd does not go all at once.
+    #[test]
+    fn they_shrink_away_one_by_one() {
+        assert!([0.0, 0.5, 1.0].iter().all(|&own| left(20_000.0, own) == 1.0 && left(SEEN, own) == 0.0));
+        let shown = |far: f32| (0..10).filter(|&k| left(far, k as f32 / 10.0) > 0.0).count();
+        assert!(shown(34_000.0) > 3 && shown(34_000.0) < 10, "{}", shown(34_000.0));
     }
 }
