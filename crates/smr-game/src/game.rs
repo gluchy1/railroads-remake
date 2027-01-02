@@ -89,6 +89,8 @@ pub struct Game {
     pub links: Vec<(usize, crate::events::Link)>,
     /// The messages in the column at the top left, and how many have been put there.
     pub column: Vec<Shown>,
+    /// Engines of the save this game was loaded from that are not in the game now.
+    pub lost: Vec<String>,
     told: usize,
     /// Where the player looks from, for the next save; set by the front end.
     pub view: Option<View>,
@@ -424,6 +426,7 @@ impl Game {
             news_at: Vec::new(),
             links: Vec::new(),
             column: Vec::new(),
+            lost: Vec::new(),
             told: 0,
             view: None,
             raised: Vec::new(),
@@ -730,11 +733,15 @@ impl Game {
         }
         // an engine is what the game's files say of it now; when its mod has been left out, the
         // newest the map had then takes its place
+        let mut lost = Vec::new();
         for t in &mut g.trains {
             let (all, old) = (&g.world.engines, &t.engine);
             let fits = |e: &&Engine| e.year <= old.year && (old.passengers_and_mail_only || !e.passengers_and_mail_only);
             let newest = |of: &[Engine]| of.iter().filter(fits).max_by_key(|e| e.year).cloned();
             let same = all.iter().find(|e| e.name == old.name).cloned();
+            if same.is_none() && !lost.contains(&old.title) {
+                lost.push(old.title.clone());
+            }
             if let Some(e) = same.or_else(|| newest(&all[..g.world.own_engines])).or_else(|| newest(all)) {
                 t.engine = e;
             }
@@ -744,6 +751,7 @@ impl Game {
                 b.height = crate::steel::Family::height_of(&b.style, &t.engine);
             }
         }
+        g.lost = lost;
         g.calendar = f.calendar;
         g.producers = f.producers;
         // a good that a mod has added since begins its market now
@@ -8016,6 +8024,29 @@ pub(crate) mod tests {
         let h = Game::load_game(load(), &path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!((h.world.engines.len(), h.trains[0].engine.name.as_str()), (40, "Golden State"), "the map's newest from before 1949");
+    }
+
+    /// A game saved with an engine that is not there any more goes on with another and says which one it was.
+    #[test]
+    #[ignore = "needs the original game"]
+    fn a_save_tells_which_engines_are_gone() {
+        let load = || World::load_us_east(&install_dir()).unwrap();
+        let mut g = Game::new(load());
+        g.players[0].cash = 10_000_000;
+        g.demo("Wilmington", "Dover").unwrap();
+        g.buy_train_with(g.engines_for_sale()[0], 0, 1, &[0]).unwrap();
+        let path = std::env::temp_dir().join(format!("smr-lost-{}.json", std::process::id()));
+        let mut lost = |title: Option<&str>| {
+            if let Some(title) = title {
+                (g.trains[0].engine.name, g.trains[0].engine.title) = (title.into(), title.into());
+            }
+            g.save_game(&path).unwrap();
+            let h = Game::load_game(load(), &path).unwrap();
+            assert!(h.world.engines.iter().any(|e| e.name == h.trains[0].engine.name));
+            h.lost
+        };
+        assert_eq!((lost(None), lost(Some("Canyon Diesel"))), (vec![], vec!["Canyon Diesel".to_string()]));
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// What a rival's train takes has to be wanted at another stop of its route. The stops are told

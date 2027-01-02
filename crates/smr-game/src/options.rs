@@ -704,6 +704,11 @@ impl Options {
         m.waits == self.mods_turned.binary_search(&m.id).is_ok()
     }
 
+    /// Are the engines of the player's maps wanted in every game?
+    pub fn engines_of_maps(&self) -> bool {
+        self.mods_turned.iter().any(|id| id == smr_game::files::OF_MAPS)
+    }
+
     /// The mods the game does without.
     pub fn mods_off(&self) -> Vec<String> {
         look_for_mods().iter().filter(|m| !self.uses(m)).map(|m| m.id.clone()).collect()

@@ -43,6 +43,33 @@ pub async fn installers(install: &Path) {
     }
 }
 
+/// Waits while the engines of the player's maps are taken out of them, if that is asked for
+/// ([`smr_game::mapengines`]), and says which map cannot be read.
+pub async fn engines(install: &Path, opts: &crate::options::Options) {
+    let _plain = smr_game::lang::plain();
+    if !opts.engines_of_maps() {
+        return;
+    }
+    let back = Behind::new();
+    for job in smr_game::mapengines::waiting(install) {
+        let name = job.name();
+        let (install, done) = (install.to_path_buf(), Arc::new(AtomicU32::new(0)));
+        let far = done.clone();
+        let work = std::thread::spawn(move || job.run(&install, &done));
+        while !work.is_finished() {
+            back.draw();
+            let what = format!("Taking engines from {}", ui::dotted(&name, 210.0, 14.0, ui::Face::Bold));
+            unpacking("Player Maps", &what, far.load(Ordering::Relaxed) as f32 / 1000.0);
+            crate::pace::next_frame().await;
+        }
+        back.draw();
+        if let Err(why) = work.join().unwrap_or_else(|_| Err(anyhow::anyhow!("it is damaged"))) {
+            eprintln!("engines of {name}: {why:#}");
+            ask("Player Maps", &format!("The engines of {name} cannot be used: {why:#}."), &["OK"], false).await;
+        }
+    }
+}
+
 /// The path that stands for the install on the map `id` ([`maps::open`]). An archive is unpacked
 /// first; None when that fails, which a window has told.
 pub async fn place(install: &Path, id: &str) -> Option<PathBuf> {

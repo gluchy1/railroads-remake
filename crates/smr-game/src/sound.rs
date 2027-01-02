@@ -448,17 +448,6 @@ fn said(assets: &Assets) -> Vec<String> {
     assets.names_with(".kf").into_iter().filter(speaks).flat_map(starts).filter_map(script).collect()
 }
 
-/// Recordings of `file`: `-000`, `-001` and so on up to the first missing, or else the one without a
-/// number.
-fn variants(assets: &Assets, file: &str) -> Vec<String> {
-    let base = file.to_lowercase();
-    let mut all: Vec<String> = (0..1000).map(|n| format!("{base}-{n:03}.wav")).take_while(|w| assets.contains(w)).collect();
-    if all.is_empty() && !base.is_empty() {
-        all.extend(Some(format!("{base}.wav")).filter(|w| assets.contains(w)));
-    }
-    all
-}
-
 impl Sfx {
     /// The scripts of that name, those the animations name and every conductor's shout, read and
     /// decoded over several threads.
@@ -476,7 +465,7 @@ impl Sfx {
         if let Ok(assets) = assets {
             let clip = |bytes: Vec<u8>| Clip::wav(&bytes).or_else(|| ima_adpcm(&bytes));
             let files = |name: &str| -> Vec<Clip> {
-                let list: Vec<Clip> = variants(&assets, name).iter().filter_map(|w| clip(assets.read(w).ok()?)).collect();
+                let list: Vec<Clip> = assets.recordings(name).iter().filter_map(|w| clip(assets.read(w).ok()?)).collect();
                 if !list.is_empty() || name.is_empty() {
                     return list;
                 }
@@ -1086,12 +1075,12 @@ mod tests {
             said.iter().filter(|s| s.starts_with("AS3D_IMPROV_") && rules.contains_key(*s)).collect::<std::collections::HashSet<_>>();
         assert!(machines.len() > 60, "{}", machines.len());
         // all the recordings of a sound, without a gap in their numbers
-        assert_eq!(variants(&assets, "no such sound"), [""; 0]);
-        let most = rules.values().map(|r| variants(&assets, &r.file)).max_by_key(Vec::len).unwrap();
+        assert_eq!(assets.recordings("no such sound"), [""; 0]);
+        let most = rules.values().map(|r| assets.recordings(&r.file)).max_by_key(Vec::len).unwrap();
         assert!(most.len() > 4 && most.iter().enumerate().all(|(k, w)| w.ends_with(&format!("-{k:03}.wav"))), "{most:?}");
         // every shout has one
         for (id, r) in rules.iter().filter(|r| r.0.starts_with("AS3D_ALL_ABOARD")) {
-            assert!(!variants(&assets, &r.file).is_empty(), "{id}");
+            assert!(!assets.recordings(&r.file).is_empty(), "{id}");
         }
     }
 }

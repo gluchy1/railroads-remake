@@ -686,14 +686,14 @@ fn additions(before: &XmlElement, after: &XmlElement, spec: &Spec) -> Vec<XmlEle
     out
 }
 
-fn write_list(to: &Path, root: &str, things: &[XmlElement]) -> Result<()> {
+pub(crate) fn write_list(to: &Path, root: &str, things: &[XmlElement]) -> Result<()> {
     std::fs::create_dir_all(to.parent().context("a list without a folder")?)?;
     let all: String = things.iter().map(|t| lists::written(t) + "\n").collect();
     Ok(std::fs::write(to, format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<{root}>\n{all}</{root}>\n"))?)
 }
 
 /// Every file under `dir`.
-fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         match e.file_type() {
             Ok(t) if t.is_dir() => all_files(&e.path(), out),

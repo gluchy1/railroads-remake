@@ -89,11 +89,13 @@ fn is_shelf(folder: &Path) -> bool {
 
 /// The scenarios an archive or a folder holds. An archive is asked once.
 fn inside(place: &Path) -> Vec<String> {
-    type Asked = Vec<(PathBuf, Option<SystemTime>, Vec<String>)>;
+    if is_archive(place) { archive(place).0 } else { scenarios_in(place) }
+}
+
+/// The scenarios in an archive, and whether it may bring engines ([`has_engines`]).
+fn archive(place: &Path) -> (Vec<String>, bool) {
+    type Asked = Vec<(PathBuf, Option<SystemTime>, (Vec<String>, bool))>;
     static ASKED: Mutex<Asked> = Mutex::new(Vec::new());
-    if !is_archive(place) {
-        return scenarios_in(place);
-    }
     let when = std::fs::metadata(place).and_then(|m| m.modified()).ok();
     let mut asked = ASKED.lock().unwrap();
     if let Some((.., s)) = asked.iter().find(|a| a.0 == place && a.1 == when) {
@@ -101,9 +103,23 @@ fn inside(place: &Path) -> Vec<String> {
     }
     let files = || Ok(Archive::read(&mut BufReader::new(File::open(place)?), &Password::empty())?.files);
     let all = files().map_err(|e: anyhow::Error| eprintln!("{}: {e}", place.display())).unwrap_or_default();
-    let all: Vec<String> = all.into_iter().filter(|f| !f.is_directory && scenario_of(&f.name).is_some()).map(|f| f.name).collect();
-    asked.push((place.to_path_buf(), when, all.clone()));
-    all
+    let all: Vec<String> = all.into_iter().filter(|f| !f.is_directory).map(|f| f.name).collect();
+    let engines = has_engines(all.iter().map(String::as_str));
+    let found = (all.into_iter().filter(|f| scenario_of(f).is_some()).collect(), engines);
+    asked.push((place.to_path_buf(), when, found.clone()));
+    found
+}
+
+/// Do these files have a list of engines and a model that moves? Most maps bring only lists, which
+/// name engines of the game or of a mod.
+fn has_engines<'a>(mut files: impl Iterator<Item = &'a str>) -> bool {
+    let (mut list, mut model) = (false, false);
+    files.any(|f| {
+        let name = f.rsplit(['/', '\\']).next().unwrap_or(f).to_ascii_lowercase();
+        list |= name.starts_with("rrt_trains") && name.ends_with(".xml");
+        model |= name.ends_with(".kfm");
+        list && model
+    })
 }
 
 /// `Emerald_Coast_v2_00` -> `Emerald Coast 2.00`
@@ -159,6 +175,42 @@ pub fn all() -> Vec<Found> {
     }
     out.sort_by_cached_key(|m| m.title.to_lowercase());
     out
+}
+
+/// An archive or a folder with maps that may bring engines.
+pub(crate) struct Bringer {
+    pub place: PathBuf,
+    scenarios: Vec<String>,
+}
+
+/// Those of the player's own maps in these folders.
+pub(crate) fn bringers(folders: &[PathBuf]) -> Vec<Bringer> {
+    let mut found = Vec::new();
+    folders.iter().for_each(|d| places(d, 2, &mut found));
+    found.sort();
+    let brings = |p: &PathBuf| {
+        if is_archive(p) {
+            return archive(p).1;
+        }
+        let mut all = Vec::new();
+        crate::installers::all_files(p, &mut all);
+        has_engines(all.iter().filter_map(|f| f.to_str()))
+    };
+    let with = |place: PathBuf| Bringer { scenarios: inside(&place), place };
+    found.into_iter().filter(brings).map(with).filter(|b| !b.scenarios.is_empty()).collect()
+}
+
+impl Bringer {
+    /// The paths that stand for its maps ([`Map::open`]); an archive is unpacked to `top`.
+    pub fn open(&self, install: &Path, top: &Path, done: &AtomicU32) -> Result<Vec<PathBuf>> {
+        let packed = is_archive(&self.place);
+        if packed {
+            unpack(&self.place, top, done)?;
+        }
+        let top = if packed { top } else { &self.place };
+        let there = self.scenarios.iter().map(|s| top.join(s.replace('\\', "/"))).filter(|s| s.is_file());
+        Ok(there.map(|s| Map::open(install, top, &s)).collect())
+    }
 }
 
 /// Where unpacked maps are kept.
@@ -309,6 +361,13 @@ mod tests {
         assert_eq!(scenario_of("RRT_Goods.xml"), None);
         assert_eq!(title_of("Emerald_Coast_v2_00"), "Emerald Coast 2.00");
         assert_eq!(title_of("Alaska_Very_Cold"), "Alaska Very Cold");
+    }
+
+    #[test]
+    fn only_a_map_with_a_list_and_a_model_may_bring_engines() {
+        let has = |files: &[&str]| has_engines(files.iter().copied());
+        assert!(has(&["A/UserMaps/RRT_Trains_A.xml", "A\\Art\\Big_Engine.KFM"]));
+        assert!(!has(&["A/RRT_Trains_A.xml", "A/House.nif"]) && !has(&["A/Mill.kfm", "A/RRT_TrainCars_A.xml"]));
     }
 
     #[test]

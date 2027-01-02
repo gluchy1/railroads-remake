@@ -232,13 +232,28 @@ impl Mod {
         Self { title, about: about.split_whitespace().collect::<Vec<_>>().join(" "), id, waits: said("off.txt").is_some(), root }
     }
 
+    /// The one that stands for the engines of the player's maps ([`crate::mapengines`]).
+    fn of_maps() -> Self {
+        let about = "Adds the engines of your player maps to every game.".into();
+        Self { root: crate::mapengines::store(), id: OF_MAPS.into(), title: OF_MAPS.into(), about, waits: true }
+    }
+
+    /// The folders laid over the game, the strongest first.
+    fn roots(&self) -> Vec<PathBuf> {
+        if self.id == OF_MAPS { crate::mapengines::unpacked() } else { vec![self.root.clone()] }
+    }
+
     /// What it adds to the common list of that name.
-    pub fn list(&self, name: &str) -> Option<PathBuf> {
-        cased(&self.root, &format!("{LISTS}/{name}")).filter(|p| p.is_file())
+    pub fn lists(&self, name: &str) -> Vec<PathBuf> {
+        self.roots().iter().filter_map(|root| cased(root, &format!("{LISTS}/{name}"))).filter(|p| p.is_file()).collect()
     }
 }
 
-/// Every mod there is, in use or not: the player's own, then those beside the game's `Assets`.
+/// What the mod is called that stands for the engines of the player's maps.
+pub const OF_MAPS: &str = "Engines from player maps";
+
+/// Every mod there is, in use or not: the player's own, then those beside the game's `Assets`. The
+/// last, which every other one counts over, are the engines of the player's maps if one brings any.
 pub fn mods(install: &Path) -> Vec<Mod> {
     if !with_mods() {
         return Vec::new();
@@ -258,7 +273,16 @@ pub fn mods(install: &Path) -> Vec<Mod> {
             }
         }
     }
+    if !crate::maps::bringers(&folders_with_maps(&all)).is_empty() {
+        all.push(Mod::of_maps());
+    }
     all
+}
+
+/// Where the player's maps are: among the mods, and in those that bring some.
+pub(crate) fn folders_with_maps(mods: &[Mod]) -> Vec<PathBuf> {
+    let of = |m: &Mod| cased(&m.root, "UserMaps").filter(|p| p.is_dir());
+    mod_folders().into_iter().chain(mods.iter().filter_map(of)).collect()
 }
 
 /// What is laid over the install, the strongest first: the mods in use, then the patch.
@@ -284,7 +308,7 @@ pub fn leave_out(off: &[String]) -> bool {
 }
 
 fn in_use(install: &Path, off: &[String]) -> Vec<PathBuf> {
-    mods(install).into_iter().filter(|m| !off.contains(&m.id)).map(|m| m.root).collect()
+    mods(install).into_iter().filter(|m| !off.contains(&m.id)).flat_map(|m| m.roots()).collect()
 }
 
 fn laid(install: &Path) -> Arc<Laid> {

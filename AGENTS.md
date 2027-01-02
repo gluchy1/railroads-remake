@@ -40,7 +40,7 @@ Only in Extended (`next`):
 | What a line is worth to an AI player | `worth.rs` |
 | New cars: which engine pulls them, how they are made | `steel.rs`, `freight.rs`, `bake.rs` |
 | Bridges drawn wider in sharp curves for long cars | `wide_bridge.rs` |
-| Mods and custom maps | `files.rs`, `installers.rs`, `maps.rs`, [modding guide](docs/modding.md) |
+| Mods and custom maps | `files.rs`, `installers.rs`, `maps.rs`, `mapengines.rs`, [modding guide](docs/modding.md) |
 
 `cargo run --release --bin smr-check` plays every scenario without a window and reports what breaks. It needs the original game.
 `vendor/` has two libraries with our changes. `Cargo.toml` says why.

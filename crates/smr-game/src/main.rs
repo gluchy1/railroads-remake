@@ -963,7 +963,9 @@ enum After {
 /// From here on the game has the mods the player chose in the main menu.
 async fn use_mods(install: &std::path::Path, tex: &mut ui::UiTex) {
     mapsui::installers(install).await;
-    if smr_game::files::leave_out(&options::Options::load().mods_off()) {
+    let opts = options::Options::load();
+    mapsui::engines(install, &opts).await;
+    if smr_game::files::leave_out(&opts.mods_off()) {
         *tex = ui::UiTex::new(install);
     }
 }
@@ -1194,6 +1196,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             Ok(g) => {
                 game = g;
                 news_old = game.news.len();
+                lost_engines(&game).await;
             }
             Err(e) => {
                 eprintln!("load failed: {e:#}");
@@ -2102,6 +2105,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
                         m.forget();
                     }
                     sim_clock = 0.0;
+                    lost_engines(&game).await;
                     String::new()
                 }
                 Err(e) => format!("Load failed: {e:#}"),
@@ -5958,6 +5962,21 @@ async fn can_load(path: &std::path::Path) -> bool {
         }
         None => true,
     }
+}
+
+/// Says which engines of a saved game are not there any more: their mod or map has gone or is switched off.
+async fn lost_engines(game: &Game) {
+    if game.lost.is_empty() || headless::on() && !*script::ON {
+        return;
+    }
+    let many = game.lost.len();
+    let more = if many > 5 { format!(" and {} more", many - 5) } else { String::new() };
+    let text = format!(
+        "This game was saved with engines that are missing now: {}{more}.\nOther engines pull their trains. To get them back, turn on their mod in Mods & Maps\nand load this game again.",
+        game.lost[..many.min(5)].join(", ")
+    );
+    let _plain = smr_game::lang::plain();
+    ask("Load Game", &text, &["OK"], false).await;
 }
 
 fn quick_save_path() -> std::path::PathBuf {
