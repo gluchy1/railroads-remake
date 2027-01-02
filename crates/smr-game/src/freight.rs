@@ -15,11 +15,14 @@ pub(crate) enum Load {
     Coal,
     Ore,
     Oil,
+    /// From 1900 on in a refrigerator car. The older cars for it are in `early_stock`.
+    Fish,
 }
 
 /// The game's cars that ours take the place of. Those that show their load are in `shown`, the others
 /// stay.
-const CARS: &[(&str, Load)] = &[("food_car", Load::Boxed), ("coal_car", Load::Coal), ("ore_car", Load::Ore), ("oil_car", Load::Oil)];
+const CARS: &[(&str, Load)] =
+    &[("food_car", Load::Boxed), ("coal_car", Load::Coal), ("ore_car", Load::Ore), ("oil_car", Load::Oil), ("fish_car", Load::Fish)];
 
 pub(crate) fn load(file: &str) -> Option<Load> {
     let stem = crate::assets::stem(file).to_ascii_lowercase();
@@ -30,15 +33,15 @@ pub(crate) fn load(file: &str) -> Option<Load> {
 impl Load {
     fn kind(self, wooden: bool) -> Kind {
         match self {
-            Self::Boxed if wooden => Kind::WoodenBox,
-            Self::Boxed => Kind::SteelBox,
+            Self::Boxed | Self::Fish if wooden => Kind::WoodenBox,
+            Self::Boxed | Self::Fish => Kind::SteelBox,
             Self::Coal => Kind::CoalHopper,
             Self::Ore => Kind::OreHopper,
             Self::Oil => Kind::Tank,
         }
     }
 
-    /// The main colour: yellow or orange, blue, oxide red, black.
+    /// The main colour: yellow or orange, blue, oxide red, black, for fish as light as ice.
     fn paint(self, wooden: bool) -> [u8; 3] {
         match self {
             Self::Boxed if wooden => [226, 176, 30],
@@ -47,6 +50,8 @@ impl Load {
             Self::Coal => [42, 68, 104],
             Self::Ore => [104, 50, 38],
             Self::Oil => [54, 59, 68],
+            Self::Fish if wooden => [198, 206, 200],
+            Self::Fish => [136, 170, 182],
         }
     }
 
@@ -54,7 +59,7 @@ impl Load {
     /// the dome of the tank car.
     fn second(self, main: [u8; 3]) -> [u8; 3] {
         match self {
-            Self::Boxed if main.iter().map(|&c| u32::from(c)).sum::<u32>() > 300 => [38, 36, 38],
+            Self::Boxed | Self::Fish if main.iter().map(|&c| u32::from(c)).sum::<u32>() > 300 => [38, 36, 38],
             _ => [214, 201, 172],
         }
     }
@@ -70,8 +75,8 @@ pub(crate) fn make(size: Size, file: &str, wooden: bool) -> Option<Made> {
     let kind = load.kind(wooden);
     let (length, height) = (size.len() / SCALE, kind.height());
     let built = crate::bake::kept(&size.shape(file), || match kind {
-        Kind::WoodenBox => wooden_reefer::build(length, height),
-        Kind::SteelBox => steel_reefer::build(length, height),
+        Kind::WoodenBox => wooden_reefer::build(length, height, load == Load::Fish),
+        Kind::SteelBox => steel_reefer::build(length, height, load == Load::Fish),
         Kind::CoalHopper | Kind::OreHopper => hopper::build(length, height, kind == Kind::OreHopper),
         Kind::Tank => tank_car::build(length, height),
     });
@@ -95,9 +100,10 @@ pub(crate) fn pictures(size: Size, file: &str, baked: Baked, [main, second]: [[u
 }
 
 /// The kind of a car from before 1900 and the colour it is sold in.
-fn first(load: Load, european: bool) -> (crate::early_freight::Kind, [u8; 3]) {
+fn first(load: Load, european: bool) -> Option<(crate::early_freight::Kind, [u8; 3])> {
     use crate::early_freight::Kind;
-    match load {
+    Some(match load {
+        Load::Fish => return None,
         Load::Boxed if european => (Kind::Van, [144, 52, 46]),
         Load::Coal if european => (Kind::Wagon, [106, 112, 118]),
         Load::Ore if european => (Kind::OreWagon, [122, 68, 52]),
@@ -105,19 +111,20 @@ fn first(load: Load, european: bool) -> (crate::early_freight::Kind, [u8; 3]) {
         Load::Coal => (Kind::Coal, [140, 64, 50]),
         Load::Ore => (Kind::Ore, [92, 92, 88]),
         Load::Oil => (Kind::Oil, [92, 60, 44]),
-    }
+    })
 }
 
 pub(crate) fn first_paint(file: &str, european: bool) -> Option<[u8; 3]> {
     let flat = || crate::early_flat::load(file).map(|l| l.paint(european));
-    load(file).map(|l| first(l, european).1).or_else(flat)
+    let live = || crate::early_stock::load(file).map(|l| l.paint(european));
+    load(file).and_then(|l| first(l, european)).map(|f| f.1).or_else(flat).or_else(live)
 }
 
 /// One from before 1900, on the game's first car.
 pub(crate) fn make_first(size: Size, file: &str, top: f32, european: bool) -> Option<Made> {
     use crate::early_freight::{build, places};
     use crate::steel::{dot, grey, room};
-    let (kind, paint) = first(load(file)?, european);
+    let (kind, paint) = first(load(file)?, european)?;
     let long = size.len() / SCALE;
     let car = crate::bake::kept(&size.shape(file), || build(kind, long, top));
     let mut meshes = car.meshes.into_iter();
@@ -184,7 +191,7 @@ fn dress_first(m: &mut Model, size: Size, file: &str, made: &Shape, gear: &crate
 pub(crate) fn is_body(p: &SubMesh) -> bool {
     // (those of the first cars: "4w_spring_1850")
     let picture = p.texture.as_deref().unwrap_or_default().to_ascii_lowercase();
-    !picture.contains("wheel") && !picture.starts_with("4w_")
+    !picture.contains("wheel") && !picture.starts_with("4w_") && !picture.starts_with("2w_")
 }
 
 pub(crate) fn dress(m: &mut Model, size: Size, file: &str, made: &Shape) {
@@ -208,10 +215,14 @@ pub(crate) fn dress(m: &mut Model, size: Size, file: &str, made: &Shape) {
     };
     let diff = Some(format!("{}|diff", size.key(file)));
     let mut parts = vec![part(&made.shell, diff.clone())];
-    if let Some([door, _]) = doors {
-        let mut door = part(door, diff.clone());
-        let bones = ["b_door_01", "b_door_02"].map(node);
-        hang(&mut door, &was, &world, bones, |v| if v[0] < 0.0 { 0.0 } else { 1.0 });
+    if let Some([mesh, _]) = doors {
+        let mut door = part(mesh, diff.clone());
+        if let Some(slide) = node(crate::doors::SLIDE) {
+            put(&mut door, mesh, &world, slide, size.centre(), diff.as_deref().unwrap_or_default(), turn);
+        } else {
+            let bones = ["b_door_01", "b_door_02"].map(node);
+            hang(&mut door, &was, &world, bones, |v| if v[0] < 0.0 { 0.0 } else { 1.0 });
+        }
         parts.push(door);
     }
     if let Some(load) = &made.load {
@@ -250,11 +261,12 @@ mod tests {
     use crate::steel::LONG_FREIGHT;
 
     #[test]
-    fn only_four_of_the_games_cars_change() {
+    fn only_five_of_the_games_cars_change() {
         assert_eq!(load("Food_Car.kfm"), Some(Load::Boxed));
         assert_eq!([load("coal_car_v2.KFM"), load("Ore_Car_v2.kfm")], [Some(Load::Coal), Some(Load::Ore)]);
         assert_eq!(load("Oil_Car_v2.kfm"), Some(Load::Oil));
         assert_eq!(load("Coal_Car_v1.kfm"), Some(Load::Coal));
+        assert_eq!(load("Fish_Car_v2.kfm"), Some(Load::Fish));
         for other in ["Pharm_Car.kfm", "Goods_Car_v2.kfm", "Grain_Car.Kfm", "Steel_Car.kfm", "Passenger_Car_v2.kfm", ""] {
             assert_eq!(load(other), None, "{other}");
         }
@@ -416,7 +428,7 @@ mod tests {
             let [(back, front), (low, high)] = spans(0, 1);
             assert!((front - back - len).abs() < 1.0 && low > 8.0 && high < 122.0, "{file} {back} {front} {low} {high}");
             match load(file).unwrap() {
-                Load::Boxed => {
+                Load::Boxed | Load::Fish => {
                     // open they are beside where they were
                     let ([shut, _], [open, _]) = (spans(1, 1), spans(1, 2));
                     assert!(open.1 < shut.0 + 1.5 && open.0 > back, "{shut:?} {open:?}");

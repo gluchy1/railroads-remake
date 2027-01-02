@@ -2564,6 +2564,31 @@ mod tests {
     }
 
     #[test]
+    fn animals_and_fish_have_a_car_of_ours_in_every_year() {
+        let mut game = steel_game();
+        let of = |kfm: &str, year, car: &str| Engine { kfm: kfm.into(), year, car: car.into(), ..game.world.engines[0].clone() };
+        let [s3, old, mikado] =
+            [of("4_4_0_S3.kfm", 1880, "_v1"), of("4_6_0_TenWheeler.kfm", 1866, "_v1"), of("2_8_2_Mikado.kfm", 1910, "_v2")];
+        let [a4, diesel] = [of("4_6_2_A4.kfm", 1935, "_v2"), of("V200_BB.kfm", 1952, "_v2")];
+        let mut style = |good: &str, e: &Engine, year| {
+            game.calendar.year = year;
+            game.world.car_types[2].kfm = format!("{good}_Car.kfm");
+            game.new_car(e, 2).body.unwrap().style
+        };
+        for good in ["Livestock", "Swine", "Fish"] {
+            assert_eq!([&old, &mikado].map(|e| style(good, e, 1899)), ["_freight_1830"; 2], "{good}");
+            assert_eq!(style(good, &s3, 1899), "_freight_europe_1830", "{good}");
+            assert_eq!([1900, 1935, 1950].map(|y| style(good, &mikado, y)), ["_freight_1900", "_freight_1935", "_freight_1950"], "{good}");
+            assert_eq!(style(good, &old, 1905), "_freight_1900", "{good}");
+        }
+        // in Europe fish went on in vans on four wheels
+        for (e, year) in [(&s3, 1900), (&a4, 1935), (&diesel, 1960)] {
+            assert_eq!(style("Fish", e, year), "_freight_europe_1900");
+            assert!(["Swine", "Livestock"].iter().all(|g| !style(g, e, year).contains("europe")));
+        }
+    }
+
+    #[test]
     fn freight_cars_go_by_the_year_and_stay_behind_a_new_engine() {
         let mut game = steel_game();
         let e = Engine { kfm: "2_8_2_Mikado.kfm".into(), year: 1910, ..game.world.engines[0].clone() };

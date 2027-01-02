@@ -1,11 +1,13 @@
 //! The stock car, after one of 1929: slats between which one sees
-//! the cattle, a frame of steel outside them, a roof of boards.
-use super::{Frame, GEAR, IRON, LETTERS, PAINT, RAIL, baked, fresh, skin};
+//! the cattle, a frame of steel outside them, a roof of boards. For pigs it has a second floor, as one
+//! of 1936 that carried sheep and pigs.
+use super::{Frame, GEAR, IRON, LETTERS, PAINT, RAIL, baked, fresh};
 use crate::bake::shapes::{bar, block, grab, ladder, plate, rods};
 use crate::bake::stuff::{Boards, DUST, NOISE, chance, ramp};
-use crate::bake::{Built, Canvas, Dab, Spot, Wear, alike, mark};
-use crate::wagon_model::{Mesh, Rgb};
-use macroquad::math::{Vec3, vec3};
+use crate::bake::{Built, Canvas, Wear, alike, mark};
+use crate::herd::{self, Beast, HIDE, HORN, LEG};
+use crate::wagon_model::Mesh;
+use macroquad::math::{Vec3, vec2, vec3};
 
 const SLAT: u8 = 10;
 const STEEL: u8 = 11;
@@ -14,37 +16,35 @@ const WALK: u8 = 13;
 const STRAW: u8 = 14;
 const END: u8 = 15;
 const SIGN: u8 = 16;
-/// The first animal, the others follow; then their legs and horns.
-const HIDE: u8 = 20;
-const LEG: u8 = 30;
-const HORN: u8 = 31;
-
-struct Cow {
-    at: Vec3,
-    /// Which way it looks: along the car, and a little to one side.
-    way: f32,
-    turn: f32,
-    coat: usize,
-}
+/// The upper floor.
+const DECK: u8 = 17;
 
 struct Stock {
     f: Frame,
     /// Half the length of the box.
     x: f32,
-    cows: Vec<Cow>,
+    pigs: bool,
+    herd: Vec<Beast>,
 }
 
 const EAVE: f32 = 44.6;
 const RIDGE: f32 = 48.8;
 const DOOR: f32 = 6.6;
+/// The upper side of the second floor.
+const UPPER: f32 = 29.0;
 
 impl Stock {
-    fn new(length: f32) -> Self {
+    fn new(length: f32, pigs: bool) -> Self {
         let f = Frame::new(length, 18.4, 16.6, 12.6);
         let x = f.end - 0.6;
+        if pigs {
+            let pen = |z: f32, seed: f32| herd::pen([1.4 - x, x - 1.4], 8.6, z, seed);
+            let herd = pen(f.top + 0.6, 2.0).into_iter().chain(pen(UPPER, 5.0)).collect();
+            return Self { f, x, pigs, herd };
+        }
         let n = if length > 110.0 { 5 } else { 4 };
         let step = (x * 2.0 - 10.0) / n as f32;
-        let mut cows = Vec::new();
+        let mut herd = Vec::new();
         for (row, y) in [-7.4, 7.0].into_iter().enumerate() {
             for k in 0..n {
                 let luck = chance(k as f32, y);
@@ -52,15 +52,15 @@ impl Stock {
                 let way = if (k + row) % 2 == 0 { 1.0 } else { -1.0 };
                 // (its head stays inside)
                 let x = if way > 0.0 { x.min(f.end - 20.0) } else { x.max(20.0 - f.end) };
-                cows.push(Cow {
+                herd.push(Beast {
                     at: vec3(x, y, f.top + 0.6),
-                    way,
+                    way: vec2(way, 0.0),
                     turn: 0.24 * (chance(y, k as f32) - 0.5),
                     coat: [0, 2, 1, 4, 2, 3][(k * 2 + row * 3) % 6],
                 });
             }
         }
-        Self { f, x, cows }
+        Self { f, x, pigs, herd }
     }
 
     /// The upright posts of a side, right of the door and left of it.
@@ -70,15 +70,17 @@ impl Stock {
     }
 }
 
-fn slats(m: &mut Mesh, s: f32, y: f32, [x0, x1]: [f32; 2], part: u8) {
+fn slats(m: &mut Mesh, c: &Stock, s: f32, y: f32, [x0, x1]: [f32; 2]) {
     let (low, high) = (13.6, EAVE - 2.4);
     const N: usize = 9;
     let step = (high - low) / N as f32;
     for k in 0..N {
-        // the lower ones are close together, so that no leg slips through
-        let gap = if k < 3 { 0.36 } else { 2.1 };
+        // the lower ones are close together, so that no leg slips through: pigs are short, and stand on two
+        // floors
+        let close = if c.pigs { k % 4 == 0 && k < 8 } else { k < 3 };
+        let gap = if close { 0.36 } else { 2.1 };
         let z = low + step * (k as f32 + 0.5);
-        block(m, vec3((x0 + x1) * 0.5, s * y, z), vec3(x1 - x0, 0.7, step - gap), mark(part));
+        block(m, vec3((x0 + x1) * 0.5, s * y, z), vec3(x1 - x0, 0.7, step - gap), mark(SLAT));
     }
 }
 
@@ -92,7 +94,7 @@ fn shell(c: &Stock) -> Mesh {
     for s in [-1.0, 1.0] {
         for t in [-1.0, 1.0] {
             let (a, b) = (t * (DOOR + 0.2), t * (c.x - 0.6));
-            slats(m, s, y - 0.4, [a.min(b), a.max(b)], SLAT);
+            slats(m, c, s, y - 0.4, [a.min(b), a.max(b)]);
         }
         // sills and plates of steel along it
         block(m, vec3(0.0, s * (y + 0.1), 12.1), vec3(c.x * 2.0, 1.1, 3.0), mark(STEEL));
@@ -138,6 +140,13 @@ fn shell(c: &Stock) -> Mesh {
             grab(m, vec3(s * (c.x - 3.4), s * (y + 0.4), z), Vec3::X, Vec3::Y * s, [4.0, 0.9], 0.2, alike(RAIL));
         }
     }
+    if c.pigs {
+        block(m, vec3(0.0, 0.0, UPPER - 0.6), vec3(c.x * 2.0 - 1.0, y * 2.0 - 1.4, 1.2), mark(DECK));
+        for s in [-1.0, 1.0] {
+            // the beam it lies on
+            block(m, vec3(0.0, s * (y - 0.1), UPPER - 0.9), vec3(c.x * 2.0 - 1.6, 0.8, 1.8), mark(SLAT));
+        }
+    }
     roof(m, c);
     f.corners(m, 10.8, PAINT);
     // the hand brake: a staff up to a wheel over the roof
@@ -180,7 +189,7 @@ fn doors(c: &Stock) -> Mesh {
     let m = &mut mesh;
     let y = c.f.wide + 1.15;
     for s in [-1.0, 1.0] {
-        slats(m, s, y - 0.1, [-DOOR, DOOR], SLAT);
+        slats(m, c, s, y - 0.1, [-DOOR, DOOR]);
         for x in [0.6 - DOOR, DOOR - 0.6] {
             block(m, vec3(x, s * (y + 0.4), (13.4 + EAVE - 2.2) * 0.5), vec3(1.3, 0.6, EAVE - 15.8), mark(STEEL));
         }
@@ -196,68 +205,33 @@ fn doors(c: &Stock) -> Mesh {
     mesh
 }
 
-/// Cuts through an animal: how far along, how high its middle, half its width and half its height.
-const TRUNK: [[f32; 4]; 5] =
-    [[-10.8, 15.2, 2.8, 3.2], [-8.6, 14.6, 4.7, 5.2], [-1.0, 13.8, 5.4, 5.8], [6.4, 14.4, 4.2, 5.4], [10.8, 17.2, 2.2, 3.2]];
-const SKULL: [[f32; 4]; 3] = [[9.8, 19.4, 2.0, 2.6], [13.0, 19.0, 2.0, 2.3], [16.8, 16.0, 1.3, 1.5]];
-
-fn cow(m: &mut Mesh, c: &Cow, k: u8) {
-    let (sin, cos) = c.turn.sin_cos();
-    let at = |x: f32, y: f32, z: f32| c.at + vec3(x * cos - y * sin, x * sin + y * cos, z) * vec3(c.way, c.way, 1.0);
-    let ring = |&[x, z, w, h]: &[f32; 4], n: usize| -> Vec<Vec3> {
-        let round = |i: usize| {
-            let (s, co) = (std::f32::consts::TAU * (i as f32 + 0.5) / n as f32).sin_cos();
-            // flat along the back and the belly
-            at(x, co.signum() * co.abs().powf(0.8) * w, z + s.signum() * s.abs().powf(0.8) * h)
-        };
-        (0..n).map(round).collect()
-    };
-    skin(m, &TRUNK.iter().map(|r| ring(r, 7)).collect::<Vec<_>>(), |_, _| mark(HIDE + k), mark(HIDE + k));
-    skin(m, &SKULL.iter().map(|r| ring(r, 5)).collect::<Vec<_>>(), |_, _| mark(HIDE + k), mark(HIDE + k));
-    for (x, y) in [(-8.0, 2.6), (-8.4, -2.6), (6.0, 2.4), (5.4, -2.4)] {
-        bar(m, at(x, y, 0.0), at(x, y, 10.8), Vec3::X, [1.5, 1.9], alike(LEG));
-    }
-    bar(m, at(11.6, -3.8, 21.4), at(11.6, 3.8, 21.4), Vec3::Z, [0.7, 0.7], alike(HORN));
-}
-
 fn load(c: &Stock) -> Mesh {
     let mut mesh = Mesh::default();
-    for (k, a) in c.cows.iter().enumerate() {
-        cow(&mut mesh, a, k as u8);
+    for (k, a) in c.herd.iter().enumerate() {
+        if c.pigs { herd::pig(&mut mesh, a, true) } else { herd::cow(&mut mesh, a, k, true) }
     }
     mesh
 }
 
-pub fn build(length: f32) -> Built {
-    let c = Stock::new(length);
+pub fn build(length: f32, pigs: bool) -> Built {
+    let c = Stock::new(length, pigs);
     let fine = |part: u8| match part {
         IRON | GEAR | LEG | HORN => 0.45,
         RAIL => 0.55,
-        HIDE..LEG => 0.55,
-        ROOF | STRAW => 0.7,
+        HIDE.. => 0.55,
+        ROOF | STRAW | DECK => 0.7,
         _ => 1.0,
     };
     baked(vec![shell(&c), load(&c), doors(&c)], &c.f, &fine, |p| paint(p, &c))
 }
 
-/// Light and dark hair: black and white, brown with a white face, red, dun, black.
-const COATS: [[Rgb; 2]; 5] = [
-    [[228, 222, 210], [30, 27, 26]],
-    [[196, 116, 62], [238, 230, 214]],
-    [[230, 224, 212], [142, 74, 42]],
-    [[222, 186, 134], [240, 220, 186]],
-    [[228, 222, 210], [34, 30, 28]],
-];
-
 fn paint(p: &mut Canvas, c: &Stock) {
-    let f = &c.f;
     let own = Wear::default();
     match p.part() {
         SLAT | END => p.wear = Wear { grime: 0.6, dust: 0.3, soot: 0.0, rain: 0.35, edges: 0.6, rust: 0.1, ..own },
         STEEL => p.wear = Wear { grime: 0.55, dust: 0.3, soot: 0.0, rain: 0.3, edges: 0.6, rust: 0.45, ..own },
         ROOF | WALK => p.wear = Wear { grime: 0.4, dust: 0.0, soot: 0.35, rain: 0.0, edges: 0.4, rust: 0.1, ..own },
-        STRAW => p.wear = Wear { grime: 0.5, dust: 0.0, soot: 0.0, rain: 0.0, edges: 0.0, rust: 0.0, ..own },
-        HIDE.. => p.wear = Wear { grime: 0.1, dust: 0.0, soot: 0.0, rain: 0.0, edges: 0.0, rust: 0.0, shade: 0.35, ..own },
+        STRAW | DECK => p.wear = Wear { grime: 0.5, dust: 0.0, soot: 0.0, rain: 0.0, edges: 0.0, rust: 0.0, ..own },
         _ => {}
     }
     p.all(&[SLAT], |d, s| {
@@ -268,11 +242,12 @@ fn paint(p: &mut Canvas, c: &Stock) {
         let [a, b] = s.flat;
         // the lime they are washed with runs out between the lower ones, and bare wood shows
         let lime = ramp(s.at.z, 27.0, 17.0) * ramp(NOISE.rough(a * 0.22, b * 0.12 + 4.0), 0.22, 0.6);
-        d.mix([216, 208, 192], 0.72 * lime);
+        d.mix([216, 208, 192], if c.pigs { 0.3 } else { 0.72 } * lime);
         d.mix([120, 92, 70], 0.5 * ramp(NOISE.rough(a * 0.3 + 20.0, b * 1.2), 0.62, 0.74));
         // inside it is dirty
         if s.n.y * s.at.y < 0.0 {
-            d.mix([150, 134, 112], 0.5);
+            // (darker behind the pigs, who are as light as it)
+            if c.pigs { d.mix([78, 62, 48], 0.75) } else { d.mix([150, 134, 112], 0.5) }
         }
     });
     p.all(&[END], |d, s| {
@@ -295,41 +270,20 @@ fn paint(p: &mut Canvas, c: &Stock) {
         d.mix(DUST, 0.4);
     });
     p.all(&[SIGN], |d, s| fresh(d, s, [176, 166, 148], 60.0));
-    p.all(&[LEG], |d, s| {
-        d.painted(s, [116, 84, 60]);
-        d.mix([40, 34, 30], ramp(s.at.z, f.top + 3.0, f.top + 1.6));
-    });
-    p.all(&[HORN], |d, s| d.painted(s, [206, 194, 166]));
-    for (k, a) in c.cows.iter().enumerate() {
-        p.all(&[HIDE + k as u8], |d, s| hide(d, s, a, k as f32));
+    p.all(&[DECK], |d, s| fresh(d, s, [112, 88, 62], 3.0));
+    if c.pigs {
+        herd::paint_pigs(p, &c.herd)
+    } else {
+        herd::paint_cattle(p, &c.herd, 0.35)
     }
     let w = p.lay(&[STEEL]);
     for z in [11.0, 13.0, EAVE - 0.4, EAVE - 2.0] {
         p.rivets(&w, [-c.x, z], [c.x, z], 1.9, 0.18);
     }
     let r = p.lay(&[SIGN]);
-    p.write(&r, [15.0 - c.x - 5.2, 24.5], 2.2, 0.95, "38215", [52, 44, 40]);
+    p.write(&r, [15.0 - c.x - 5.2, 24.5], 2.2, 0.95, if c.pigs { "48330" } else { "38215" }, [52, 44, 40]);
     if p.outside() {
         p.write(&w, [DOOR + 8.0, 11.6], 1.0, 0.85, "CAPY 80000", LETTERS);
         p.write(&w, [DOOR + 18.0, 11.6], 1.0, 0.85, "LT WT 44300", LETTERS);
     }
-}
-
-fn hide(d: &mut Dab, s: &Spot, c: &Cow, seed: f32) {
-    let [main, other] = COATS[c.coat];
-    let p = s.at - c.at;
-    let (x, z) = (p.x * c.way, p.z);
-    d.painted(s, main);
-    d.shine = 24.0;
-    d.mirror = 0.0;
-    d.high *= 0.3;
-    let patch = match c.coat {
-        // broad patches; a white face and belly; hardly any
-        0 | 2 | 4 => ramp(NOISE.rough(x * 0.14 + seed * 7.0, z * 0.13 + p.y * 0.1), 0.47, 0.51),
-        1 => ramp(x, 9.6, 10.4).max(ramp(z, 10.4, 9.4)),
-        _ => 0.7 * ramp(NOISE.rough(x * 0.2 + seed, z * 0.2), 0.4, 0.7),
-    };
-    d.mix(other, patch);
-    d.light(0.9 + 0.2 * NOISE.at(x * 1.4, z * 3.0));
-    d.mix([60, 46, 40], ramp(x, 16.0, 16.6));
 }

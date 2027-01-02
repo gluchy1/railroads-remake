@@ -40,6 +40,8 @@ pub enum Family {
     /// Freight cars before 1900: American, and European on four wheels.
     FirstFreight,
     EuropeFreight,
+    /// Vans of Europe that kept to four wheels after 1900: those for fish.
+    FourWheels,
 }
 
 /// The roofs of our cars lie about 100, 106, 110 and 113 game units above the rails.
@@ -117,7 +119,7 @@ pub const WOOD: &str = "_wood";
 const WOOD_ON_BOGIES: &str = "_wood_bogies";
 
 impl Family {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Silver,
         Self::Heavy,
         Self::EarlyEurope,
@@ -132,6 +134,7 @@ impl Family {
         Self::WoodEurope,
         Self::FirstFreight,
         Self::EuropeFreight,
+        Self::FourWheels,
     ];
 
     /// The cars sold for an engine in `year`.
@@ -206,9 +209,10 @@ impl Family {
     /// The freight cars sold in `year` for an engine, if ours take the place of the game's `car` of this style.
     pub fn hauled(engine: &crate::world::Engine, style: &str, car: &str, year: u32) -> Option<Self> {
         let first = if Self::european(engine) { Self::EuropeFreight } else { Self::FirstFreight };
+        let live = crate::early_stock::load(car);
         let family = match style {
             // (from 1900 on an old engine too pulls the new cars, where there is none older)
-            "_v1" if year >= Self::OldFreight.since() && crate::freight::load(car).is_none() => Self::OldFreight,
+            "_v1" if year >= Self::OldFreight.since() && (crate::freight::load(car).is_none() || live.is_some()) => Self::OldFreight,
             "_v1" => first,
             "_v2" if year < Self::OldFreight.since() => first,
             "_v2" if year < Self::Freight.since() => Self::OldFreight,
@@ -218,7 +222,8 @@ impl Family {
         };
         // (before 1900 there are not cars for all of it)
         let ours = if family.is_first() { is_first_freight(car) } else { is_freight(car) };
-        ours.then_some(family)
+        let vans = live == Some(crate::early_stock::Load::Fish) && !family.is_first() && Self::from_europe(engine);
+        ours.then_some(if vans { Self::FourWheels } else { family })
     }
 
     /// The same on a map of Europe, where the first American engines ran too: the Norris is the only
@@ -242,15 +247,20 @@ impl Family {
         Self::row(engine).is_some_and(|r| matches!(r.2, Self::FirstEurope | Self::PlainEurope | Self::WoodEurope))
     }
 
+    /// Or of any age?
+    fn from_europe(engine: &crate::world::Engine) -> bool {
+        Self::european(engine) || Self::row(engine).is_some_and(|r| matches!(r.2, Self::EarlyEurope | Self::LateEurope))
+    }
+
     fn is_freight(self) -> bool {
-        matches!(self, Self::OldFreight | Self::Freight | Self::LateFreight | Self::FirstFreight | Self::EuropeFreight)
+        matches!(self, Self::OldFreight | Self::Freight | Self::LateFreight | Self::FirstFreight | Self::EuropeFreight | Self::FourWheels)
     }
 
     /// The first year they are sold in.
     fn since(self) -> u32 {
         match self {
             Self::Silver | Self::Freight => 1935,
-            Self::Heavy | Self::EarlyEurope | Self::OldFreight => 1900,
+            Self::Heavy | Self::EarlyEurope | Self::OldFreight | Self::FourWheels => 1900,
             Self::LateEurope | Self::LateFreight => 1950,
             Self::Wood | Self::WoodEurope => 1860,
             _ => 0,
@@ -280,6 +290,7 @@ impl Family {
             Self::WoodEurope => "_europe_1860",
             Self::FirstFreight => "_freight_1830",
             Self::EuropeFreight => "_freight_europe_1830",
+            Self::FourWheels => "_freight_europe_1900",
         }
     }
 
@@ -299,11 +310,11 @@ impl Family {
     fn paint(self) -> [u8; 3] {
         match self {
             Self::Silver => car_paint::SILVER.rgb,
-            Self::OldFreight | Self::Freight | Self::LateFreight | Self::FirstFreight | Self::EuropeFreight => [255; 3],
+            f if f.is_freight() => [255; 3],
             Self::FirstEurope | Self::PlainEurope | Self::WoodEurope => car_paint::MAROON.rgb,
             Self::Heavy | Self::EarlyEurope | Self::FirstAmerica => car_paint::DARK_GREEN.rgb,
             Self::LateEurope => car_paint::DARK_BLUE.rgb,
-            Self::Wood => car_paint::RED.rgb,
+            _ => car_paint::RED.rgb,
         }
     }
 }
@@ -322,7 +333,7 @@ impl Size {
     /// `cars`: the colour chosen for its train.
     pub fn of(car: &crate::economy::Car, cars: Option<u8>) -> Option<Self> {
         let b = car.body.as_ref()?;
-        let family = Family::named(&b.style).filter(|_| (170.0..=LONG).contains(&b.len))?;
+        let family = Family::named(&b.style).filter(|_| (160.0..=LONG).contains(&b.len))?;
         Some(Self { family, paint: family.painted(cars), len: b.len, back: b.back, height: b.height.min(TOP) })
     }
 
@@ -341,6 +352,7 @@ impl Size {
         let size = Self { paint: self.family.paint(), ..self };
         let freight = || match self.family {
             f @ (Family::FirstFreight | Family::EuropeFreight) => crate::freight::first_paint(file, f == Family::EuropeFreight),
+            Family::FourWheels => crate::freight::first_paint(file, true),
             f => {
                 crate::freight::own_paint(file, f == Family::OldFreight).or_else(|| crate::shown::own_paint(file, f == Family::LateFreight))
             }
@@ -361,6 +373,10 @@ impl Size {
     /// Is there one of ours for the game's `file`?
     pub fn fits(self, file: &str) -> bool {
         let first = crate::assets::stem(file).to_ascii_lowercase().ends_with("_v1");
+        let live = crate::early_stock::load(file);
+        if self.family == Family::FourWheels {
+            return !first && live == Some(crate::early_stock::Load::Fish);
+        }
         if self.family.is_freight() {
             return if self.family.is_first() { first && is_first_freight(file) } else { !first && is_freight(file) };
         }
@@ -526,7 +542,7 @@ fn is_freight(file: &str) -> bool {
 
 /// Has it one of ours from before 1900?
 fn is_first_freight(file: &str) -> bool {
-    crate::freight::load(file).is_some() || crate::early_flat::load(file).is_some()
+    crate::freight::load(file).is_some() || crate::early_flat::load(file).is_some() || crate::early_stock::load(file).is_some()
 }
 
 /// Is the car `file` as the game came with it? One of a mod or a map is left alone, also where it
@@ -548,7 +564,13 @@ pub(crate) fn make(size: Size, file: &str, known: Option<Arc<Shape>>) -> Option<
     if size.family.is_freight() && size.family.is_first() {
         let top = FIRST_ROOFS[usize::from(size.height)] / SCALE;
         let european = size.family == Family::EuropeFreight;
+        if let Some(load) = crate::early_stock::load(file) {
+            return Some(crate::early_stock::make(size, file, load, top, european));
+        }
         return crate::early_shown::make(size, file, top, european).or_else(|| crate::freight::make_first(size, file, top, european));
+    }
+    if size.family == Family::FourWheels {
+        return Some(crate::early_stock::make(size, file, crate::early_stock::load(file)?, crate::cattle_van::LATER, true));
     }
     if size.family.is_freight() {
         if crate::shown::kind(file).is_some() {
@@ -806,10 +828,16 @@ fn clothe(body: &mut crate::actors::Body, size: Size, by: [f32; 2], file: &str, 
         }
         if size.family.is_first() && crate::early_flat::load(file).is_some() {
             crate::early_shown::dress(body, size, file, made);
+        } else if made.gear.is_some() && crate::early_stock::load(file).is_some() {
+            crate::early_stock::dress(body, size, file, made, size.family != Family::FirstFreight);
         } else if crate::shown::kind(file).is_some() {
             crate::shown::dress(body, size, file, made);
         } else {
-            crate::freight::dress(m, size, file, made);
+            if crate::early_stock::load(file).is_some() {
+                let door = crate::boxcar::Boxcar::wide(size.family != Family::OldFreight);
+                crate::doors::slide(body, -(door * 2.0 + 1.0) * SCALE);
+            }
+            crate::freight::dress(&mut body.model, size, file, made);
         }
         body.nif = size.key(file);
         return;

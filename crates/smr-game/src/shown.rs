@@ -17,6 +17,7 @@ const CARS: &[(&str, Kind)] = &[
     ("paper_car", Kind::Paper),
     ("auto_car", Kind::OldAutos),
     ("livestock_car", Kind::Stock),
+    ("swine_car", Kind::Pigs),
     ("grain_car", Kind::Grain),
     ("dairy_car", Kind::Milk),
 ];
@@ -75,7 +76,7 @@ pub(crate) fn dress(body: &mut Body, size: Size, file: &str, made: &Shape) {
     };
     let ours = |p: &SubMesh, mesh: &Mesh, bone: usize| laid(p, mesh, bone, 1.0);
     let node = |name: &str| m.nodes.iter().position(|n| n.name == name);
-    let whole = matches!(kind(file), Some(Kind::Stock));
+    let whole = matches!(kind(file), Some(Kind::Stock | Kind::Pigs));
     let lie = |k: usize, was: &SubMesh, load: &Mesh, turn: f32| match was.binding {
         Binding::Rigid(node) => laid(was, load, node, turn),
         Binding::Skin(..) if whole => laid(was, load, sways, turn),
@@ -293,9 +294,9 @@ mod tests {
                     // it sinks out of sight
                     Kind::Grain => assert!(seen(ours[1], 1).1.z > seen(ours[1], 2).1.z + 10.0, "{file}"),
                     _ => {
-                        let first = ours[if kind == Kind::Stock { 2 } else { 1 }];
+                        let first = ours[if matches!(kind, Kind::Stock | Kind::Pigs) { 2 } else { 1 }];
                         let (full, empty) = (seen(first, 1), seen(first, 2));
-                        if kind == Kind::Stock {
+                        if matches!(kind, Kind::Stock | Kind::Pigs) {
                             // its doors slide along the sides, out of the doorway and over their rails
                             let p = &body.model.parts[ours[1]];
                             let Binding::Skin(_, weights, _) = &p.binding else { panic!("{file}") };

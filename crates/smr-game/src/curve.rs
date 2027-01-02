@@ -48,6 +48,11 @@ impl<const N: usize> Curve<N> {
         Self { keys: vec![Key { time: 0.0, value, into: [0.0; N], out: [0.0; N] }], way: Way::Straight }
     }
 
+    /// Straight from each of these to the next.
+    pub fn straight(keys: impl Iterator<Item = (f32, [f32; N])>) -> Self {
+        Self { keys: keys.map(|(time, value)| Key { time, value, into: [0.0; N], out: [0.0; N] }).collect(), way: Way::Straight }
+    }
+
     /// A group of keys of a NIF.
     pub fn read(group: Option<&Value>) -> Self {
         let Some(g) = group else { return Self::default() };
