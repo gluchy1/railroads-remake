@@ -57,6 +57,19 @@ impl Body {
         self.model.posed(&playing, on)
     }
 
+    /// The way the wheels of a tender or wagon roll in one round of animation `act`, by how high their
+    /// axles are; None without wheels of their own. `RunLength` is about half of that.
+    pub fn rolls(&self, act: usize) -> Option<f32> {
+        let (m, s) = (&self.model, self.acts[act].as_ref()?);
+        let mut locals = m.rest_locals();
+        s.sample(m, s.start, &mut locals);
+        let worlds = m.worlds(&locals);
+        let wheel = |name: &str| name.to_ascii_lowercase().starts_with("b_") && name.to_ascii_lowercase().contains("wheel");
+        let high: Vec<f32> = m.nodes.iter().zip(&worlds).filter(|(n, _)| wheel(&n.name)).map(|(_, at)| at.trans[2]).collect();
+        let mean = high.iter().sum::<f32>() / high.len().max(1) as f32;
+        (mean > 0.0).then_some(mean * std::f32::consts::TAU)
+    }
+
     /// Seconds an animation takes, 0 of one it does not have.
     pub fn lasts(&self, act: usize) -> f32 {
         self.acts[act].as_ref().map_or(0.0, |s| s.stop - s.start)

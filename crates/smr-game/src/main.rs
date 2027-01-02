@@ -4241,7 +4241,7 @@ impl Models {
         })
     }
 
-    /// A tender or wagon (its bounding box where its hookups are missing), with its `RunLength`.
+    /// A tender or wagon (its bounding box where its hookups are missing).
     fn vehicle(&mut self, kfm: &str, turn: f32, logo: u8) -> Option<Rc<Rolling>> {
         let key = vehicle_key(kfm, logo);
         if !self.vehicles.contains_key(&key) {
@@ -4253,6 +4253,7 @@ impl Models {
                     back: min,
                     pivots: [max * 0.6, min * 0.6],
                 });
+                let turn = body.rolls(wagons::WHEELS).unwrap_or(turn);
                 Rc::new(Rolling { body, gpu, couplings, turn: turn.max(1.0) })
             });
             self.vehicles.insert(key.clone(), v);
@@ -5058,7 +5059,7 @@ impl Models {
                 wagon.solid = 0.0;
                 continue;
             };
-            let mut acts = vec![(wagons::WHEELS, t.shown / r.turn * r.body.lasts(wagons::WHEELS))];
+            let mut acts = vec![(wagons::WHEELS, t.shown / (r.turn * scale) * r.body.lasts(wagons::WHEELS))];
             acts.extend(&wagon.acts);
             let pose = r.body.pose(&acts);
             self.vehicles_now.push(Vehicle {
