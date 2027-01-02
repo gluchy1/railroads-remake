@@ -844,10 +844,15 @@ impl Network {
     /// piece anew from its ends and headings), so a slope goes level at the cut; only track with
     /// a profile of its own (ours, F10) keeps its shape. Returns the new node and the new piece.
     pub fn split(&mut self, world: &World, p: PieceId, s: f32, year: u32) -> Result<(NodeId, PieceId)> {
+        self.split_at(world, p, s, None, year)
+    }
+
+    /// The same, with the new node right at the place and heading `at`, a little beside the piece.
+    pub fn split_at(&mut self, world: &World, p: PieceId, s: f32, at: Option<([f32; 3], f32)>, year: u32) -> Result<(NodeId, PieceId)> {
         let old = self.pieces[p].curve.clone();
         ensure!(s >= 1.0 && s <= old.length - 1.0, "Too close to the end of the track");
         let t = old.t_at(s);
-        let (pm, hm) = (old.point(t), old.heading(t));
+        let (pm, hm) = at.filter(|_| old.profile.is_empty()).unwrap_or((old.point(t), old.heading(t)));
         let halves = Curve::new(old.point(0.0), old.heading(0.0), pm, hm).zip(Curve::new(pm, hm, old.point(1.0), old.heading(1.0)));
         let (c1, c2) = halves.filter(|_| old.profile.is_empty()).unwrap_or_else(|| old.cut(t));
         let b = self.pieces[p].b;
