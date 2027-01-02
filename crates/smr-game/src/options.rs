@@ -62,7 +62,7 @@ pub struct Options {
     /// Size of the window when it opens, and how many samples make a dot of it (0: one).
     pub window: (u32, u32),
     pub samples: i32,
-    /// Texture, Shadow and Shader Quality from 0 to 2, Tree Density from 0 to 3.
+    /// Texture and Shader Quality from 0 to 2, Shadow Quality and Tree Density from 0 to 3.
     pub textures: u8,
     pub shadows: u8,
     pub shaders: u8,
@@ -514,9 +514,9 @@ const SECTIONS: [Section; 9] = [
             ),
             Row::Choice(
                 "Shadow Quality",
-                "Controls the quality of the shadows cast by buildings and trains.",
-                |_| names(&["Off", "Low", "High"]),
-                |o| o.shadows.into(),
+                "Controls the quality of the shadows cast by buildings and trains. With Very High they glide with the sun while the day runs, which asks more of the graphics card.",
+                |_| names(&["Off", "Low", "High", "Very High"]),
+                |o| o.shadows.min(3).into(),
                 |o, k| o.shadows = k as u8,
             ),
             Row::Choice(

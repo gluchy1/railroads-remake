@@ -33,9 +33,11 @@ impl Sky {
         let altitude = (phase * TAU).cos();
         self.night = (0.33 - altitude * 1.6).clamp(0.0, 1.0);
         self.gold = (1.0 - altitude.abs() * 2.2).max(0.0).powi(2);
-        // A stable shadow atlas between solar steps. Keep the moon high
-        // enough that the shadow camera never grazes the ground.
-        let step = (phase * 180.0).round() * TAU / 180.0;
+        // The shadows are drawn anew at each step of the sun: 180 a day spare weaker devices, above all phones
+        // and tablets. Only with Shadow Quality on Very High are the steps small enough to glide.
+        // Keep the moon high enough that the shadow camera never grazes the ground.
+        let steps = if o.shadows > 2 { 7200.0 } else { 180.0 };
+        let step = (phase * steps).round() * TAU / steps;
         if !o.lighting || step == 0.0 {
             return SUN;
         }
@@ -182,6 +184,19 @@ mod tests {
         assert_eq!(sky.advance(&o, 90.), SUN);
         o.lighting = false;
         assert_eq!(sky.advance(&o, 45.), SUN);
+    }
+
+    #[test]
+    fn shadows_glide_only_with_very_high_quality() {
+        // how often the sun moves in a second of the 3-minute day, at 60 frames
+        let moves = |shadows: u8| {
+            let (mut sky, mut o) = (Sky::default(), Options::default());
+            (o.daylight, o.shadows) = (4, shadows);
+            let suns: Vec<_> = (0..=60).map(|_| sky.advance(&o, 1. / 60.)).collect();
+            suns.windows(2).filter(|s| s[0] != s[1]).count()
+        };
+        assert!(moves(Options::default().shadows) <= 2 && moves(1) <= 2, "{}", moves(2));
+        assert!(moves(3) >= 30, "{}", moves(3));
     }
 
     #[test]

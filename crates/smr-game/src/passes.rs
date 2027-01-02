@@ -416,7 +416,7 @@ pub struct Shadows {
 }
 
 impl Shadows {
-    /// `quality` (Options: Shadow Quality): 0 off, 1 low, 2 high.
+    /// `quality` (Options: Shadow Quality): 0 off, 1 low, 2 high, 3 very high (as sharp as high, see `Sky::advance`).
     pub fn new(install: &Path, clouds: &Clouds, quality: u8) -> Result<Self> {
         let side = [0, 512, 1024][usize::from(quality.min(2))];
         let fs = [crate::light::FS_HEAD, SHADOW_FS].concat();
