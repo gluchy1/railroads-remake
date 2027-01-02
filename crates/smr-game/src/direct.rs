@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 /// The first of our picture units, and the most pictures a shader takes.
 const UNIT: u32 = 16;
-const PICTURES: usize = 12;
+const PICTURES: usize = 13;
 
 struct Input {
     at: u32,

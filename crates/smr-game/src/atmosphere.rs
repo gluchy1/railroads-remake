@@ -15,6 +15,12 @@ pub struct Sky {
     pub previous: [f32; 3],
 }
 
+fn air(day: f32) -> [f32; 2] {
+    let near = |hour: f32, wide: f32| (-((day - hour + 0.5).rem_euclid(1.0) - 0.5).powi(2) / (wide * wide)).exp();
+    let sun = 0.5 + 0.5 * ((day - 0.05) * TAU).cos();
+    [0.2 + 0.8 * sun, (0.35 + 0.2 * sun + 0.55 * near(0.27, 0.1) + 0.35 * near(0.76, 0.07)).min(1.0)]
+}
+
 impl Sky {
     pub fn advance(&mut self, o: &Options, dt: f32) -> [f32; 3] {
         self.seconds += dt;
@@ -54,6 +60,12 @@ impl Sky {
         // oil and gas give way to electric light from 1880 on
         let electric = ((year as f32 - 1880.0) / 50.0).clamp(0.0, 1.0);
         Night { dark: self.night, windows, electric, ..Default::default() }
+    }
+
+    /// How strong the wind is, 1 early in the afternoon and nearly calm at night, and how many of the
+    /// stoves in the houses burn, most in the evening and some more in the morning than at noon.
+    pub fn air(&self) -> [f32; 2] {
+        air(self.time)
     }
 
     fn weather(&self, o: &Options) -> (usize, f32) {

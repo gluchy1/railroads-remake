@@ -932,6 +932,12 @@ impl ModelCache {
         Some(self.parsed(assets, nif)?.parts.iter().flat_map(|p| &p.positions).map(|&v| v.into()).collect())
     }
 
+    /// Whether a building has windows, which a monument has not.
+    pub fn has_windows(&mut self, assets: &Assets, nif: &str) -> bool {
+        let model = self.parsed(assets, nif);
+        model.is_some_and(|m| m.parts.iter().filter_map(|p| p.texture.as_ref()).any(|t| crate::panes::known(&t.to_lowercase())))
+    }
+
     /// Upload instance groups; models that fail to load are skipped.
     pub fn instanced(&mut self, assets: &Assets, groups: &[InstGroup]) -> Option<Instanced> {
         let white = Texture2D::from_rgba8(1, 1, &[255; 4]);
