@@ -486,6 +486,22 @@ impl ModelCache {
         Some(m)
     }
 
+    /// How far from the middle of the track the sides of a bridge's model are.
+    pub fn free_beside(&mut self, assets: &Assets, nif: &str) -> f32 {
+        self.parsed(assets, nif).map_or(f32::MAX, |m| crate::wide_bridge::free(&m))
+    }
+
+    /// The name for `bend` of the same bridge in shorter pieces.
+    pub fn finer(&mut self, assets: &Assets, nif: &str) -> String {
+        let name = format!("{nif}|finer");
+        if !self.parsed.contains_key(&name)
+            && let Some(m) = self.parsed(assets, nif)
+        {
+            self.parsed.insert(name.clone(), Rc::new(crate::wide_bridge::finer(&m)));
+        }
+        name
+    }
+
     /// Copies of a template laid along a path of `length`, as the game builds track: a copy every X-extent while `progress <= length`; a vertex at template x
     /// maps to `t = clamp((progress + x - min_x) / length, 0, 1)` and is placed by
     /// `place(t, y, z) -> (position, yaw)`, lateral (y, z) rotated by yaw.

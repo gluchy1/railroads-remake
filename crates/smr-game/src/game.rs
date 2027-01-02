@@ -1205,6 +1205,12 @@ impl Game {
         car
     }
 
+    /// Are there cars longer than the game's own, or may there soon be?
+    pub fn has_long_cars(&self) -> bool {
+        let long = |t: &Train| t.cars.iter().any(|c| [crate::steel::LONG, crate::steel::LONG_FREIGHT].contains(&t.car_len(c)));
+        self.rules.long_passenger_cars || self.trains.iter().any(long)
+    }
+
     /// A map may give even the ordinary passenger and mail goods its own models.
     pub(crate) fn standard_coach(&self, good: usize) -> bool {
         let Some(g) = self.world.goods.get(good) else { return false };

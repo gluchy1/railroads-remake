@@ -102,6 +102,7 @@ pub mod trucks;
 mod wagon_model;
 pub mod wagons;
 pub mod ways;
+pub mod wide_bridge;
 mod wood_car;
 mod wood_coach;
 mod wood_mail;

@@ -100,13 +100,16 @@ const BEHIND: &[(&str, Range<i32>, Family, u8)] = &[
     ("BoBoBo_RE66", 1950..i32::MAX, Family::LateEurope, TOP),
 ];
 
-/// The same for two engines of the mod SMR Intercontinental. Its BNSF engines have cars of their own.
+/// The same for engines of the mod SMR Intercontinental. Its BNSF engines have cars of their own.
 const BEHIND_OF_SMRI: &[(&str, Range<i32>, Family, u8)] = &[
     ("santafe_superchief_red", 1935..i32::MAX, Family::Silver, HIGH),
     ("santafe_superchief_black", 1935..i32::MAX, Family::Silver, HIGH),
     ("santafe_superchief_green", 1935..i32::MAX, Family::Silver, HIGH),
     ("santafe_superchief_yellow", 1935..i32::MAX, Family::Silver, HIGH),
     ("EMD_GP7", 1935..i32::MAX, Family::Silver, MEDIUM),
+    // on its map of America, the Hudson of the New York Central and the GG1 of the Pennsylvania
+    ("4_6_4_ny", 1900..1950, Family::Heavy, LOW),
+    ("gg1", 1900..1950, Family::Heavy, MEDIUM),
 ];
 
 /// Styles of the wooden cars: `car_variant` finds the game's first cars by this one.
@@ -243,11 +246,6 @@ impl Family {
         matches!(self, Self::OldFreight | Self::Freight | Self::LateFreight | Self::FirstFreight | Self::EuropeFreight)
     }
 
-    /// Does it take the colour chosen for its train?
-    fn takes_colour(self) -> bool {
-        !self.is_freight() && self != Self::Silver
-    }
-
     /// The first year they are sold in.
     fn since(self) -> u32 {
         match self {
@@ -292,14 +290,15 @@ impl Family {
     /// The colour of its cars on a train for which `cars` was chosen.
     fn painted(self, cars: Option<u8>) -> [u8; 3] {
         // (of the freight cars only some ask for it, see `Size::chosen`)
-        let chosen = cars.filter(|_| self != Self::Silver).and_then(|k| car_paint::ALL.get(usize::from(k)));
+        let chosen = cars.and_then(|k| car_paint::ALL.get(usize::from(k)));
         chosen.map_or(self.paint(), |p| p.rgb)
     }
 
-    /// The colour of the body. The silver cars are not painted and each freight car has its own.
+    /// The colour of the body. Of the silver cars it paints the letter board alone, and only where another
+    /// was chosen. Each freight car has its own.
     fn paint(self) -> [u8; 3] {
         match self {
-            Self::Silver => [255; 3],
+            Self::Silver => car_paint::SILVER.rgb,
             Self::OldFreight | Self::Freight | Self::LateFreight | Self::FirstFreight | Self::EuropeFreight => [255; 3],
             Self::FirstEurope | Self::PlainEurope | Self::WoodEurope => car_paint::MAROON.rgb,
             Self::Heavy | Self::EarlyEurope | Self::FirstAmerica => car_paint::DARK_GREEN.rgb,
@@ -329,7 +328,7 @@ impl Size {
 
     /// Does it take a colour?
     pub fn painted(self) -> bool {
-        self.family.takes_colour()
+        !self.family.is_freight()
     }
 
     /// The same of the car for `file`: all our freight cars take one too.
@@ -349,7 +348,7 @@ impl Size {
         self.painted_as(file).then(|| if self.family.is_freight() { freight() } else { Some(size.coat(file)) }).flatten()
     }
 
-    /// The colour chosen for a freight car.
+    /// The colour chosen for a freight car or a silver one.
     pub(crate) fn chosen(self) -> Option<[u8; 3]> {
         Some(self.paint).filter(|&p| p != self.family.paint())
     }
@@ -393,7 +392,14 @@ impl Size {
 
     /// What cars of all colours have in common.
     pub fn shape(self, file: &str) -> String {
-        format!("{file}|{}|{}|{}|{}", self.family.style(), self.len, self.back, self.height)
+        // (no `|` before it: what comes after one is a picture of the shape before)
+        let board = if self.has_board() { "board" } else { "" };
+        format!("{file}|{}|{}|{}|{}{board}", self.family.style(), self.len, self.back, self.height)
+    }
+
+    /// Is it a silver car with a letter board in the colour chosen?
+    fn has_board(self) -> bool {
+        self.family == Family::Silver && self.chosen().is_some()
     }
 
     /// The colour of the body of `file`. Wooden mail cars are brown where none was chosen.
@@ -562,7 +568,7 @@ pub(crate) fn make(size: Size, file: &str, known: Option<Arc<Shape>>) -> Option<
         return Some(Made { shape, pictures: picture.map(|p| (diff, p)).into_iter().collect() });
     }
     let car = crate::bake::kept(&size.shape(file), || match (size.family, mail) {
-        (Family::Silver, _) => crate::streamliner::build(mail, long, raise),
+        (Family::Silver, _) => crate::streamliner::build(mail, long, raise, size.has_board()),
         (Family::EarlyEurope, _) => crate::early_coach::build(long, raise, mail),
         (Family::LateEurope, _) => crate::late_coach::build(long, raise, mail),
         (Family::Wood, false) => crate::wood_coach::build(long, raise),
@@ -929,7 +935,7 @@ mod tests {
     #[test]
     fn the_bogies_follow_the_hookups_after_the_wheels_turn() {
         let mut hooks = Couplings { front: 103.0, back: -108.0, pivots: [57.0, -62.0] };
-        let silver = Size { family: Family::Silver, paint: [255; 3], len: 0.0, back: 0.0, height: LOW };
+        let silver = Size { family: Family::Silver, paint: Family::Silver.paint(), len: 0.0, back: 0.0, height: LOW };
         let short = Size { len: 211.0, back: -108.0, ..silver };
         let long = Size { len: LONG, back: -150.0, ..silver };
         assert_ne!(short.key("car"), long.key("car"));
@@ -983,7 +989,7 @@ mod tests {
                 crate::actors::Body { model, nif: format!("{kind}_Car_v2.nif"), acts: vec![], passes: Default::default(), trucks: vec![] };
             replace(
                 &mut body,
-                Size { family: Family::Silver, paint: [255; 3], len, back: -len * 0.5, height: LOW },
+                Size { family: Family::Silver, paint: Family::Silver.paint(), len, back: -len * 0.5, height: LOW },
                 [0.; 2],
                 |name, _, pixels| {
                     if name.ends_with("|nrml") {
@@ -1347,11 +1353,13 @@ mod tests {
             assert_eq!(coats(WOOD, Some(k as u8)), [paint.rgb; 2]);
         }
         assert_eq!(coats("_heavy", None), [car_paint::DARK_GREEN.rgb; 2]);
+        assert_eq!(coats("_steel", None), [car_paint::SILVER.rgb; 2]);
+        assert_eq!(coats("_steel", Some(1)), [car_paint::MAROON.rgb; 2]);
     }
 
     #[test]
     fn another_colour_paints_the_shell_alone() {
-        for family in [Family::Heavy, Family::EarlyEurope, Family::LateEurope, Family::Wood] {
+        for family in [Family::Silver, Family::Heavy, Family::EarlyEurope, Family::LateEurope, Family::Wood] {
             let size = Size { family, paint: car_paint::BROWN.rgb, len: 211.0, back: -108.0, height: LOW };
             let first = make(size, "Mail_Car_v2.kfm", None).unwrap();
             let again = make(size, "Mail_Car_v2.kfm", Some(first.shape.clone())).unwrap();
@@ -1370,6 +1378,26 @@ mod tests {
             let all: usize = first.pictures.iter().map(|p| bytes(&p.1)).sum();
             assert!(all < 7_000_000 && bytes(&again.pictures[0].1) < 2_800_000, "{family:?} {all}");
         }
+    }
+
+    /// Without a colour it is made as it always was, and all colours share another car.
+    #[test]
+    fn only_a_silver_car_with_a_colour_has_a_letter_board() {
+        let car = |cars| {
+            let body = Some(crate::economy::Body { style: "_steel".into(), len: 211.0, back: -108.0, height: HIGH });
+            Size::of(&crate::economy::Car { body, ..crate::economy::Car::empty(0) }, cars).unwrap()
+        };
+        let file = "Passenger_Car_v2.kfm";
+        let [plain, red, blue] = [None, Some(1), Some(2)].map(car);
+        assert!(plain.painted() && !plain.has_board() && red.has_board());
+        // (a colour of a later version is none)
+        assert_eq!(car(Some(200)), plain);
+        assert_eq!(plain.shape(file), format!("{file}|_steel|211|-108|{HIGH}"));
+        assert_eq!(red.shape(file), blue.shape(file));
+        assert_ne!(red.key(file), blue.key(file));
+        // the pictures of one are not taken for those of the other when its last train goes
+        let more = red.shape(file).strip_prefix(&plain.shape(file)).unwrap().to_string();
+        assert!(!more.is_empty() && !more.starts_with('|'));
     }
 
     #[test]
