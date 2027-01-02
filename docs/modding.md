@@ -1,6 +1,7 @@
 # Modding guide
 
-Mods work in Extended. A mod is a folder with some of these files:
+Mods work in Extended. To try your mod, put it in the [mods folder](../README.md#mods). It is a folder with some of
+these files:
 
 ```
 MyMod/

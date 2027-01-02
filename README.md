@@ -53,7 +53,8 @@ Choose *A Tycoon's Tale* in Scenario Setup to play the holiday map.
 Extended supports mods that add new engines, cars, goods and industries, or replace the models, textures and sounds of the game.
 It can also play custom maps made for the original game.
 
-To install a mod, extract it into its own folder in the mods folder. Custom maps can stay packed as `.7z` files.
+To install a mod, extract it into its own folder in the mods folder. To open that folder, click *Mods & Maps* in the
+main menu, then *Open Mods Folder*. Custom maps can stay packed as `.7z` files.
 If the mod is an installer, such as SMR Intercontinental, put its `.exe` file there. The game loads the mod straight from
 that file, so you don't have to install it.
 
@@ -73,8 +74,8 @@ mods/
 └── SomeMap.7z
 ```
 
-Turn mods on or off in *Mods & Maps* in the main menu. Changes apply to the next game. Custom maps are under *Player Maps* when
-you start a new game.
+Turn mods on or off in *Mods & Maps*. Changes apply to the next game. Custom maps are under *Player Maps* when you start a new
+game. If a custom map has new engines, turn on *Engines from player maps* to use them on every map.
 
 To create your own mod, see the [**modding guide**](docs/modding.md).
 

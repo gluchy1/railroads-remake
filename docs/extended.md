@@ -5,7 +5,7 @@ Extended includes everything from Classic. It is experimental and less tested.
 - Up to 10 AI players
 - Improved AI that compares the profit of lines, trains and stations, bids what a thing is worth to it and guards its shares
 - Two larger map sizes, with a preview of the map and its cities before the game
-- Custom maps
+- Custom maps, and an option to use their engines on every map
 - New passenger, mail and freight cars for most goods, from 1828 on, modelled on photographs of real ones
 - Seven colors for the cars of each train (`Customize Train`)
 - Options for longer cars and for the original cars
