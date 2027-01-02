@@ -3659,6 +3659,7 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
             }
         }
         if let Some(m) = models.as_mut()
+            && opts.grand
             && m.platforms.0 != Some(m.stands.version)
         {
             let lamps = m.stands.lamps();
@@ -5562,9 +5563,10 @@ impl Models {
         use smr_game::lanterns::{TALLER, light};
         let standing = |at: Vec3, tall: f32| Lit::Lantern(at, at.z - tall);
         let platforms = self.platforms.1[0].iter().map(move |&l| standing(l, 45.0));
-        let ours = self.platforms.1[1].iter().filter(|_| self.grand).map(move |&p| standing(light(p) + Vec3::Z * TALLER, 60.0));
+        let ours = self.platforms.1[1].iter().map(move |&p| standing(light(p) + Vec3::Z * TALLER, 60.0));
         let streets = self.rows.towns.iter().flat_map(|t| &t.2).map(move |&p| standing(light(p), 37.0));
-        let lanterns = platforms.chain(ours).chain(streets.filter(|_| self.grand && !self.bare && !self.faded));
+        // (none of them with the option off, and no light without its lantern)
+        let lanterns = platforms.chain(ours).chain(streets).filter(|_| self.grand && !self.bare && !self.faded);
         trains.chain(houses).chain(stations).chain(works).chain(stops).chain(lanterns).collect()
     }
 

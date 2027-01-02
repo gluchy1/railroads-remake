@@ -121,6 +121,10 @@ impl Group {
             return;
         }
         for mesh in &self.meshes {
+            if dark <= 0.0 {
+                draw_mesh(mesh);
+                continue;
+            }
             let shade = |v: &Vertex| {
                 let [r, g, b] = crate::light::at_night([0, 1, 2].map(|k| v.color[k] as f32 / 255.0), dark);
                 Vertex { color: Color::new(r, g, b, 1.0).into(), ..*v }
