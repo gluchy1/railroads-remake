@@ -1,6 +1,14 @@
-//! Flat cars from before 1900, each with one of three loads: the American one of wood on two bogies, of
-//! about 1895, and the European one of 1898 with low sides and a hut for the brakeman. They have wheels
-//! of their own like those of `early_freight`, with the same axes and units.
+//! Flat cars from before 1900, each with one of three loads. They have wheels of their own like those of
+//! `early_freight`, with the same axes and units.
+//!
+//! The American one, of wood on two bogies, is after number 22281 of the Northern Pacific, photographed
+//! with a fir log about 1895. What stands on it is after others of its time: the low boards for goods
+//! after the flat cars of the Philadelphia, Wilmington & Baltimore at Grays Ferry, about 1870; the stakes
+//! and timbers for steel after the car with girders in Locomotive Engineering, 1896; the blocks for logs
+//! after the fir logs for the World's Fair in Chicago, 1893.
+//!
+//! The European one is after number 8527 of the Swiss Northeastern Railway, 1898, with low sides and a
+//! hut for the brakeman.
 use crate::bake::shapes::{bar, block, both, drum, grab, loft, plate, rods, turned, wall, wheel};
 use crate::bake::stuff::{Boards, GRIME, NOISE, RUST, chance, ramp};
 use crate::bake::{Built, Canvas, Dab, Plan, Share, Spot, Wear, alike, bake, mark};
@@ -115,8 +123,22 @@ impl Flat {
             (half - 3.6, 16.2, 15.0, vec![-pin - by, -pin + by, pin - by, pin + by])
         };
         let (logs, crates, barrels) = Default::default();
-        let mut c =
-            Self { load, european, half, body, side, deck, rim: deck + 4.8, top, axles, logs, crates, barrels, canvas: None, wheels: None };
+        let mut c = Self {
+            load,
+            european,
+            half,
+            body,
+            side,
+            deck,
+            rim: deck + if european { 4.8 } else { 5.0 },
+            top,
+            axles,
+            logs,
+            crates,
+            barrels,
+            canvas: None,
+            wheels: None,
+        };
         match load {
             Load::Logs => c.logs = c.felled(),
             Load::Goods => c.stow(),
@@ -136,7 +158,29 @@ impl Flat {
 
     /// From where to where a load may lie.
     fn bed(&self) -> [f32; 2] {
-        if self.european { [-self.body + 1.4, self.body - HUT_LONG - 0.8] } else { [1.0 - self.body, self.body - 1.0] }
+        let end = if self.boarded() { self.body - 3.6 } else { self.body - 1.0 };
+        if self.european { [-self.body + 1.4, self.body - HUT_LONG - 0.8] } else { [-end, end] }
+    }
+
+    /// Has the American one low boards around its floor?
+    fn boarded(&self) -> bool {
+        !self.european && self.load == Load::Goods
+    }
+
+    /// Where timbers lie across it, under the load.
+    fn timbers(&self) -> Vec<f32> {
+        let [a, b] = self.bed();
+        let all: &[f32] = if self.load == Load::Logs { &[0.14, 0.86] } else { &[0.14, 0.5, 0.86] };
+        all.iter().map(|t| a + (b - a) * t).collect()
+    }
+
+    /// The pockets with a stake in them, as many at one end as at the other.
+    fn staked(&self) -> Vec<f32> {
+        let pockets = self.pockets();
+        let n = pockets.len();
+        let third = (n as f32 / 3.0).round() as usize;
+        let stakes = if n % 2 == 1 { vec![1, n / 2, n - 2] } else { vec![1, third, n - 1 - third, n - 2] };
+        stakes.into_iter().map(|k| pockets[k]).collect()
     }
 
     /// The pockets for stakes along a side.
@@ -195,7 +239,7 @@ impl Flat {
         let [a, b] = self.bed();
         let floor = self.deck;
         let more = 1.0 + 0.02 * self.more();
-        let wide = if self.european { 13.4 } else { 14.6 };
+        let wide = if self.european { 13.4 } else { 14.2 };
         let mut crates = Vec::new();
         let mut put = |mid: [f32; 2], foot: f32, size: [f32; 3], style: u8, text: [&'static str; 2]| {
             let tint = chance(mid[0] + 2.0, mid[1] + foot);
@@ -268,9 +312,9 @@ fn floor(m: &mut Mesh, [a, b]: [f32; 2], wide: f32, top: f32) {
 fn american(m: &mut Mesh, c: &Flat) {
     let y = c.side - 0.5;
     let beam = c.body;
-    let (low, high) = (10.3, c.deck - 0.8);
+    let (low, high) = (LOW, c.deck - 0.8);
     let mid = (low + high) * 0.5;
-    floor(m, [-beam - 0.6, beam + 0.6], c.side, c.deck);
+    floor(m, [-beam - 0.6, beam + 0.6], if c.boarded() { c.side - 1.0 } else { c.side }, c.deck);
     // clear of the wheels; the rods run between these
     let q = c.pin() - 12.8;
     for s in [-1.0, 1.0] {
@@ -316,6 +360,7 @@ fn american(m: &mut Mesh, c: &Flat) {
         // the rods of the brake
         rods(m, &[at(-c.pin() + 6.0, 2.0, 8.0), at(0.0, 2.2, 8.2), at(c.pin() - 6.0, 2.0, 8.0)], 0.28, mark(IRON));
     }
+    furnish(m, c);
     // the hand brake: a staff with its wheel, in a step below and a plate on the floor
     let (x, w, top) = (beam + 1.5, 8.4, c.deck + 12.6);
     rods(m, &[vec3(x, w, 8.6), vec3(x, w, top)], 0.34, mark(IRON));
@@ -386,13 +431,7 @@ fn sides(m: &mut Mesh, c: &Flat, s: f32) {
     for p in posts.windows(2) {
         let (a, b) = (p[0] + 0.7, p[1] - 0.7);
         block(m, at((a + b) * 0.5, y - 0.45, mid), vec3(b - a, 0.9, rim - deck), mark(SIDE));
-        // (bare boards inside)
-        let from = m.normals.len() - 24;
-        for (n, uv) in m.normals[from..].iter().zip(&mut m.uvs[from..]) {
-            if n[1] * s < -0.9 {
-                *uv = mark(INSIDE);
-            }
-        }
+        bare_inside(m, s);
         bar(m, at(a, y - 0.45, rim + 0.1), at(b, y - 0.45, rim + 0.1), Vec3::Z, [1.1, 0.3], mark(STRAP));
         let n = ((b - a) / 11.0).round();
         for k in 0..n as i32 {
@@ -511,7 +550,6 @@ fn cargo(c: &Flat) -> Mesh {
 }
 
 fn timber(m: &mut Mesh, c: &Flat) {
-    let [a, b] = c.bed();
     let base = c.deck;
     if c.european {
         for x in c.stakes() {
@@ -535,14 +573,6 @@ fn timber(m: &mut Mesh, c: &Flat) {
         return;
     }
     fir(m, &c.logs[0]);
-    // two thick timbers under the log, and wedges that keep it from rolling
-    for x in [a + (b - a) * 0.14, a + (b - a) * 0.86] {
-        bar(m, vec3(x, -14.8, base + 1.0), vec3(x, 14.8, base + 1.0), Vec3::Z, [3.6, 2.0], mark(TIMBER));
-        for s in [-1.0, 1.0] {
-            let p = |y: f32, z: f32| vec3(x - 1.5, s * y, base + z);
-            plate(m, &[p(6.0, 2.0), p(13.2, 2.0), p(13.2, 7.0), p(11.4, 7.0)], Vec3::X * 3.0, alike(TIMBER), alike(TIMBER));
-        }
-    }
 }
 
 /// The trunk of an old tree: wider at its foot, with ridges along it and the stumps of two branches.
@@ -570,6 +600,68 @@ fn fir(m: &mut Mesh, l: &Log) {
         drum(m, from, from + way * (l.r[1] + 2.0), r, 8, alike(STUMP));
     }
 }
+
+/// What the American one has for its load, and keeps when it is empty.
+fn furnish(m: &mut Mesh, c: &Flat) {
+    let (y, deck) = (c.side - 0.5, c.deck);
+    if c.boarded() {
+        // boards stand on the edge of the floor, flush with the beams, and a little in from the ends
+        let (end, mid, high) = (c.body - 2.6, (c.rim + deck - 0.8) * 0.5, c.rim - deck + 0.8);
+        for s in [-1.0, 1.0] {
+            block(m, vec3(0.0, s * (y - 0.45), mid), vec3(c.body * 2.0, 0.9, high), mark(SIDE));
+            bare_inside(m, s);
+            block(m, vec3(s * end, 0.0, mid), vec3(0.9, y * 2.0 - 1.6, high), mark(END));
+            bar(m, vec3(-c.body, s * (y - 0.45), c.rim + 0.1), vec3(c.body, s * (y - 0.45), c.rim + 0.1), Vec3::Z, [1.1, 0.3], mark(STRAP));
+            for t in [-1.0, 1.0] {
+                // iron around the corners
+                block(m, vec3(t * (c.body - 0.9), s * (y + 0.05), mid), vec3(1.7, 0.3, high), alike(STRAP));
+            }
+        }
+        return;
+    }
+    // a strip along each edge, in the colour of the car, so that nothing slides off
+    for s in [-1.0, 1.0] {
+        bar(m, vec3(-c.body, s * (y - 0.6), deck + 0.6), vec3(c.body, s * (y - 0.6), deck + 0.6), Vec3::Z, [1.7, 1.2], mark(END));
+        block(m, vec3(s * (c.body - 0.5), 0.0, deck + 0.6), vec3(1.7, y * 2.0 - 2.6, 1.2), mark(END));
+    }
+    let logs = c.load == Load::Logs;
+    let (wide, high) = if logs { (3.6, 2.0) } else { (1.9, THICK) };
+    for x in c.timbers() {
+        bar(m, vec3(x, -14.2, deck + high * 0.5), vec3(x, 14.2, deck + high * 0.5), Vec3::Z, [wide, high], mark(TIMBER));
+        for s in if logs { [-1.0, 1.0].iter() } else { [].iter() } {
+            // wedges that keep the log from rolling
+            let p = |y: f32, z: f32| vec3(x - 1.5, s * y, deck + z);
+            plate(m, &[p(6.0, 2.0), p(13.2, 2.0), p(13.2, 7.0), p(11.4, 7.0)], Vec3::X * 3.0, alike(TIMBER), alike(TIMBER));
+        }
+    }
+    for (x, s) in c.staked().into_iter().flat_map(|x| [(x, -1.0), (x, 1.0)]) {
+        block(m, vec3(x, s * (y + 0.6), deck + 4.4), vec3(1.8, 1.1, 12.8), alike(STAKE));
+    }
+    // a chain that somebody dropped on the floor
+    if let [from, to, ..] = c.timbers()[..] {
+        let [from, to] = [from + 4.0, to - 4.0];
+        let (n, aside) = (13, ((to - from) * 0.28).min(11.0));
+        let at = |k: usize| {
+            let t = k as f32 / (n - 1) as f32;
+            vec3(from + (to - from) * (t + 0.05 * (t * 17.0).sin()), aside * (t * 8.0 + 0.6).sin() * (1.0 - 0.35 * t), deck + 0.3)
+        };
+        rods(m, &(0..n).map(at).collect::<Vec<_>>(), 0.38, mark(CHAIN));
+    }
+}
+
+/// The inner face of the block just built is bare boards: that of a side `s` of the car.
+fn bare_inside(m: &mut Mesh, s: f32) {
+    let from = m.normals.len() - 24;
+    for (n, uv) in m.normals[from..].iter().zip(&mut m.uvs[from..]) {
+        if n[1] * s < -0.9 {
+            *uv = mark(INSIDE);
+        }
+    }
+}
+
+/// How high the lowest timbers under steel are, and the foot of the American beams.
+const THICK: f32 = 1.3;
+const LOW: f32 = 9.6;
 
 /// A rail that lies on its foot.
 fn rail(m: &mut Mesh, [x0, x1]: [f32; 2], y: f32, z: f32) {
@@ -615,10 +707,10 @@ const BEAM_HIGH: f32 = 6.2;
 fn steel(m: &mut Mesh, c: &Flat) {
     let [a, b] = c.bed();
     let (x0, x1) = (a + 2.0, b - 2.0);
-    let across = [0.14, 0.5, 0.86].map(|t| a + (b - a) * t);
+    let across = c.timbers();
     let mut z = c.deck;
     let laid = |m: &mut Mesh, z: &mut f32, half: f32, high: f32| {
-        for x in across {
+        for &x in &across {
             bar(m, vec3(x, -half, *z + high * 0.5), vec3(x, half, *z + high * 0.5), Vec3::Z, [1.9, high], mark(TIMBER));
         }
         *z += high;
@@ -641,7 +733,11 @@ fn steel(m: &mut Mesh, c: &Flat) {
     };
     for (j, &n) in tiers.iter().enumerate() {
         let half = (n as f32 - 1.0) * 1.5 + 1.6;
-        laid(m, &mut z, half, if j == 0 { 1.3 } else { 0.7 });
+        if c.european || j > 0 {
+            laid(m, &mut z, half, if j == 0 { 1.3 } else { 0.7 });
+        } else {
+            z += THICK;
+        }
         for k in 0..n {
             let y = (k as f32 - (n as f32 - 1.0) * 0.5) * 3.0;
             if j + 1 == tiers.len() || k == 0 || k == n - 1 { rail(m, ends(k, j), y, z) } else { ends_of_rail(m, ends(k, j), y, z) }
@@ -660,18 +756,6 @@ fn steel(m: &mut Mesh, c: &Flat) {
         let half: Vec<(f32, f32)> = std::iter::once((foot, c.deck + 0.2)).chain(outline.iter().copied()).collect();
         let over: Vec<Vec3> = half.iter().map(|&(y, z)| vec3(x, -y, z)).chain(half.iter().rev().map(|&(y, z)| vec3(x, y, z))).collect();
         rods(m, &over, 0.36, mark(CHAIN));
-    }
-    if !c.european {
-        // stakes in some of the pockets, as many at one end as at the other
-        let pockets = c.pockets();
-        let n = pockets.len();
-        let third = (n as f32 / 3.0).round() as usize;
-        let stakes = if n % 2 == 1 { vec![1, n / 2, n - 2] } else { vec![1, third, n - 1 - third, n - 2] };
-        for x in stakes.into_iter().map(|k| pockets[k]) {
-            for s in [-1.0, 1.0] {
-                block(m, vec3(x, s * (c.side + 0.1), c.deck + 4.4), vec3(1.7, 1.0, 12.8), alike(STAKE));
-            }
-        }
     }
 }
 
@@ -711,7 +795,7 @@ fn pulleys(m: &mut Mesh, x: f32, floor: f32) {
 
 /// A canvas over what must not get wet, with ropes over it.
 fn sheet(m: &mut Mesh, c: &Flat, [a, b]: [f32; 2]) {
-    let wide = if c.european { 13.2 } else { 15.0 };
+    let wide = if c.european { 13.2 } else { 14.0 };
     let (base, high) = (c.deck, 15.4 * (1.0 + 0.02 * c.more()));
     // from side to side: down the one, over the boxes below it, down the other
     let half = [(1.0, 0.02), (0.97, 0.36), (0.955, 0.8), (0.9, 0.93), (0.66, 0.975), (0.33, 0.99)];
@@ -855,6 +939,10 @@ fn paint(p: &mut Canvas, c: &Flat) {
     paint_wheels(p, if c.european { Wheels::Spokes } else { Wheels::Cast });
     p.all(&[STEP], |d, s| d.planks(s, Boards { wide: 9.0, upright: false, joint: 0.1 }));
     p.all(&[DECK], |d, s| deck(d, s, c));
+    p.all(&[INSIDE], |d, s| {
+        d.planks(s, Boards { wide: 2.4, upright: false, joint: 0.16 });
+        d.mix_paint(0.3);
+    });
     if c.european {
         paint_european(p, c)
     } else {
@@ -883,7 +971,7 @@ fn paint_american(p: &mut Canvas, c: &Flat) {
         }
     }
     let w = p.lay(&[SIDE]);
-    let (low, high) = (10.3, c.deck - 0.8);
+    let (low, high) = (LOW, c.deck - 0.8);
     // long cracks in the timber, and a line of nails from the floor
     for k in 0..(c.body * 2.0 / 9.0) as i32 {
         let x = -c.body + 9.0 * k as f32 + 5.0 * chance(k as f32, 2.0);
@@ -896,6 +984,11 @@ fn paint_american(p: &mut Canvas, c: &Flat) {
             d.high -= 0.12 * much;
         });
     }
+    if c.boarded() {
+        for z in [high, c.deck + 2.1] {
+            p.joint(&w, [-c.body, z], [c.body, z], 0.16);
+        }
+    }
     if p.outside() {
         let gap = |k: usize| (pockets[k] + pockets[k + 1]) * 0.5;
         let last = pockets.len() - 2;
@@ -906,8 +999,15 @@ fn paint_american(p: &mut Canvas, c: &Flat) {
         for (k, text) in ["CAPY 40000", "WT 19850"].into_iter().enumerate() {
             at(gap(0), high - 1.75 - 1.5 * k as f32, 1.1, 0.74, text);
         }
-        at(gap(last), low + 0.7, 2.5, 0.9, number(c));
-        at(gap(last / 2), low + 0.9, 2.1, 0.86, "FLAT");
+        if c.boarded() {
+            // across the boards, as large as they are high
+            let z = c.deck + 0.3;
+            p.write(&w, [-c.body + 5.0, z], 3.6, 1.0, number(c), WHITE);
+            p.write(&w, [c.body - 23.0, z], 3.6, 1.0, "FLAT", WHITE);
+        } else {
+            at(gap(last), low + 0.9, 2.7, 0.9, number(c));
+            at(gap(last / 2), low + 1.0, 2.4, 0.86, "FLAT");
+        }
     }
     let e = p.lay(&[END]);
     p.write(&e, [-10.6, low + 0.8], 2.0, 0.9, number(c), WHITE);
@@ -939,10 +1039,6 @@ fn paint_european(p: &mut Canvas, c: &Flat) {
     p.all(&[STRAP, STAKE], |d, s| {
         d.iron(s);
         d.light(1.1);
-    });
-    p.all(&[INSIDE], |d, s| {
-        d.planks(s, Boards { wide: 2.4, upright: false, joint: 0.16 });
-        d.mix_paint(0.3);
     });
     p.all(&[ROOM], |d, s| {
         d.painted(s, [122, 98, 70]);
@@ -1040,9 +1136,9 @@ fn paint_load(p: &mut Canvas, c: &Flat) {
         p.all(&[BARK + k as u8], |d, s| if c.european { bark(d, s, l) } else { furrowed(d, s, l) });
         p.all(&[CUT + k as u8], |d, s| cut(d, s, l));
     }
-    p.all(&[TIMBER], |d, s| fresh(d, s, [150, 124, 90], 40.0));
+    p.all(&[TIMBER], |d, s| fresh(d, s, if c.european { [150, 124, 90] } else { [198, 166, 118] }, 40.0));
     if !c.european {
-        p.all(&[STAKE], |d, s| upright(d, s, [158, 130, 94]));
+        p.all(&[STAKE], |d, s| upright(d, s, [190, 158, 112]));
     }
     p.all(&[CHAIN], |d, s| {
         d.cast(s);
