@@ -31,8 +31,9 @@ pub enum Kind {
     /// Two floors of motor cars, upright ones on a frame of timber, and later ones on a rack.
     OldAutos,
     Autos,
-    /// A car of slats with cattle.
+    /// A car of slats with cattle, and one with two floors of pigs.
     Stock,
+    Pigs,
     /// The older and the newer car for grain.
     Grain,
     Hopper,
@@ -59,7 +60,7 @@ pub fn build(kind: Kind, length: f32) -> Built {
         Kind::Paper => paper::build(length),
         Kind::OldAutos => old_autos::build(length),
         Kind::Autos => autos::build(length),
-        Kind::Stock => stock::build(length),
+        Kind::Stock | Kind::Pigs => stock::build(length, kind == Kind::Pigs),
         Kind::Grain => grain::build(length, true),
         Kind::Hopper => grain::build(length, false),
         Kind::Milk => milk::build(length),
@@ -77,6 +78,8 @@ impl Kind {
             Self::OldAutos => [66, 70, 74],
             Self::Autos => [196, 146, 46],
             Self::Stock => [158, 56, 40],
+            // (the real one is yellow, and the pigs were lost against that)
+            Self::Pigs => [112, 72, 48],
             Self::Grain => [92, 96, 98],
             Self::Hopper => [34, 106, 62],
             Self::Milk => [92, 134, 164],
@@ -324,7 +327,7 @@ fn baked(mut meshes: Vec<Mesh>, frame: &Frame, fine: &dyn Fn(u8) -> f32, paint: 
 mod tests {
     use super::*;
 
-    pub const ALL: [Kind; 10] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Steel,
         Kind::Goods,
         Kind::Logs,
@@ -332,6 +335,7 @@ mod tests {
         Kind::OldAutos,
         Kind::Autos,
         Kind::Stock,
+        Kind::Pigs,
         Kind::Grain,
         Kind::Hopper,
         Kind::Milk,
@@ -348,7 +352,9 @@ mod tests {
                 assert!(reach(0) < length * 0.5 + 0.6 && reach(1) < 20.0 && reach(2) < 56.0, "{at}");
                 assert!(all().all(|p| p[2] > 5.0), "{at}");
                 let count: usize = built.meshes.iter().map(|m| m.triangles.len()).sum();
-                assert!(count < 5000, "{at}: {count} triangles");
+                // (twenty pigs take more than what other cars carry)
+                let most = if kind == Kind::Pigs { 5600 } else { 5000 };
+                assert!(count < most, "{at}: {count} triangles");
                 assert!(built.meshes.iter().flat_map(|m| m.uvs.iter().flatten()).all(|v| (0.0..=1.0).contains(v)), "{at}");
             }
         }

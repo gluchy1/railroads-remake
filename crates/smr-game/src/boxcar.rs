@@ -71,12 +71,17 @@ impl Boxcar {
     /// The doors keep their size where the car is high enough for them.
     pub fn new(steel: bool, length: f32, height: f32) -> Self {
         let half = length * 0.5;
-        let door = if steel { 10.6 } else { 8.8 };
+        let door = Self::wide(steel);
         let ridge = height - 1.5;
         let eave = ridge - if steel { 3.0 } else { 3.6 };
         let high = if steel { 31.4 } else { 27.6 };
         let sill = 14.6;
         Self { half, x: half - 4.6, y: if steel { 18.0 } else { 17.6 }, eave, ridge, door, sill, head: (sill + high).min(eave - 2.4) }
+    }
+
+    /// Half the width of the door.
+    pub const fn wide(steel: bool) -> f32 {
+        if steel { 10.6 } else { 8.8 }
     }
 
     pub fn fall(&self) -> f32 {

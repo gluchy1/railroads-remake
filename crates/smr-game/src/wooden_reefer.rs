@@ -96,8 +96,9 @@ fn doors(c: &Boxcar) -> Mesh {
     mesh
 }
 
-/// A car of this length between the couplings, `height` up to the boards on its roof.
-pub fn build(length: f32, height: f32) -> Built {
+/// A car of this length between the couplings, `height` up to the boards on its roof. `fish`: it is for
+/// that and says so.
+pub fn build(length: f32, height: f32, fish: bool) -> Built {
     let c = Boxcar::new(false, length, height);
     let (mut body, mut doors) = (body(&c, height), doors(&c));
     let pin = pin(c.half);
@@ -107,11 +108,11 @@ pub fn build(length: f32, height: f32) -> Built {
         part => crate::boxcar::fine(part),
     };
     let plan = Plan { size: [2048, 1024], share: Share::Turned, most: 12.0, fine: &fine, also: &[&bogies([pin, -pin])], loose: 1 };
-    let baked = bake(&mut [&mut body, &mut doors], &plan, |p| paint(p, &c));
+    let baked = bake(&mut [&mut body, &mut doors], &plan, |p| paint(p, &c, fish));
     Built { meshes: vec![body, doors], baked, more: Vec::new() }
 }
 
-fn paint(p: &mut Canvas, c: &Boxcar) {
+fn paint(p: &mut Canvas, c: &Boxcar, fish: bool) {
     let own = Wear::default();
     p.wear = match p.part() {
         1..=4 | 10 | 27 => Wear { grime: 0.16, dust: 0.3, reach: 24.0, soot: 0.0, rain: 0.0, edges: 0.3, rust: 0.12, ..own },
@@ -174,7 +175,7 @@ fn paint(p: &mut Canvas, c: &Boxcar) {
         }
     });
     c.paint_room(p);
-    walls(p, c);
+    walls(p, c, fish);
     ends(p, c);
     door(p, c);
     let sill = p.lay(&[SILL]);
@@ -205,7 +206,7 @@ fn line(p: &mut Canvas, l: &Lay, area: Area) {
     p.over(l, area, |d, _, a, b| d.mix_second(0.85 * cover(area, a, b, 0.1)));
 }
 
-fn walls(p: &mut Canvas, c: &Boxcar) {
+fn walls(p: &mut Canvas, c: &Boxcar, fish: bool) {
     let w = p.lay(&SIDES);
     // the door goes to the front: right on this side, left on the other. The big words stay clear of it.
     let left = p.part() == SIDES[0];
@@ -238,13 +239,19 @@ fn walls(p: &mut Canvas, c: &Boxcar) {
     p.runs(&w, [[-c.x, c.x], [FLOOR, FLOOR + 12.0]], GRIME, 0.08, 25.0);
     // words on the free half, the number and data on the other, clear of the ladder
     let [words, data] = if left { [-c.x + 6.4, c.door + 5.4] } else { [c.door + 3.4, -c.x + 7.0] };
-    let wide = 25.0;
-    for (text, high, z) in [("VENTILATOR", 3.0, c.eave - 9.6), ("AND", 2.0, c.eave - 13.8), ("REFRIGERATOR", 3.0, c.eave - 19.0)] {
+    // (the car for fish is short)
+    let wide = (c.x - c.door - 10.7).min(25.0);
+    let food = [("VENTILATOR", 3.0, c.eave - 9.6), ("AND", 2.0, c.eave - 13.8), ("REFRIGERATOR", 3.0, c.eave - 19.0)];
+    let iced = [("FISH", 6.0, c.eave - 9.6), ("REFRIGERATOR", 2.4, c.eave - 21.0)];
+    for &(text, high, z) in if fish { &iced[..] } else { &food } {
         let narrow = ((wide - 0.6) / width(text, high)).min(0.98);
         ink(p, &w, [words + (wide - width(text, high) * narrow) * 0.5, z], high, narrow, text);
     }
+    if fish {
+        crate::painted_fish::fish(p, &w, [words + wide * 0.5, c.eave - 14.6], 15.0);
+    }
     for (k, text) in ["IL 33-2  H 12-2", "IW  8-2  CU FT 1072"].iter().enumerate() {
-        ink(p, &w, [words + 4.4, c.eave - 22.4 - k as f32 * 1.9], 1.15, 0.9, text);
+        ink(p, &w, [words + 4.4, c.eave - if fish { 24.0 } else { 22.4 } - k as f32 * 1.9], 1.15, 0.9, text);
     }
     let z = c.eave - 14.4;
     ink(p, &w, [data, z], 4.2, 0.94, "31642");
@@ -339,7 +346,7 @@ mod tests {
             assert!((reach(&m, 0) - length * 0.5).abs() < 0.01 && reach(&m, 1) < 19.6 && reach(&m, 2) < 52.5);
             // a door covers its opening
             assert!(reach(&d, 0) > c.door && reach(&d, 1) < 20.4);
-            let drawn: usize = build(length, 50.0).meshes.iter().map(|m| m.triangles.len()).sum();
+            let drawn: usize = build(length, 50.0, false).meshes.iter().map(|m| m.triangles.len()).sum();
             assert!(drawn < most, "{length}: {drawn} triangles");
         }
     }

@@ -139,8 +139,9 @@ fn doors(c: &Boxcar) -> Mesh {
     mesh
 }
 
-/// A car of this length between the couplings, `height` up to the grating on its roof.
-pub fn build(length: f32, height: f32) -> Built {
+/// A car of this length between the couplings, `height` up to the grating on its roof. `fish`: it is for
+/// that and says so.
+pub fn build(length: f32, height: f32, fish: bool) -> Built {
     let c = Boxcar::new(true, length, height);
     let (mut body, mut doors) = (body(&c, height), doors(&c));
     let pin = pin(c.half);
@@ -149,13 +150,13 @@ pub fn build(length: f32, height: f32) -> Built {
         part => crate::boxcar::fine(part),
     };
     let plan = Plan { size: [2048, 1024], share: Share::Turned, most: 12.0, fine: &fine, also: &[&bogies([pin, -pin])], loose: 1 };
-    let baked = bake(&mut [&mut body, &mut doors], &plan, |p| paint(p, &c));
+    let baked = bake(&mut [&mut body, &mut doors], &plan, |p| paint(p, &c, fish));
     Built { meshes: vec![body, doors], baked, more: Vec::new() }
 }
 
 const MIRROR: f32 = 40.0;
 
-fn paint(p: &mut Canvas, c: &Boxcar) {
+fn paint(p: &mut Canvas, c: &Boxcar, fish: bool) {
     p.wear = match p.part() {
         1 | 2 | 10 | 27 => Wear { grime: 0.45, dust: 0.45, reach: 25.0, soot: 0.0, rain: 0.18, edges: 0.4, rust: 0.4, ..Wear::default() },
         3 | 4 | BLACK | GABLE => {
@@ -199,7 +200,7 @@ fn paint(p: &mut Canvas, c: &Boxcar) {
     });
     p.all(&[WALK], grating);
     c.paint_room(p);
-    walls(p, c);
+    walls(p, c, fish);
     ends(p, c);
     door(p, c);
     c.paint_roof(p, 0.72, |d, s, own| {
@@ -212,7 +213,7 @@ fn paint(p: &mut Canvas, c: &Boxcar) {
     p.rivets(&sill, [0.6 - c.x, c.eave - 0.8], [c.x - 0.6, c.eave - 0.8], 1.7, 0.17);
 }
 
-fn walls(p: &mut Canvas, c: &Boxcar) {
+fn walls(p: &mut Canvas, c: &Boxcar, fish: bool) {
     let w = p.lay(&SIDES);
     // the door goes to the front: right on this side, left on the other. What must be read stays clear of it.
     let left = p.part() == SIDES[0];
@@ -261,9 +262,13 @@ fn walls(p: &mut Canvas, c: &Boxcar) {
     // what must be read stays on the free half, big and small letters stepping down as on the real one
     let from = if left { -c.x + 3.4 } else { c.door + 4.4 };
     let words = [("FRESH", 0.0, c.eave - 9.4), ("FOOD", 7.6, c.eave - 16.6)];
-    for (text, by, z) in words {
+    for (text, by, z) in words.into_iter().filter(|_| !fish) {
         ink(p, &w, [from + by, z], 5.6, 0.92, &text[..1]);
         ink(p, &w, [from + by + 5.0, z], 4.4, 0.92, &text[1..]);
+    }
+    if fish {
+        ink(p, &w, [from, c.eave - 11.0], 6.4, 0.94, "FISH");
+        crate::painted_fish::fish(p, &w, [from + 9.2, c.eave - 15.4], 17.0);
     }
     for (k, text) in ["REFRIGERATOR", "IL 33-2  CU FT 2022"].iter().enumerate() {
         ink(p, &w, [from, FLOOR + 12.6 - k as f32 * 2.5], [1.9, 1.3][k], [0.98, 0.9][k], text);
@@ -350,7 +355,7 @@ mod tests {
             // (the hinges of the hatches stand a little over the walk)
             assert!((53.0..53.6).contains(&(reach(&m, 2) + 0.001)), "{}", reach(&m, 2));
             assert!(reach(&d, 0) > c.door && c.door * 3.0 + 1.0 < c.x - 5.0 && reach(&d, 1) < 20.4);
-            let drawn: usize = build(length, 53.0).meshes.iter().map(|m| m.triangles.len()).sum();
+            let drawn: usize = build(length, 53.0, false).meshes.iter().map(|m| m.triangles.len()).sum();
             assert!(drawn < most, "{length}: {drawn} triangles");
         }
     }

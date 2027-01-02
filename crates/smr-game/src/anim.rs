@@ -296,6 +296,13 @@ impl Sequence {
         .at(time)
     }
 
+    /// Let it move the node `name` too: where that is so many seconds after the beginning.
+    pub(crate) fn lead(&mut self, name: &str, places: &[(f32, [f32; 3])]) {
+        let trans = Curve::straight(places.iter().map(|&(t, at)| (self.start + t, at)));
+        let default = Defaults { trans: None, rot: None, scale: None };
+        self.tracks.push((Of::Name(name.to_string()), Track::Keys { trans, rot: Rot::None, scale: Curve::default(), default }));
+    }
+
     /// How solid part `p` of `m` is at sequence time `time`, if the sequence says: it fades it, or
     /// hides or switches off what it hangs on.
     pub(crate) fn solid(&self, m: &Model, p: &SubMesh, time: f32) -> Option<f32> {

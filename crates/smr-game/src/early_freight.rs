@@ -135,19 +135,25 @@ impl Car {
 /// The frame of timber that all have: beams along and across, rods below that keep it straight,
 /// couplers, steps at the corners.
 fn frame(m: &mut Mesh, c: &Car) {
-    let y = c.side;
+    timbers(m, [c.half, c.body, c.side], c.kind != Kind::Boxcar);
+}
+
+/// The same for a car of half this length, with half of its body so long and wide. `sill`: are the
+/// beams along its sides seen?
+pub(crate) fn timbers(m: &mut Mesh, [half, body, y]: [f32; 3], sill: bool) {
     // (clear of the wheels, and the rods run between these)
-    let q = c.pin() - 12.8;
+    let pin = half - 16.0;
+    let q = pin - 12.8;
     for s in [-1.0, 1.0] {
         let at = turned_to(s);
-        if c.kind != Kind::Boxcar {
-            bar(m, at(-c.body, y - 0.9, 11.8), at(c.body, y - 0.9, 11.8), Vec3::Z, [1.8, 2.8], mark(SOLE));
+        if sill {
+            bar(m, at(-body, y - 0.9, 11.8), at(body, y - 0.9, 11.8), Vec3::Z, [1.8, 2.8], mark(SOLE));
         }
-        bar(m, at(-c.body + 1.0, 5.0, 11.4), at(c.body - 1.0, 5.0, 11.4), Vec3::Z, [1.8, 2.4], mark(SOLE));
-        block(m, at(c.body + 0.2, 0.0, 11.7), vec3(1.8, y * 2.0 + 0.4, 3.0), mark(SOLE));
+        bar(m, at(-body + 1.0, 5.0, 11.4), at(body - 1.0, 5.0, 11.4), Vec3::Z, [1.8, 2.4], mark(SOLE));
+        block(m, at(body + 0.2, 0.0, 11.7), vec3(1.8, y * 2.0 + 0.4, 3.0), mark(SOLE));
         // the rods, tightened in the middle, over posts on the cross beams
         for w in [3.4, 7.9] {
-            let line = [at(-c.body, w, 11.6), at(-q, w, 6.7), at(q, w, 6.7), at(c.body, w, 11.6)];
+            let line = [at(-body, w, 11.6), at(-q, w, 6.7), at(q, w, 6.7), at(body, w, 11.6)];
             rods(m, &line, 0.32, mark(IRON));
             drum(m, at(-1.8, w, 6.7), at(1.8, w, 6.7), 0.6, 6, alike(IRON));
         }
@@ -158,13 +164,13 @@ fn frame(m: &mut Mesh, c: &Car) {
             }
         }
         // over the bogies
-        block(m, at(c.pin(), y * 0.5, 10.6), vec3(3.0, y - 0.6, 1.8), alike(SOLE));
-        link(m, s, c.half, 11.2);
+        block(m, at(pin, y * 0.5, 10.6), vec3(3.0, y - 0.6, 1.8), alike(SOLE));
+        link(m, s, half, 11.2);
         // blocks that take the push, a chain's eye
         for t in [-1.0, 1.0] {
-            block(m, at(c.body + 1.6, t * 4.2, 11.6), vec3(1.6, 1.8, 2.4), alike(SOLE));
+            block(m, at(body + 1.6, t * 4.2, 11.6), vec3(1.6, 1.8, 2.4), alike(SOLE));
             // a step of bent iron below each corner
-            let x = t * (c.body - 2.4);
+            let x = t * (body - 2.4);
             rods(
                 m,
                 &[at(x - 1.4, y - 0.4, 10.6), at(x - 1.4, y - 0.2, 7.0), at(x + 1.4, y - 0.2, 7.0), at(x + 1.4, y - 0.4, 10.6)],
@@ -176,7 +182,7 @@ fn frame(m: &mut Mesh, c: &Car) {
 }
 
 /// The hand brake at one end: its staff up to `z`, with the wheel.
-fn brake(m: &mut Mesh, x: f32, y: f32, z: f32) {
+pub(crate) fn brake(m: &mut Mesh, x: f32, y: f32, z: f32) {
     rods(m, &[vec3(x, y, 9.0), vec3(x, y, z)], 0.34, alike(IRON));
     wheel(m, vec3(x, y, z), Vec3::Z, 2.5, alike(IRON));
 }
@@ -707,7 +713,7 @@ fn paint_van(p: &mut Canvas, c: &Car) {
 }
 
 /// The nails that hold each board to a post.
-fn nails_up(p: &mut Canvas, lay: &Lay, x: f32, [from, to]: [f32; 2]) {
+pub(crate) fn nails_up(p: &mut Canvas, lay: &Lay, x: f32, [from, to]: [f32; 2]) {
     p.rivets(lay, [x, from], [x, to], 0.98, 0.13);
 }
 
