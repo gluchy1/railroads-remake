@@ -1148,14 +1148,23 @@ fn key_cap(r: Rect, label: &str, size: f32, face: Face, row: f32) {
     KIT.with(|k| {
         if let Some(t) = &k.borrow().button {
             let h = t.height() / 7.0;
-            skin(t, Rect::new(0.0, row * h, t.width(), h), Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0), [7.0; 4], true);
+            let to = Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0);
+            nine(t, Rect::new(0.0, row * h, t.width(), h), to, [7.0; 4], Fill::Stretch, crate::glass::steel(WHITE));
         }
     });
     let x = middle(label, size, face, r.x, r.w);
     // (the line's middle in the button's; larger letters stand lower in theirs)
     let low = if size > 14.0 { 2.0 } else { 0.0 };
     let y = r.y + ((r.h + 7.0) * 0.5).floor() + low + if row == 2.0 { 1.0 } else { 0.0 };
-    dropped(label, x, y, size, face, if on { Color::from_rgba(26, 26, 26, 255) } else { Color::from_rgba(90, 90, 90, 255) }, WHITE);
+    dropped(
+        label,
+        x,
+        y,
+        size,
+        face,
+        if on { Color::from_rgba(26, 26, 26, 255) } else { Color::from_rgba(90, 90, 90, 255) },
+        crate::glass::steel(WHITE),
+    );
 }
 
 /// The theme's check box with its label; `r` = where a click counts, the box 16 px at its left.
@@ -1242,33 +1251,40 @@ fn rolled(tex: &mut UiTex, bar: Bar, notch: usize, area: Rect, at: usize, mouse:
                     &t,
                     b.x,
                     b.y - 1.0,
-                    WHITE,
+                    crate::glass::steel(WHITE),
                     DrawTextureParams { source: Some(cell(state(b), row, w, h)), ..Default::default() },
                 );
             }
         }
         if let Some(t) = tex.tga("mscroll_grip_v.tga") {
-            nine(&t, cell(state(grip_at), 0.0, t.width() / 4.0, t.height()), grip_at, [3.0, 2.0, 3.0, 4.0], Fill::Stretch, WHITE);
+            nine(
+                &t,
+                cell(state(grip_at), 0.0, t.width() / 4.0, t.height()),
+                grip_at,
+                [3.0, 2.0, 3.0, 4.0],
+                Fill::Stretch,
+                crate::glass::steel(WHITE),
+            );
         }
     } else {
         if let Some(t) = tex.tga("scrolltrack.tga") {
             let (w, h) = (t.width() / 2.0, t.height() / 3.0);
-            nine(&t, cell(0.0, if live { 0.0 } else { 2.0 }, w, h), r, [0.0; 4], Fill::Stretch, WHITE);
+            nine(&t, cell(0.0, if live { 0.0 } else { 2.0 }, w, h), r, [0.0; 4], Fill::Stretch, crate::glass::steel(WHITE));
         }
         if let Some(t) = tex.tga("scrollbtn_v.tga") {
             let (w, h) = (t.width() / 4.0, t.height() / 4.0);
             for (b, c, m) in [(up, 0.0, [2.0, 2.0, 2.0, 3.0]), (down, 1.0, [2.0, 3.0, 2.0, 2.0])] {
-                nine(&t, cell(c, state(b), w, h), b, m, Fill::Stretch, WHITE);
+                nine(&t, cell(c, state(b), w, h), b, m, Fill::Stretch, crate::glass::steel(WHITE));
                 draw_texture_ex(
                     &t,
                     b.x,
                     b.y,
-                    WHITE,
+                    crate::glass::steel(WHITE),
                     DrawTextureParams { source: Some(cell(c + 2.0, state(b), w, h)), ..Default::default() },
                 );
             }
             if live {
-                nine(&t, cell(0.0, state(grip_at), w, h), grip_at, [2.0; 4], Fill::Stretch, WHITE);
+                nine(&t, cell(0.0, state(grip_at), w, h), grip_at, [2.0; 4], Fill::Stretch, crate::glass::steel(WHITE));
             }
         }
     }

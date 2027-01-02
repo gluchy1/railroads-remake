@@ -1,6 +1,7 @@
 //! The report screen: one page over the whole window, a strip of seven tabs, the
 //! money and Close above it. Sizes are the original's, in pixels, whatever the window's size.
 
+use crate::glass;
 use crate::hold;
 use crate::options::Options;
 use crate::tips::{self, Tip};
@@ -114,13 +115,17 @@ fn place(s: &str, x: f32, y: f32, size: f32, face: Face, at: At) -> (f32, f32) {
 /// `s` with its middle line at `y`; the theme's dark letters stand on metal with a light shadow.
 pub fn put(s: &str, x: f32, y: f32, size: f32, face: Face, color: Color, at: At) {
     let (x, y) = place(s, x, y, size, face, at);
-    if color == INK && !face.of_charts() { ui::dropped(s, x, y, size, face, color, WHITE) } else { say(s, x, y, size, face, color) }
+    if color == INK && !face.of_charts() {
+        ui::dropped(s, x, y, size, face, glass::ink(color), glass::shade(WHITE))
+    } else {
+        say(s, x, y, size, face, glass::ink(color))
+    }
 }
 
 /// The same in the font with the wide shadow, light under dark letters.
 pub fn put_soft(s: &str, x: f32, y: f32, face: Face, color: Color, at: At) {
     let (x, y) = place(s, x, y, S, face, at);
-    ui::soft(s, x, y, face, color, if color == INK { WHITE } else { ui::SHADE });
+    ui::soft(s, x, y, face, glass::ink(color), if color == INK { glass::shade(WHITE) } else { ui::SHADE });
 }
 
 /// The labels of the pages (`SF_CtrlTheme_Railroad_Control_ReportScreen_Label_Style`), all with a
@@ -160,23 +165,24 @@ fn line(s: &str, x: f32, top: f32, style: Style, color: Color, at: At) {
         At::Right => x - edge - said(s, size, face),
     };
     let y = top + (size * 0.892).floor() + edge;
-    if wide { ui::soft(s, x, y, face, color, WHITE) } else { ui::dropped(s, x, y, size, face, color, WHITE) }
+    let (color, shade) = (glass::ink(color), glass::shade(WHITE));
+    if wide { ui::soft(s, x, y, face, color, shade) } else { ui::dropped(s, x, y, size, face, color, shade) }
 }
 
 pub fn skin(tex: &mut UiTex, name: &str, to: Rect, margins: [f32; 4], fill: Fill, tint: Color) {
     if let Some(t) = tex.tga(name) {
-        nine(&t, Rect::new(0.0, 0.0, t.width(), t.height()), to, margins, fill, tint);
+        nine(&t, Rect::new(0.0, 0.0, t.width(), t.height()), to, margins, fill, glass::metal(name, tint));
     }
 }
 
 fn brushed(tex: &mut UiTex, r: Rect, [l, t, rr, b]: [f32; 4]) {
     if let Some(m) = tex.veil("brushedmetal.tga", false) {
-        tile(&m, Rect::new(0.0, 0.0, m.width(), m.height()), Rect::new(r.x + l, r.y + t, r.w - l - rr, r.h - t - b), WHITE);
+        tile(&m, Rect::new(0.0, 0.0, m.width(), m.height()), Rect::new(r.x + l, r.y + t, r.w - l - rr, r.h - t - b), glass::brush(WHITE));
     }
 }
 
 fn shine(tex: &mut UiTex, r: Rect) {
-    if let Some(t) = tex.veil("shine_v.tga", true) {
+    if let Some(t) = tex.veil("shine_v.tga", true).filter(|_| !glass::on()) {
         draw_texture_ex(&t, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), ..Default::default() });
     }
 }
@@ -197,7 +203,17 @@ pub fn dark(tex: &mut UiTex, r: Rect) {
 fn entry(tex: &mut UiTex, r: Rect, state: usize) {
     if let Some(t) = tex.tga("panel_button.tga") {
         let h = t.height() / 3.0;
-        nine(&t, Rect::new(0.0, state as f32 * h, t.width(), h), r, [if state == 0 { 3.0 } else { 2.0 }; 4], Fill::Stretch, WHITE);
+        nine(
+            &t,
+            Rect::new(0.0, state as f32 * h, t.width(), h),
+            r,
+            [if state == 0 { 3.0 } else { 2.0 }; 4],
+            Fill::Stretch,
+            glass::metal("panel_button.tga", WHITE),
+        );
+    }
+    if state == 1 {
+        glass::mark(r, 0.14);
     }
 }
 
@@ -206,7 +222,7 @@ fn entry(tex: &mut UiTex, r: Rect, state: usize) {
 pub fn frame(tex: &mut UiTex, r: Rect, both: bool) {
     let mut part = |name: &str, x: f32, y: f32, w: f32, h: f32| {
         if let Some(t) = tex.tga(name) {
-            draw_texture_ex(&t, x, y, WHITE, DrawTextureParams { dest_size: Some(vec2(w, h)), ..Default::default() });
+            draw_texture_ex(&t, x, y, glass::metal(name, WHITE), DrawTextureParams { dest_size: Some(vec2(w, h)), ..Default::default() });
         }
     };
     let (right, bottom) = (r.x + r.w, r.y + r.h);
@@ -341,12 +357,13 @@ impl Chart {
     fn axes(&self, ground: Color, edge: Color, grid: Color, upright: bool) {
         let p = self.plot;
         let marks = |a: [f32; 3]| (0..=((a[1] - a[0]) / a[2]).round() as i32).map(move |k| a[0] + k as f32 * a[2]);
-        draw_rectangle(p.x, p.y, p.w, p.h, ground);
+        draw_rectangle(p.x, p.y, p.w, p.h, glass::paper(if glass::on() { WHITE } else { ground }));
+        let (black, grid) = (glass::ink(BLACK), if glass::on() { Color::new(1.0, 1.0, 1.0, 0.14) } else { grid });
         let mut widest = 0.0f32;
         for v in marks(self.y) {
             let (y, s) = (self.at(0.0, v).y.round(), figure(v));
             draw_rectangle(p.x, y, p.w, 1.0, grid);
-            draw_rectangle(p.x - 4.0, y, 4.0, 1.0, BLACK);
+            draw_rectangle(p.x - 4.0, y, 4.0, 1.0, black);
             put(&s, p.x - 6.0, y + 1.0, TICK, Face::Sans, BLACK, At::Right);
             widest = widest.max(said(&s, TICK, Face::Sans));
         }
@@ -355,15 +372,15 @@ impl Chart {
             if upright {
                 draw_rectangle(x, p.y, 1.0, p.h, grid);
             }
-            draw_rectangle(x, p.y + p.h, 1.0, 5.0, BLACK);
+            draw_rectangle(x, p.y + p.h, 1.0, 5.0, black);
             put(&figure(v), x, p.y + p.h + 13.0, TICK, Face::Sans, BLACK, At::Mid);
         }
         draw_rectangle_lines(p.x, p.y, p.w, p.h, 2.0, edge);
-        draw_rectangle(p.x - 1.0, p.y, 2.0, p.h, BLACK);
-        draw_rectangle(p.x - 1.0, p.y + p.h - 1.0, p.w + 1.0, 2.0, BLACK);
+        draw_rectangle(p.x - 1.0, p.y, 2.0, p.h, black);
+        draw_rectangle(p.x - 1.0, p.y + p.h - 1.0, p.w + 1.0, 2.0, black);
         put("Years", p.x + p.w * 0.5 - 0.5, p.y + p.h + 29.0, TICK, Face::SansBold, BLACK, At::Mid);
         let half = (said("Price", TICK, Face::SansBold) * 0.5).round();
-        ui::say_up("Price", p.x - 13.0 - widest, (p.y + p.h * 0.5).round() + 3.0 + half, TICK, Face::SansBold, BLACK);
+        ui::say_up("Price", p.x - 13.0 - widest, (p.y + p.h * 0.5).round() + 3.0 + half, TICK, Face::SansBold, glass::ink(BLACK));
     }
 
     fn line(&self, points: impl Iterator<Item = (f32, f32)>, width: f32, color: Color) {
@@ -396,7 +413,7 @@ fn chart_shade(tex: &mut UiTex, r: Rect) {
 
 pub fn swatch(x: f32, y: f32, c: Color) {
     draw_rectangle(x, y - 5.0, 10.0, 10.0, c);
-    draw_rectangle_lines(x, y - 5.0, 10.0, 10.0, 2.0, BLACK);
+    draw_rectangle_lines(x, y - 5.0, 10.0, 10.0, 2.0, glass::ink(BLACK));
 }
 
 /// Move what stands at `tops`, from the top down, `step` apart between `from` and `to`; closer
@@ -463,9 +480,9 @@ fn pie(p: Vec2, parts: &[(String, Color, u32)]) {
             let text = [format!("{} {}", s.0.0, s.0.2), format!("({:.1}%)", s.0.2 as f32 * 100.0 / all as f32)];
             let w = text.iter().map(|t| said(t, TICK, Face::Sans)).fold(0.0, f32::max) + 6.0;
             let x = if right { (at.x + 14.0).min(p.x + 318.0 - w) } else { (at.x - 14.0 - w).max(p.x + 2.0) };
-            draw_line(at.x, at.y, if right { x } else { x + w }, y + 14.0, 1.0, BLACK);
-            draw_rectangle(x, y, w, 28.0, Color::from_rgba(255, 255, 192, 255));
-            draw_rectangle_lines(x, y, w, 28.0, 2.0, BLACK);
+            draw_line(at.x, at.y, if right { x } else { x + w }, y + 14.0, 1.0, glass::ink(BLACK));
+            draw_rectangle(x, y, w, 28.0, glass::sign(Color::from_rgba(255, 255, 192, 255)));
+            draw_rectangle_lines(x, y, w, 28.0, 2.0, glass::ink(BLACK));
             for (k, t) in text.iter().enumerate() {
                 put(t, x + w * 0.5, y + 8.0 + k as f32 * 12.0, TICK, Face::Sans, BLACK, At::Mid);
             }
@@ -617,7 +634,7 @@ impl Reports {
         }
         // Panel_Frame over the window
         if let Some(t) = tex.tga("panel_tile01.tga") {
-            tile(&t, Rect::new(0.0, 0.0, t.width(), t.height()), Rect::new(0.0, 0.0, w, h), WHITE);
+            tile(&t, Rect::new(0.0, 0.0, t.width(), t.height()), Rect::new(0.0, 0.0, w, h), glass::metal("panel_tile01.tga", WHITE));
         }
         skin(tex, "panel_frame.tga", Rect::new(0.0, 0.0, w, h), [48.0; 4], Fill::None, WHITE);
         shine(tex, Rect::new(0.0, 0.0, w, h));
@@ -681,9 +698,16 @@ impl Reports {
             };
             if let Some(s) = &strip {
                 let h = s.height() / 8.0;
-                nine(s, Rect::new(0.0, row * h, s.width(), h), r, [6.0, 6.0, 31.0, 5.0], Fill::Stretch, WHITE);
+                nine(
+                    s,
+                    Rect::new(0.0, row * h, s.width(), h),
+                    r,
+                    [6.0, 6.0, 31.0, 5.0],
+                    Fill::Stretch,
+                    glass::metal("button_tab.tga", WHITE),
+                );
             }
-            let (ink, shade) = if t == open { (INK, WHITE) } else { (WHITE, ui::SHADE) };
+            let (ink, shade) = if t == open { (glass::ink(INK), glass::shade(WHITE)) } else { (WHITE, ui::SHADE) };
             let left = ui::middle(name, S, Face::Normal, r.x + 4.0, r.w - 33.0);
             ui::soft(name, left, 34.0, Face::Normal, ink, shade);
             self.hits.push((r, Hit::Tab(t)));
@@ -722,19 +746,19 @@ impl Reports {
         match strip {
             Strip::Tiled(name) => {
                 if let Some(t) = tex.get(name) {
-                    tile(&t, Rect::new(0.0, 0.0, t.width(), head.h), head, WHITE);
+                    tile(&t, Rect::new(0.0, 0.0, t.width(), head.h), head, glass::head(WHITE));
                 }
             }
             // once, its last columns drawn out to the end
             Strip::Once(name) => {
                 if let Some(t) = tex.get(name) {
                     let wide = t.width().min(head.w);
-                    picture(&t, head, WHITE);
+                    picture(&t, head, glass::head(WHITE));
                     draw_texture_ex(
                         &t,
                         head.x + wide,
                         head.y,
-                        WHITE,
+                        glass::head(WHITE),
                         DrawTextureParams {
                             source: Some(Rect::new(t.width() - 17.0, 0.0, 16.0, head.h)),
                             dest_size: Some(vec2(head.w - wide, head.h)),
@@ -843,9 +867,9 @@ impl Reports {
         }
         const NAMES: f32 = 200.0;
         let col = (t.w - NAMES) / 4.0;
-        draw_rectangle(t.x, t.y, t.w, t.h, Color::from_rgba(254, 254, 254, 255));
+        draw_rectangle(t.x, t.y, t.w, t.h, glass::paper(Color::from_rgba(254, 254, 254, 255)));
         for k in [0.0, 2.0] {
-            draw_rectangle(t.x + NAMES + k * col, t.y, col, t.h, Color::from_rgba(245, 249, 245, 255));
+            draw_rectangle(t.x + NAMES + k * col, t.y, col, t.h, glass::paper(Color::from_rgba(245, 249, 245, 255)));
         }
         let now = game.calendar.year;
         let books = &game.players[self.player];
@@ -973,7 +997,7 @@ impl Reports {
             at[at.len() - 1] - 20.0,
             names.len().div_ceil(3) as f32 * 17.0 + 17.0,
         );
-        draw_rectangle_lines(b.x, b.y, b.w, b.h, 2.0, BLACK);
+        draw_rectangle_lines(b.x, b.y, b.w, b.h, 2.0, glass::ink(BLACK));
         for (k, name) in names.iter().enumerate() {
             let (x, y) = (b.x + at[k % 3], b.y + 17.0 + (k / 3) as f32 * 17.0);
             swatch(x, y, ui::owner_color(live[k]));
@@ -1140,6 +1164,7 @@ impl Reports {
                 let (from, to) = (era.begin.1 as f32, era.end.1 as f32);
                 year_at = Some(block.y + ((now as f32 - from) * block.h / (to - from).max(1.0)).round());
                 skin(tex, "panel_bevel_highlighted.tga", block, [12.0, 11.0, 12.0, 11.0], Fill::Stretch, WHITE);
+                glass::mark(block, 0.0);
             } else {
                 bevel(tex, block);
             }
@@ -1176,8 +1201,8 @@ impl Reports {
             && let Some(t) = tex.get("report_datepointer.tga")
         {
             let y = (y - (t.height() * 0.5).floor()).max(room.y);
-            draw_texture(&t, room.x, y, WHITE);
-            line(&now.to_string(), room.x + 8.0, y + (t.height() * 0.5).floor() - 8.0, SMALL, INK, At::Left);
+            draw_texture(&t, room.x, y, glass::steel(WHITE));
+            glass::plain(|| line(&now.to_string(), room.x + 8.0, y + (t.height() * 0.5).floor() - 8.0, SMALL, INK, At::Left));
         }
         self.clip(None);
     }
@@ -1339,7 +1364,7 @@ impl Reports {
     fn goods_overview(&mut self, game: &Game, tex: &mut UiTex, mouse: Vec2) {
         let Vec2 { x: w, y: h } = self.size;
         let o = chart_frame(tex, 228.0 + ((w - 256.0 - 624.0) * 0.5).floor(), 148.0, 600.0, 300.0);
-        draw_rectangle(o.x, o.y, 600.0, 300.0, Color::from_rgba(238, 238, 238, 120));
+        draw_rectangle(o.x, o.y, 600.0, 300.0, glass::paper(Color::from_rgba(238, 238, 238, 120)));
         draw_rectangle_lines(o.x, o.y, 600.0, 300.0, 2.0, Color::from_rgba(204, 204, 204, 255));
         let shown: Vec<usize> = (0..game.world.goods.len()).collect();
         let color = |g: usize| {
@@ -1368,7 +1393,7 @@ impl Reports {
             c.line(spread(v, years), 3.0, color(g));
         }
         put("Goods", o.x + 300.0, o.y + 19.0, 29.0, Face::Sans, BLACK, At::Mid);
-        draw_rectangle_lines(key.x, key.y, key.w, key.h, 2.0, BLACK);
+        draw_rectangle_lines(key.x, key.y, key.w, key.h, 2.0, glass::ink(BLACK));
         self.key = if more {
             let bar = Rect::new(key.x + key.w - 17.0, key.y + 1.0, 16.0, key.h - 2.0);
             ui::scroll(tex, bar, Rect::new(o.x, o.y, 600.0, 300.0), shown.len(), ROWS, self.key, mouse)
@@ -1460,10 +1485,10 @@ impl Reports {
             x: scale(0.0, prices.len().max(1) as f32, 420.0, YEARS),
             y: scale(from, to, 205.0, 20.0),
         };
-        draw_rectangle(o.x, o.y, 500.0, 298.0, Color::from_rgba(204, 204, 204, 120));
+        draw_rectangle(o.x, o.y, 500.0, 298.0, glass::paper(Color::from_rgba(204, 204, 204, 120)));
         c.axes(Color::from_rgba(204, 204, 204, 255), Color::from_rgba(160, 128, 64, 255), Color::from_rgba(170, 170, 170, 255), true);
         for v in [good.max_price, good.min_price] {
-            c.line([(0.0, v), (prices.len().max(1) as f32, v)].into_iter(), 1.0, BLACK);
+            c.line([(0.0, v), (prices.len().max(1) as f32, v)].into_iter(), 1.0, glass::ink(BLACK));
         }
         c.line(prices.iter().enumerate().map(|(k, &v)| (k as f32, v)), 2.0, Color::from_rgba(204, 0, 0, 255));
         put("Price", o.x + 250.0, o.y + 19.0, 29.0, Face::Sans, BLACK, At::Mid);

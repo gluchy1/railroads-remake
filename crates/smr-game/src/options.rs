@@ -58,6 +58,8 @@ pub struct Options {
     pub compass: bool,
     /// The game's own cars instead of ours, from the next game that is begun or loaded.
     pub original_cars: bool,
+    /// The report pages are smoked glass over the map.
+    pub glass: bool,
     /// Whether water mirrors what stands by it (EnableReflections, which only the original's
     /// Settings.ini has).
     pub reflections: bool,
@@ -137,6 +139,7 @@ impl Default for Options {
             no_clouds: false,
             compass: false,
             original_cars: false,
+            glass: false,
             reflections: true,
             window: (1280, 900),
             samples: 4,
@@ -546,6 +549,9 @@ const SECTIONS: [Section; 9] = [
             ),
             Row::Check("Water Reflections", "Mirror the shoreline in water with Medium or High shader quality.", |o| &mut o.reflections),
             Row::Check("Show Compass", "Shows the compass on the map.", |o| &mut o.compass),
+            Row::Check("Dark Report Pages", "Reports are dark glass instead of light paper, and the map can be seen behind them.", |o| {
+                &mut o.glass
+            }),
             Row::Check("Original Cars", "Uses the original train cars. Load or start a game to see the change.", |o| &mut o.original_cars),
             Row::Check(
                 "Animals",
