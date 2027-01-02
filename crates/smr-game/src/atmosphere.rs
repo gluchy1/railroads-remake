@@ -56,6 +56,20 @@ impl Sky {
         Night { dark: self.night, windows, electric, ..Default::default() }
     }
 
+    /// The low sun of evening and morning: what it does to the colours where it falls, with its strength,
+    /// and what the sky does where it does not, with the haze far off. The evening is deep and warm, full
+    /// of the dust of the day; the morning is paler, rosy, its shadows blue.
+    pub fn low_sun(&self, o: &Options) -> Option<[[f32; 4]; 2]> {
+        if !o.lighting || !o.low_sun || self.gold <= 0.0 {
+            return None;
+        }
+        Some(if self.time.rem_euclid(1.0) < 0.5 {
+            [[1.30, 0.97, 0.69, self.gold], [0.85, 0.77, 0.92, 0.0]]
+        } else {
+            [[1.18, 0.99, 0.94, self.gold], [0.78, 0.82, 0.98, 0.3 * self.gold]]
+        })
+    }
+
     fn weather(&self, o: &Options) -> (usize, f32) {
         let strength = o.intensity.clamp(0.0, 1.0);
         if o.weather != 4 {
@@ -67,10 +81,11 @@ impl Sky {
     }
 
     /// The dusk and the weather, over the world. The night is no veil like them: see [`Self::night`].
-    pub fn draw(&self, o: &Options) {
+    /// `lit`: the light of the low sun is in the picture already.
+    pub fn draw(&self, o: &Options, lit: bool) {
         let (kind, strength) = self.weather(o);
         let (w, h) = (screen_width(), screen_height());
-        if self.gold > 0.0 {
+        if self.gold > 0.0 && !lit {
             gradient(Color::new(1., 0.52, 0.21, 0.32 * self.gold), Color::new(0.65, 0.18, 0.15, 0.08 * self.gold));
         }
         if kind == 0 || strength <= 0.0 {
@@ -155,6 +170,22 @@ fn gradient(top: Color, bottom: Color) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_dawn_and_sunset_have_a_low_sun() {
+        let mut o = Options::default();
+        (o.lighting, o.low_sun) = (true, true);
+        let mut at = |daylight| {
+            let mut sky = Sky::default();
+            o.daylight = daylight;
+            sky.advance(&o, 0.0);
+            sky.low_sun(&o)
+        };
+        let [noon, dawn, sunset, night] = [0, 1, 2, 3].map(&mut at);
+        assert!(noon.is_none() && night.is_none() && dawn.is_some() && sunset.is_some() && dawn != sunset);
+        o.low_sun = false;
+        assert!(Sky { gold: 1.0, ..Sky::default() }.low_sun(&o).is_none());
+    }
 
     #[test]
     fn weather_discs_close_the_fan() {

@@ -1,8 +1,10 @@
 #version 150
-uniform sampler2D Texture, Depth, Clouds;
-uniform mat4 back, last;
+uniform sampler2D Texture, Depth, Clouds, Shade;
+uniform mat4 back, last, shade;
 // the colour of the haze, and how much of the sun there is
 uniform vec4 eye, sun, effects, viewport, haze;
+// a low sun: the colour where it falls with its strength, and where it does not with the haze far off
+uniform vec4 warm, cool;
 out vec4 frag;
 
 vec3 sampleAt(vec2 uv) {
@@ -30,11 +32,43 @@ vec3 smoothEdge(vec2 uv, vec3 c) {
     return luma(wide)<lo || luma(wide)>hi ? narrow : wide;
 }
 
+vec3 placeAt(vec2 uv) {
+    vec4 p = back*vec4(uv*2.0-1.0,texture(Depth,uv).r*2.0-1.0,1.0);
+    return p.xyz/p.w;
+}
+
+// Which way the surface looks, from the places beside it: on each side the one that lies on the
+// same surface, or the edges of roofs would look anywhere.
+vec3 facing(vec2 uv, vec3 at) {
+    vec2 px = viewport.xy;
+    vec3 a = placeAt(uv+vec2(px.x,0.0))-at, b = at-placeAt(uv-vec2(px.x,0.0));
+    vec3 c = placeAt(uv+vec2(0.0,px.y))-at, d = at-placeAt(uv-vec2(0.0,px.y));
+    vec3 n = cross(dot(a,a)<dot(b,b) ? a : b, dot(c,c)<dot(d,d) ? c : d);
+    n /= max(length(n),1e-6);
+    return dot(n,eye.xyz-at)<0.0 ? -n : n;
+}
+
+// The low sun of evening and morning: its colour where it falls, the cooler sky where it does not.
+vec3 lowSun(vec2 uv, vec3 at, float dist, vec3 color) {
+    vec3 n = facing(uv,at);
+    float falls = smoothstep(0.02,0.42,dot(n,sun.xyz));
+    // leaves look everywhere, and so does what is a few dots large
+    falls = mix(falls,0.75,smoothstep(3000.0,14000.0,dist)*0.6);
+    float clear = smoothstep(0.35,0.95,texture(Shade,(shade*vec4(at,1.0)).xy*0.5+0.5).r);
+    // That picture knows what stands in the way of the ground. A wall or a roof is on it itself, so
+    // the sun falls on it as it is turned, a little less as some of them stand behind others.
+    clear = mix(0.8,clear,smoothstep(0.84,0.95,n.z));
+    color *= mix(vec3(1.0),mix(cool.rgb,warm.rgb,falls*clear),warm.w);
+    // the breath of a morning lies over what is far
+    float air = cool.w*(1.0-exp(-max(dist-0.7*eye.w,0.0)/9000.0));
+    return mix(color,vec3(0.66,0.64,0.70),air);
+}
+
 void main() {
     vec2 uv = gl_FragCoord.xy*viewport.xy;
     vec3 color = sampleAt(uv);
     if (effects.w>0.5) color = smoothEdge(uv,color);
-    if (sun.w == 0.0 && all(equal(effects.xyz,vec3(0.0)))) {
+    if (sun.w == 0.0 && warm.w == 0.0 && all(equal(effects.xyz,vec3(0.0)))) {
         frag = vec4(color,1.0);
         return;
     }
@@ -67,6 +101,7 @@ void main() {
         }
         color = sum/12.0;
     }
+    if (warm.w > 0.0) color = lowSun(uv,world.xyz,dist,color);
     float lengthInAir = min(dist,40000.0);
     float optical = effects.z * max(lengthInAir-0.5*eye.w,0.0)/6500.0;
     color = mix(color,haze.rgb,1.0-exp(-optical));

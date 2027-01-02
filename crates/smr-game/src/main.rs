@@ -3856,8 +3856,11 @@ async fn play(install: &std::path::Path, args: &[String], first: bool, load: Opt
         // ---------- 2D overlay ----------
         set_default_camera();
         smr_game::light::noon();
-        optics.draw(&opts, &camera, sun, night, if opts.no_clouds { &clear_sky } else { &clouds.picture }, clouds_at, dt);
-        atmosphere.draw(&opts);
+        let low =
+            atmosphere.low_sun(&opts).map(|[warm, cool]| optics::LowSun { warm, cool, shadows: (shadows.texture(), shadows.matrix()) });
+        let sheet = if opts.no_clouds { &clear_sky } else { &clouds.picture };
+        let lit = optics.draw(&opts, &camera, sun, night, sheet, clouds_at, dt, low);
+        atmosphere.draw(&opts, lit);
         // what the painting window covers does not see the mouse
         let pointer = mouse;
         let mouse = if on_paint { vec2(-1.0, -1.0) } else { mouse };
